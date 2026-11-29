@@ -216,7 +216,8 @@ impl<'r, 'a> Twins<'r, 'a> {
             at = child.end.max(at);
         }
         text.push_str(self.text(span, at, span.end)?);
-        if !text.contains(['"', '\'', '`']) {
+        let quoted = |character: char| matches!(character, '"' | '\'' | '`');
+        if !text.chars().any(quoted) {
             text.retain(|character| !character.is_whitespace());
         }
         Ok(text)
