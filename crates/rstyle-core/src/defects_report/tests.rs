@@ -758,6 +758,18 @@ fn a_branch_a_macro_wrote_is_not_compared() {
 }
 
 #[test]
+fn strings_that_differ_in_whitespace_are_not_the_same_code() {
+    let mut document = identical_branches();
+    let content = &mut document["unit"]["files"][0]["content"];
+    let text = content.as_str().unwrap();
+    let spaced = text.replacen("\"TODO\"", "\" ODO\"", 1);
+    *content = json!(spaced.replacen("\"TODO\"", "\"ODO \"", 1));
+    let report = report_of(vec![document], &Config::default());
+    assert!(report.defects.iter().all(|row| row.line != 176));
+    assert_eq!(report.defects.len(), 17);
+}
+
+#[test]
 fn an_allow_comment_suppresses_a_condition_that_changes_nothing() {
     let mut records = records(vec![identical_branches()]);
     for record in &mut records {
