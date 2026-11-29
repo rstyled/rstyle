@@ -198,7 +198,8 @@ impl<'r, 'a> Twins<'r, 'a> {
     }
 
     /// What a node is written with apart from its children, such as its keyword, its operator
-    /// or its name, with no whitespace. A node a lowering made up is written with nothing.
+    /// or its name, with no whitespace. Text with a quote in it keeps its whitespace, which is part
+    /// of what a string says. A node a lowering made up is written with nothing.
     fn own_text(&self, node: &Node) -> Result<String, String> {
         let Some(span) = node.span.as_ref() else {
             return Ok(String::new());
@@ -215,7 +216,10 @@ impl<'r, 'a> Twins<'r, 'a> {
             at = child.end.max(at);
         }
         text.push_str(self.text(span, at, span.end)?);
-        text.retain(|character| !character.is_whitespace());
+        let quoted = |character: char| matches!(character, '"' | '\'' | '`');
+        if !text.chars().any(quoted) {
+            text.retain(|character| !character.is_whitespace());
+        }
         Ok(text)
     }
 
