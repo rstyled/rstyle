@@ -118,11 +118,12 @@ impl<'a> Facts<'_, 'a> {
         .then_some((target.kind, definition))
     }
 
-    /// The function a call in function form runs when its callee names a type: the one the
-    /// call's own reference resolves to, dispatched statically. A frontend leaves that
-    /// reference unresolved when making the value runs anything else.
+    /// The function a call in function form runs when its callee names a type, by a name or a
+    /// qualified name such as `builtins.list`: the one the call's own reference resolves to,
+    /// dispatched statically. A frontend leaves that reference unresolved when making the value
+    /// runs anything else.
     pub fn type_call(&self, call: &Node, callee: &Node) -> Option<&'a Definition> {
-        let names_a_type = callee.kind == NodeKind::Identifier
+        let names_a_type = matches!(callee.kind, NodeKind::Identifier | NodeKind::FieldAccess)
             && self.resolved(callee).is_some_and(|(kind, named)| {
                 kind == TargetKind::Definition && named.kind == DefinitionKind::Type
             });
