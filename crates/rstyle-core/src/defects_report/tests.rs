@@ -374,6 +374,20 @@ fn library_calls(dropped: &[bool], operation: &str) -> Value {
 }
 
 #[test]
+fn a_conversion_whose_type_the_unit_does_not_hold_leaves_its_function_unknown() {
+    let mut calls = library_calls(&nine_uses_and_a_drop(), "py:str.__new__");
+    let nodes = calls["unit"]["functions"][0]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    for node in nodes.iter_mut().filter(|node| node["kind"] == "call") {
+        node["type"] = json!("type:missing");
+    }
+    let report = report_of(vec![calls], &Config::default());
+    assert!(report.defects.is_empty(), "{report:?}");
+    assert_eq!(report.unknown.len(), 1, "{report:?}");
+}
+
+#[test]
 fn a_conversion_is_not_weighed_and_other_library_calls_are() {
     for conversion in [
         "py:bool.__new__",

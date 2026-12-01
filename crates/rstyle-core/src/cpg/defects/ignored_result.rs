@@ -59,7 +59,9 @@ fn call_that_counts(reading: &Reading<'_>, node: &Node) -> Result<Option<ResultU
     let Some(callee) = declared_callee(reading, node)? else {
         return Ok(None);
     };
-    if converts(callee) || !gives_a_result(reading, node)? {
+    // A type the unit doesn't hold leaves the function unknown, so it's read before a conversion
+    // is let off.
+    if !gives_a_result(reading, node)? || converts(callee) {
         return Ok(None);
     }
 
