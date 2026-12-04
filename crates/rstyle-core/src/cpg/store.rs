@@ -4,8 +4,8 @@
 //! Packs, and the manifest naming a run's packs, are kept as objects named by the sha256 of
 //! their bytes.
 
+use super::comments::CommentSyntax;
 use super::layout::canonical;
-use super::source::{comment_line_above, comment_line_above_from};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
@@ -224,7 +224,7 @@ impl<'a> Packer<'a> {
         let frame = append(&mut bytes, &text, level)?;
         let unit = json!({"id": document["unit"]["id"], "digest": sha256(&text), "frame": frame});
         Ok(Packer {
-            keys: Keys::new(&document["unit"]),
+            keys: Keys::new(document),
             bytes,
             level,
             unit,
@@ -277,7 +277,7 @@ pub struct Framer<'a> {
 impl<'a> Framer<'a> {
     pub fn new(document: &'a Value, level: i32) -> Self {
         Framer {
-            keys: Keys::new(&document["unit"]),
+            keys: Keys::new(document),
             level,
         }
     }
@@ -452,10 +452,13 @@ struct Keys<'a> {
     digests: std::cell::RefCell<HashMap<&'a str, String>>,
     /// Where each line of each file starts, worked out once for the unit.
     lines: std::cell::RefCell<HashMap<&'a str, Vec<usize>>>,
+    /// How the document's language writes the comment line above a function.
+    comments: &'static CommentSyntax,
 }
 
 impl<'a> Keys<'a> {
-    fn new(unit: &'a Value) -> Self {
+    fn new(document: &'a Value) -> Self {
+        let unit = &document["unit"];
         let listed = |table: &str| -> Vec<&'a Value> {
             unit[table]
                 .as_array()
@@ -478,6 +481,11 @@ impl<'a> Keys<'a> {
             edges: Default::default(),
             digests: Default::default(),
             lines: Default::default(),
+            comments: CommentSyntax::of(
+                document["producer"]["namespace"]
+                    .as_str()
+                    .unwrap_or_default(),
+            ),
         }
     }
 
@@ -574,9 +582,9 @@ impl<'a> Keys<'a> {
             Some((id, _)) => {
                 let mut lines = self.lines.borrow_mut();
                 let starts = lines.entry(id).or_insert_with(|| line_starts(content));
-                comment_line_at(content, starts, start)
+                comment_line_at(content, starts, start, self.comments)
             }
-            None => comment_line_above(content, 1),
+            None => self.comments.suppression_line(content, 1),
         };
         // What the file's entry says of the file, but its text.
         let marks = match file.map(|(_, file)| *file) {
@@ -599,15 +607,21 @@ fn line_starts(content: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The comment line above the line byte `start` of `content` lies on, whose lines start at
-/// `starts`; a `start` outside the text, or inside a character, reads as its end.
-fn comment_line_at(content: &str, starts: &[usize], start: usize) -> String {
+/// The comment line above the line byte `start` of `content` lies on, as `syntax` reads it,
+/// whose lines start at `starts`; a `start` outside the text, or inside a character, reads as
+/// its end.
+fn comment_line_at(
+    content: &str,
+    starts: &[usize],
+    start: usize,
+    syntax: &CommentSyntax,
+) -> String {
     let start = match content.is_char_boundary(start) {
         true => start,
         false => usize::MAX,
     };
     let line = starts.partition_point(|&at| at <= start).max(1);
-    comment_line_above_from(content, starts, line)
+    syntax.suppression_line_from(content, starts, line)
 }
 
 fn is_span(fields: &serde_json::Map<String, Value>) -> bool {

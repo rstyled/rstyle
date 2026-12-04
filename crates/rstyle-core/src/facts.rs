@@ -434,7 +434,9 @@ pub struct FnFacts {
     pub complexity: Option<crate::complexity::Measurement>,
     /// Source text from the `fn` signature through the closing brace.
     pub source: String,
-    /// The comment line directly above the function (attributes skipped), if any.
+    /// The comment line directly above the function, passing over what its language writes
+    /// between the two (attributes, decorators, doc comments), if any. A line comment is written
+    /// with `//` whatever the language opens it with, so `rstyle-allow` reads alike in each.
     pub preceding_line: String,
     /// Comment starts and categories, as absolute source lines. Literal spans are excluded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -134,3 +134,46 @@ fn every_embedded_syntax_file_reads() {
         assert!(!CommentSyntax::of(namespace).line.is_empty(), "{namespace}");
     }
 }
+
+#[test]
+fn a_suppression_is_read_where_each_language_writes_it() {
+    let python =
+        "# rstyle-allow(fn_params): mirrors the C API\n@functools.cache\n@register\ndef f(a, b):\n";
+    assert_eq!(
+        CommentSyntax::of("py").suppression_line(python, 4),
+        "// rstyle-allow(fn_params): mirrors the C API"
+    );
+    let rust = "// rstyle-allow(fn_params): ffi\n/// docs\n#[inline]\nfn f() {}\n";
+    assert_eq!(
+        CommentSyntax::of("rust").suppression_line(rust, 4),
+        "// rstyle-allow(fn_params): ffi"
+    );
+    let cxx = "// rstyle-allow(fn_params): ffi\n/// docs\nint f();\n";
+    assert_eq!(
+        CommentSyntax::of("cxx").suppression_line(cxx, 3),
+        "// rstyle-allow(fn_params): ffi"
+    );
+    let go = "// rstyle-allow(fn_params): ffi\nfunc f() {}\n";
+    assert_eq!(
+        CommentSyntax::of("go").suppression_line(go, 2),
+        "// rstyle-allow(fn_params): ffi"
+    );
+}
+
+#[test]
+fn only_a_languages_own_openings_are_passed_over_or_rewritten() {
+    // `#[` opens a Rust attribute but a Python comment, and only Python decorates with `@`.
+    assert_eq!(
+        CommentSyntax::of("py").suppression_line("#[note]\ndef f():\n", 2),
+        "//[note]"
+    );
+    assert_eq!(
+        CommentSyntax::of("rust").suppression_line("@decorator\nfn f() {}\n", 2),
+        "@decorator"
+    );
+    // A comment in another language's spelling isn't a comment here, so it suppresses nothing.
+    assert_eq!(
+        CommentSyntax::of("rust").suppression_line("# rstyle-allow(fn_params): x\nfn f() {}\n", 2),
+        "# rstyle-allow(fn_params): x"
+    );
+}
