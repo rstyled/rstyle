@@ -1,10 +1,11 @@
-//! Comment categories in captured function source. Literal spans come from the compiler,
-//! so raw strings, escapes and comment markers in strings need no second language lexer.
-//! How a language writes its comments is data, one file per frontend namespace under
-//! `contracts/comments`, so a language needs a file here and no code.
+//! Comment categories in captured function source, and the comment line an `rstyle-allow`
+//! above a function is read from. Literal spans come from the compiler, so raw strings,
+//! escapes and comment markers in strings need no second language lexer. How a language
+//! writes its comments is data, one file per frontend namespace under `contracts/comments`,
+//! so a language needs a file here and no code.
 
 use super::model::{Function, NodeKind};
-use super::source::Sources;
+use super::source::{Sources, comment_line_above, comment_line_above_from};
 use crate::facts::{CommentKind, SourceComment};
 use crate::versioned::ByNamespace;
 use serde::Deserialize;
@@ -35,6 +36,11 @@ pub struct CommentSyntax {
     ordinary: Vec<String>,
     /// What a tool's comment starts with, after its opening and any space.
     directives: Vec<String>,
+    /// Openings of the lines a language writes between a function's comment and its
+    /// signature, which an `rstyle-allow` comment is read above: attributes, decorators and
+    /// doc comments.
+    #[serde(default)]
+    above_signature: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +56,34 @@ impl CommentSyntax {
     pub fn of(namespace: &str) -> &'static CommentSyntax {
         static SYNTAX: ByNamespace<CommentSyntax> = ByNamespace::empty();
         SYNTAX.named(namespace, (EMBEDDED, (SCHEMA, "comment syntax")))
+    }
+
+    /// The line an `rstyle-allow` comment above the function at 1-based `line` of `content` is
+    /// read from, with this language's line-comment opening written `//`, so a suppression is
+    /// parsed alike in every language: Python's `# rstyle-allow(…)` reads as `// rstyle-allow(…)`.
+    pub fn suppression_line(&self, content: &str, line: usize) -> String {
+        self.with_slashes(comment_line_above(content, line, &self.above_signature))
+    }
+
+    /// As [`Self::suppression_line`], with `starts` where each line of `content` starts.
+    pub fn suppression_line_from(&self, content: &str, starts: &[usize], line: usize) -> String {
+        self.with_slashes(comment_line_above_from(
+            content,
+            starts,
+            line,
+            &self.above_signature,
+        ))
+    }
+
+    fn with_slashes(&self, line: String) -> String {
+        match self
+            .line
+            .iter()
+            .find(|opening| line.starts_with(opening.as_str()))
+        {
+            Some(opening) if opening != "//" => format!("//{}", &line[opening.len()..]),
+            _ => line,
+        }
     }
 
     /// The end and category of a comment at the start of `rest`, `at` into `source`.

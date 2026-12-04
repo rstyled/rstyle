@@ -174,6 +174,25 @@ fn context_changes_with_the_comment_line_above_the_signature() {
 }
 
 #[test]
+fn a_python_context_reads_the_comment_above_the_decorators() {
+    let keys = |above: &str| -> Value {
+        let text = format!("{above}\n@cache\ndef a(): pass\n");
+        let start = text.find("def a").unwrap() as u64;
+        let mut document = document(
+            vec![function("fn:a", start, start + 13, "type:u8")],
+            types(),
+            &text,
+        );
+        document["producer"]["namespace"] = json!("py");
+        entry(&packed(&document), 0)
+    };
+    let plain = keys("# a note");
+    let allowed = keys("# rstyle-allow(fn_params): a reason");
+    assert_ne!(plain["context"], allowed["context"]);
+    assert_eq!(plain["shape"], allowed["shape"]);
+}
+
+#[test]
 fn documents_of_one_unit_merge_into_one() {
     let first = document(
         vec![function("fn:a", 10, 20, "type:u8")],
@@ -404,12 +423,13 @@ fn the_comment_line_is_found_from_where_lines_start() {
         content.push_str(&format!("// note {line}\nfn f{line}() {{}}\n"));
     }
     let starts = line_starts(&content);
+    let rust = CommentSyntax::of("rust");
     for start in 0..content.len() + 3 {
         let before = content.get(..start).unwrap_or(&content);
         let line = 1 + before.matches('\n').count();
         assert_eq!(
-            comment_line_at(&content, &starts, start),
-            comment_line_above(&content, line),
+            comment_line_at(&content, &starts, start, rust),
+            rust.suppression_line(&content, line),
             "at byte {start}"
         );
     }

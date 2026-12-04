@@ -1,9 +1,11 @@
-# How Python writes comments, for the `comments` rule. A docstring is a string literal, which the
-# compiler's spans already keep out, so no comment documents. `#!` starts a shebang, and the rest are
-# type checkers', linters' and formatters'.
+# How Python writes comments, for the `comments` rule and `rstyle-allow` suppressions. A docstring is
+# a string literal, which the compiler's spans already keep out, so no comment documents. `#!` starts
+# a shebang, and the rest are type checkers', linters' and formatters'. A function's line is its
+# `def`, so `# rstyle-allow(…)` is read above its decorators, each a line `@` opens.
 schema = "rstyle.comment-syntax/1"
 namespace = "py"
 line = ["#"]
 documentation = []
 ordinary = []
 directives = ["!", "type:", "noqa", "pyright:", "mypy:", "pylint:", "isort:", "yapf:", "fmt:", "rstyle-allow(", "noinspection"]
+above_signature = ["@"]

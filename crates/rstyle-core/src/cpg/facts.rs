@@ -177,7 +177,7 @@ fn function_facts(
         source: sources
             .between(&signature.span, &function.span)?
             .to_string(),
-        preceding_line: sources.preceding_line(&signature.span, line)?,
+        preceding_line: sources.preceding_line(&signature.span, line, comments)?,
         comments: super::comments::lines(function, sources, comments)?,
         mutations,
         calls: events.calls,

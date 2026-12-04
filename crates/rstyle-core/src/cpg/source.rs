@@ -1,6 +1,7 @@
 //! Source text of a unit: span slices, 1-based lines and character columns, and the
 //! comment line above a function.
 
+use super::comments::CommentSyntax;
 use super::model::{FileSpan, Unit};
 use super::tree::lookup;
 use crate::lines::preceding_comment_line;
@@ -101,29 +102,39 @@ impl<'a> Sources<'a> {
         Ok((line, 1 + before[line_start..].chars().count()))
     }
 
-    /// The comment line directly above `line` of the span's file, attributes skipped.
-    pub fn preceding_line(&self, span: &FileSpan, line: usize) -> Result<String, String> {
+    /// The comment line directly above `line` of the span's file, as `syntax` reads it.
+    pub fn preceding_line(
+        &self,
+        span: &FileSpan,
+        line: usize,
+        syntax: &CommentSyntax,
+    ) -> Result<String, String> {
         let (_, content) = self.file(&span.file)?;
-        Ok(comment_line_above(content, line))
+        Ok(syntax.suppression_line(content, line))
     }
 }
 
-/// The comment line directly above 1-based `line` of `content`, attributes and doc
-/// comments skipped, within the lines a signature's comment is searched in.
-pub fn comment_line_above(content: &str, line: usize) -> String {
+/// The comment line directly above 1-based `line` of `content`, lines starting with any of
+/// `skipped` passed over, within the lines a signature's comment is searched in.
+pub fn comment_line_above(content: &str, line: usize, skipped: &[String]) -> String {
     let first = line.saturating_sub(1 + LOOKBACK_LINES);
     let above: Vec<&str> = content
         .lines()
         .skip(first)
         .take(line.saturating_sub(1) - first)
         .collect();
-    preceding_comment_line(&above, above.len())
+    preceding_comment_line(&above, above.len(), skipped)
 }
 
 /// As [`comment_line_above`], with `starts` where each line of `content` starts, so only the
 /// lines searched are read.
-pub fn comment_line_above_from(content: &str, starts: &[usize], line: usize) -> String {
+pub fn comment_line_above_from(
+    content: &str,
+    starts: &[usize],
+    line: usize,
+    skipped: &[String],
+) -> String {
     let first = line.saturating_sub(1 + LOOKBACK_LINES);
     let from = starts.get(first).copied().unwrap_or(content.len());
-    comment_line_above(&content[from..], line - first)
+    comment_line_above(&content[from..], line - first, skipped)
 }
