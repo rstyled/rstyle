@@ -770,6 +770,33 @@ fn strings_that_differ_in_whitespace_are_not_the_same_code() {
 }
 
 #[test]
+fn unquoted_interpolation_text_is_compared_with_its_literal_whitespace() {
+    // Use the fixture's two six-byte string spans for unquoted debug prefixes.
+    let first = "x=    ";
+    for (second, identical) in [(first, true), (" x=   ", false)] {
+        let mut document = identical_branches();
+        let content = &mut document["unit"]["files"][0]["content"];
+        let text = content.as_str().unwrap().replacen("\"TODO\"", first, 1);
+        *content = json!(text.replacen("\"TODO\"", second, 1));
+
+        let nodes = document["unit"]["functions"][19]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let fragments = nodes.iter_mut().filter(|node| node["kind"] == "literal");
+        for (node, prefix) in fragments.zip([first, second]) {
+            node["original_kind"] = json!("InterpolationText");
+            node["literal"] = json!(prefix);
+            node["value"]["value"] = json!(prefix);
+        }
+        let report = report_of(vec![document], &Config::default());
+        assert_eq!(
+            found_at(&report).contains(&(176, "identical_branches", true)),
+            identical
+        );
+    }
+}
+
+#[test]
 fn an_allow_comment_suppresses_a_condition_that_changes_nothing() {
     let mut records = records(vec![identical_branches()]);
     for record in &mut records {
