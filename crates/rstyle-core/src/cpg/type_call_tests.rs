@@ -92,13 +92,76 @@ fn leaves_the_call_opaque(composed: &Value) -> bool {
 
 #[test]
 fn a_call_of_a_type_runs_the_function_its_reference_names() {
-    // The value the call makes is `__init__`'s receiver, so `ys` is `second`, whose loop this is.
+    // The value the call makes is `__init__`'s receiver, so `ys` binds `second` at 2, whose loop
+    // this is.
     let composed = make_composed(|_| {});
     assert_eq!(
         composed["Proven"]["loop_body_entries"],
         json!({"Input": "len(ys)#1"}),
         "{composed}"
     );
+}
+
+/// The document with `make` naming the class through its module, as `models.Made(xs, ys)`: the
+/// callee is a field access whose own reference names the class, as rstyle-py writes one.
+fn named_through_its_module() -> Value {
+    let mut document: Value = serde_json::from_str(MADE).unwrap();
+    let make = document["unit"]["functions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|function| function["name"] == "make")
+        .unwrap();
+    let nodes = make["nodes"].as_array_mut().unwrap();
+    let call = nodes.iter().find(|node| node["kind"] == "call").unwrap();
+    let callee = call["children"][0].as_str().unwrap().to_owned();
+    let base = format!("{callee}.module");
+    let named = nodes
+        .iter_mut()
+        .find(|node| node["id"] == callee.as_str())
+        .unwrap();
+    named["kind"] = json!("field_access");
+    named["original_kind"] = json!("Attribute");
+    named["member"] = json!("Made");
+    named["children"] = json!([base]);
+    let span = named["span"].clone();
+    nodes.push(
+        json!({"id": base, "kind": "identifier", "original_kind": "Name",
+                      "children": [], "span": span, "provenance": {"origin": "source"}}),
+    );
+    document
+}
+
+#[test]
+fn a_call_of_a_type_named_through_its_module_runs_the_function_its_reference_names() {
+    let resolved = composed(named_through_its_module(), |_| {});
+    assert_eq!(
+        resolved["Proven"]["loop_body_entries"],
+        json!({"Input": "len(ys)#1"}),
+        "{resolved}"
+    );
+    let unresolved = composed(named_through_its_module(), |reference| {
+        reference["status"] = json!("unresolved");
+        reference["reason"] = json!("a `__new__` runs before `__init__` would");
+    });
+    assert!(leaves_the_call_opaque(&unresolved), "{unresolved}");
+}
+
+#[test]
+fn a_call_of_a_type_numbered_as_if_it_passed_the_receiver_binds_no_parameter() {
+    // A document from before rstyle-py numbered by the callee's parameters puts `xs` at 0, where
+    // `self` is. The value the call makes is `self`, so that numbering doesn't fit the call.
+    for arguments in [
+        json!([{"position": 0, "parameter": "first"}, {"position": 1, "parameter": "second"}]),
+        Value::Null,
+    ] {
+        let composed = make_composed(|reference| match arguments {
+            Value::Null => drop(reference.as_object_mut().unwrap().remove("arguments")),
+            arguments => reference["arguments"] = arguments,
+        });
+        assert!(composed["Proven"].is_null(), "{composed}");
+        assert!(!composed.to_string().contains("len(ys)"), "{composed}");
+    }
 }
 
 #[test]
@@ -112,12 +175,14 @@ fn a_call_of_a_type_stays_opaque_when_its_reference_is_unresolved() {
 
 #[test]
 fn a_call_of_a_type_stays_opaque_when_its_dispatch_is_dynamic() {
-    // As rstyle-py writes a class's call when a metaclass's `__call__` runs instead.
+    // As rstyle-py writes a class's call when a metaclass's `__call__` runs instead: the class is
+    // the receiver, and with no signature the arguments are in written order, so it binds none.
     let composed = make_composed(|reference| {
         reference["status"] = json!("unresolved");
         reference["dispatch"] = json!("dynamic");
         reference["reason"] = json!("a metaclass's `__call__` runs before `__init__` would");
         reference.as_object_mut().unwrap().remove("target");
+        reference.as_object_mut().unwrap().remove("arguments");
     });
     assert!(leaves_the_call_opaque(&composed), "{composed}");
 }
