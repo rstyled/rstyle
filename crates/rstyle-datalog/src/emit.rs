@@ -9,6 +9,7 @@
 //!    `place_access`, `call_ref`, `cpg_node`.
 //! 4. **Flow-sensitive, defect, and taint contract facts** (`emit_flow`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -83,7 +84,8 @@ pub(crate) enum Arg<'a> {
 
 pub(crate) struct Emitter {
     builder: NumberedFactsBuilder,
-    counts: BTreeMap<String, usize>,
+    counts: BTreeMap<&'static str, usize>,
+    scratch: Vec<FactId>,
 }
 
 impl Emitter {
@@ -91,27 +93,25 @@ impl Emitter {
         Self {
             builder: NumberedFactsBuilder::new(),
             counts: BTreeMap::new(),
+            scratch: Vec::with_capacity(8),
         }
     }
 
-    pub(crate) fn row(&mut self, relation: &str, args: &[Arg<'_>]) {
-        let ids: Vec<FactId> = args
-            .iter()
-            .map(|arg| match *arg {
-                Arg::Str(s) => self.builder.str(s),
-                Arg::Int(n) => self.builder.int(n),
-                Arg::Bool(b) => self.builder.int(i64::from(b)),
-            })
-            .collect();
-        self.builder.push(relation, &ids);
-        *self.counts.entry(relation.to_owned()).or_insert(0) += 1;
+    pub(crate) fn row(&mut self, relation: &'static str, args: &[Arg<'_>]) {
+        push_row(&mut self.builder, &mut self.scratch, relation, args);
+        *self.counts.entry(relation).or_insert(0) += 1;
     }
 
     pub(crate) fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
         let total_facts = self.counts.values().sum();
+        let counts = self
+            .counts
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
         EmittedFacts {
             numbered: self.builder.finish(),
-            counts: self.counts,
+            counts,
             total_facts,
             documents_loaded,
             functions_loaded,
@@ -119,32 +119,51 @@ impl Emitter {
     }
 }
 
-/// Line-lookup table built from optional file contents in a CPG unit.
+fn push_row(
+    builder: &mut NumberedFactsBuilder,
+    scratch: &mut Vec<FactId>,
+    relation: &'static str,
+    args: &[Arg<'_>],
+) {
+    scratch.clear();
+    scratch.extend(args.iter().map(|arg| match *arg {
+        Arg::Str(s) => builder.str(s),
+        Arg::Int(n) => builder.int(n),
+        Arg::Bool(b) => builder.int(i64::from(b)),
+    }));
+    builder.push(relation, scratch);
+}
+
+/// O(log lines) line-lookup table precomputing newline offsets for each file in a CPG unit.
 pub(crate) struct LineTable<'a> {
-    files: HashMap<&'a str, &'a str>,
+    newlines: HashMap<&'a str, Vec<usize>>,
 }
 
 impl<'a> LineTable<'a> {
     pub(crate) fn new(unit: &'a Unit) -> Self {
-        let files = unit
+        let newlines = unit
             .files
             .iter()
-            .filter_map(|file| Some((file.id.as_str(), file.content.as_deref()?)))
+            .filter_map(|file| {
+                let content = file.content.as_deref()?;
+                let offsets: Vec<usize> = content
+                    .as_bytes()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &b)| (b == b'\n').then_some(i))
+                    .collect();
+                Some((file.id.as_str(), offsets))
+            })
             .collect();
-        Self { files }
+        Self { newlines }
     }
 
     pub(crate) fn line_of(&self, span: Option<&FileSpan>) -> i64 {
         let Some(span) = span else { return 0 };
-        let Some(content) = self.files.get(span.file.as_str()) else {
+        let Some(offsets) = self.newlines.get(span.file.as_str()) else {
             return 0;
         };
-        let end = span.start.min(content.len());
-        let line = content.as_bytes()[..end]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            + 1;
+        let line = offsets.partition_point(|&nl| nl < span.start) + 1;
         i64::try_from(line).unwrap_or(0)
     }
 }
@@ -153,8 +172,7 @@ struct FnCtx<'a> {
     fn_id: &'a str,
     defs: &'a HashMap<&'a str, &'a Definition>,
     symbols: HashMap<&'a str, &'a str>,
-    node_spans: HashMap<&'a str, Option<&'a FileSpan>>,
-    node_kinds: HashMap<&'a str, NodeKind>,
+    nodes: HashMap<&'a str, (Option<&'a FileSpan>, NodeKind)>,
     lines: &'a LineTable<'a>,
 }
 
@@ -208,7 +226,7 @@ fn emit_unit_cpg_and_flow(emitter: &mut Emitter, unit: &Unit, records: &[Record]
     for function in unit.functions.as_deref().unwrap_or_default() {
         emit_function_cpg(emitter, function, &defs, &lines);
     }
-    crate::emit_flow::emit_document_flow(emitter, unit, records);
+    crate::emit_flow::emit_document_flow(emitter, unit, records, (&defs, &lines));
 }
 
 fn emit_unit_layer(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
@@ -500,15 +518,10 @@ fn emit_function_cpg(
             .iter()
             .map(|s| (s.id.as_str(), s.name.as_str()))
             .collect(),
-        node_spans: function
+        nodes: function
             .nodes
             .iter()
-            .map(|n| (n.id.as_str(), n.span.as_ref()))
-            .collect(),
-        node_kinds: function
-            .nodes
-            .iter()
-            .map(|n| (n.id.as_str(), n.kind))
+            .map(|n| (n.id.as_str(), (n.span.as_ref(), n.kind)))
             .collect(),
         lines,
     };
@@ -581,9 +594,11 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
             Some(false) => 0,
             None => -1,
         };
-        let line = ctx
-            .lines
-            .line_of(ctx.node_spans.get(place.node.as_str()).copied().flatten());
+        let line = ctx.lines.line_of(
+            ctx.nodes
+                .get(place.node.as_str())
+                .and_then(|&(span, _)| span),
+        );
         emitter.row(
             "place_access",
             &[
@@ -602,15 +617,14 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
 
 fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
     for r in &function.refs {
+        let node_info = ctx.nodes.get(r.node.as_str()).copied();
         let is_call = r.dispatch.is_some()
             || r.calls_back.is_some()
-            || ctx.node_kinds.get(r.node.as_str()) == Some(&NodeKind::Call);
+            || node_info.is_some_and(|(_, kind)| kind == NodeKind::Call);
         if !is_call {
             continue;
         }
-        let line = ctx
-            .lines
-            .line_of(ctx.node_spans.get(r.node.as_str()).copied().flatten());
+        let line = ctx.lines.line_of(node_info.and_then(|(span, _)| span));
         let target_str = resolve_ref_target(
             r.selected.as_ref().or(r.target.as_ref()),
             ctx.defs,
@@ -625,7 +639,7 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&r.node),
-                Arg::Str(&target_str),
+                Arg::Str(target_str),
                 Arg::Str(disp_str),
                 Arg::Str(status.as_str()),
                 Arg::Bool(cb_flag),
@@ -635,7 +649,7 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
         emit_callback_edges(
             emitter,
             ctx,
-            &target_str,
+            target_str,
             r.calls_back.as_ref().zip(Some(line)),
         );
     }
@@ -672,46 +686,43 @@ fn emit_callback_edges(
     }
 }
 
-fn resolve_ref_target(
-    target: Option<&RefTarget>,
-    defs: &HashMap<&str, &Definition>,
-    symbols: &HashMap<&str, &str>,
-) -> String {
+fn resolve_ref_target<'a>(
+    target: Option<&'a RefTarget>,
+    defs: &HashMap<&str, &'a Definition>,
+    symbols: &HashMap<&str, &'a str>,
+) -> &'a str {
     let Some(target) = target else {
-        return String::new();
+        return "";
     };
+    let id = target.id.as_deref();
     match target.kind {
-        TargetKind::Definition => target
-            .id
-            .as_deref()
-            .and_then(|id| defs.get(id).map(|d| d.stable_identity.clone()))
-            .or_else(|| target.id.clone())
-            .unwrap_or_default(),
-        TargetKind::Symbol => target
-            .id
-            .as_deref()
-            .and_then(|id| symbols.get(id).map(|s| (*s).to_owned()))
-            .or_else(|| target.id.clone())
-            .unwrap_or_default(),
-        TargetKind::LibraryOperation => target
-            .operation
-            .clone()
-            .or_else(|| target.id.clone())
-            .unwrap_or_default(),
-        _ => target.id.clone().unwrap_or_default(),
+        TargetKind::Definition => id
+            .and_then(|k| defs.get(k).map(|d| d.stable_identity.as_str()))
+            .or(id)
+            .unwrap_or(""),
+        TargetKind::Symbol => id
+            .and_then(|k| symbols.get(k).copied())
+            .or(id)
+            .unwrap_or(""),
+        TargetKind::LibraryOperation => target.operation.as_deref().or(id).unwrap_or(""),
+        _ => id.unwrap_or(""),
     }
 }
 
-fn format_place_path(steps: &[Step]) -> String {
-    steps
-        .iter()
-        .map(|step| match step {
-            Step::Field(f) => f.field.as_str(),
-            Step::Index(_) => "[]",
-            Step::Deref(_) => "*",
-        })
-        .collect::<Vec<_>>()
-        .join(".")
+fn step_label(step: &Step) -> &str {
+    match step {
+        Step::Field(f) => f.field.as_str(),
+        Step::Index(_) => "[]",
+        Step::Deref(_) => "*",
+    }
+}
+
+fn format_place_path(steps: &[Step]) -> Cow<'_, str> {
+    match steps {
+        [] => Cow::Borrowed(""),
+        [single] => Cow::Borrowed(step_label(single)),
+        many => Cow::Owned(many.iter().map(step_label).collect::<Vec<_>>().join(".")),
+    }
 }
 
 struct EnumName {
@@ -864,8 +875,7 @@ mod tests {
             fn_id: "demo::f",
             defs: &def_map,
             symbols: HashMap::new(),
-            node_spans: HashMap::new(),
-            node_kinds: HashMap::new(),
+            nodes: HashMap::new(),
             lines: &lines,
         };
         let mut emitter = Emitter::new();

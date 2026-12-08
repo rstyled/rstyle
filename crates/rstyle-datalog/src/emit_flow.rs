@@ -2,17 +2,17 @@
 //! facts from `rstyle_core::cpg::records` and `rstyle_core::cpg::defects::taint` so defect rules
 //! run declaratively in Datalog with zero contract drift.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use rstyle_core::cpg::defects::Examined;
 use rstyle_core::cpg::defects::ignored_result::ResultUse;
 use rstyle_core::cpg::defects::taint::{self, Models, Sink};
 use rstyle_core::cpg::defects::value_flow::{End, FlowCall, Start, ValueFlows};
 use rstyle_core::cpg::flow::Derived;
-use rstyle_core::cpg::model::{Document, Unit};
+use rstyle_core::cpg::model::{Definition, Document, Unit};
 use rstyle_core::cpg::records::{Demand, Measured, Record};
 
-use crate::emit::{Arg, Emitter};
+use crate::emit::{Arg, Emitter, LineTable};
 use crate::emit_writes::emit_unit_writes;
 
 /// Schema documentation for Layer 4 flow-sensitive, defect, and taint contract base relations.
@@ -199,7 +199,12 @@ pub(crate) fn derive_records_parallel(
 }
 
 /// Emits flow-sensitive, result-use, and value-flow facts for one document's derived records.
-pub(crate) fn emit_document_flow(emitter: &mut Emitter, unit: &Unit, records: &[Record]) {
+pub(crate) fn emit_document_flow(
+    emitter: &mut Emitter,
+    unit: &Unit,
+    records: &[Record],
+    (defs, lines): (&HashMap<&str, &Definition>, &LineTable<'_>),
+) {
     let flows_by_fn: HashMap<&str, &Derived> = records
         .iter()
         .filter(|r| {
@@ -208,7 +213,7 @@ pub(crate) fn emit_document_flow(emitter: &mut Emitter, unit: &Unit, records: &[
         })
         .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
         .collect();
-    emit_unit_writes(emitter, unit, &flows_by_fn);
+    emit_unit_writes(emitter, unit, &flows_by_fn, (defs, lines));
     for record in records {
         emit_record(emitter, record);
     }
@@ -335,16 +340,17 @@ fn emit_call_keys(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &Flow
         Some(call.name.as_str()),
         Some(strip_identity_ns(&call.identity)),
     ];
-    let keys: BTreeSet<&str> = candidates
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect();
-    for key in keys {
-        emitter.row(
-            "flow_call_key",
-            &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Str(key)],
-        );
+    let mut seen = [""; 4];
+    let mut count = 0usize;
+    for key in candidates.into_iter().flatten().filter(|s| !s.is_empty()) {
+        if !seen[..count].contains(&key) {
+            seen[count] = key;
+            count += 1;
+            emitter.row(
+                "flow_call_key",
+                &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Str(key)],
+            );
+        }
     }
 }
 
