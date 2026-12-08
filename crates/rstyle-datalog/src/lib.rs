@@ -7,7 +7,7 @@ pub mod engine;
 pub mod rules;
 pub mod stdlib;
 
-pub use emit::{BASE_SCHEMA, EmittedFacts, emit_documents};
+pub use emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents, emit_documents_with_layers};
 pub use emit_flow::FLOW_SCHEMA;
 pub use engine::{Cell, CpgEngine, QueryTable, RunReport};
 pub use rules::{DEAD_STORE_DL, IGNORED_RESULT_DL, TAINT_FLOW_DL, builtin_rule};

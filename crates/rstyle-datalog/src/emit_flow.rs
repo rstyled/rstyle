@@ -12,7 +12,7 @@ use rstyle_core::cpg::flow::Derived;
 use rstyle_core::cpg::model::{Definition, Document, Unit};
 use rstyle_core::cpg::records::{Demand, Measured, Record};
 
-use crate::emit::{Arg, Emitter, LineTable};
+use crate::emit::{Arg, EmitLayers, Emitter, LineTable};
 use crate::emit_writes::emit_unit_writes;
 
 /// Schema documentation for Layer 4 flow-sensitive, defect, and taint contract base relations.
@@ -201,44 +201,67 @@ pub(crate) fn derive_records_parallel(
 /// Emits flow-sensitive, result-use, and value-flow facts for one document's derived records.
 pub(crate) fn emit_document_flow(
     emitter: &mut Emitter,
-    unit: &Unit,
-    records: &[Record],
-    (defs, lines): (&HashMap<&str, &Definition>, &LineTable<'_>),
+    (unit, records): (&Unit, &[Record]),
+    (defs, lines): (&HashMap<&str, &Definition>, Option<&LineTable<'_>>),
+    layers: EmitLayers,
 ) {
-    let flows_by_fn: HashMap<&str, &Derived> = records
-        .iter()
-        .filter(|r| {
-            matches!(r.measured, Measured::Known(_))
-                && matches!(r.defects, Some(Examined::Read { .. }))
-        })
-        .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
-        .collect();
-    emit_unit_writes(emitter, unit, &flows_by_fn, (defs, lines));
-    for record in records {
-        emit_record(emitter, record);
+    if layers.has(EmitLayers::WRITES)
+        && let Some(lines) = lines
+    {
+        let flows_by_fn: HashMap<&str, &Derived> = records
+            .iter()
+            .filter(|r| {
+                matches!(r.measured, Measured::Known(_))
+                    && matches!(r.defects, Some(Examined::Read { .. }))
+            })
+            .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
+            .collect();
+        emit_unit_writes(emitter, unit, &flows_by_fn, (defs, lines));
+    }
+    if layers.has(
+        EmitLayers::FLOW_DATA
+            | EmitLayers::FLOW_CTRL
+            | EmitLayers::RESULTS
+            | EmitLayers::VALUE_FLOWS,
+    ) {
+        for record in records {
+            emit_record(emitter, record, layers);
+        }
     }
 }
 
-fn emit_record(emitter: &mut Emitter, record: &Record) {
-    if let Some(flow) = &record.flow {
-        emit_derived_flow(emitter, &record.identity, flow);
+fn emit_record(emitter: &mut Emitter, record: &Record, layers: EmitLayers) {
+    if layers.has(EmitLayers::FLOW_DATA | EmitLayers::FLOW_CTRL)
+        && let Some(flow) = &record.flow
+    {
+        emit_derived_flow(emitter, &record.identity, flow, layers);
     }
-    if matches!(record.measured, Measured::Known(_))
+    if layers.has(EmitLayers::RESULTS | EmitLayers::VALUE_FLOWS)
+        && matches!(record.measured, Measured::Known(_))
         && let Some(Examined::Read { results, flows, .. }) = &record.defects
     {
-        emit_result_uses(emitter, &record.identity, &record.path, results);
-        emit_value_flows(emitter, &record.identity, flows);
+        if layers.has(EmitLayers::RESULTS) {
+            emit_result_uses(emitter, &record.identity, &record.path, results);
+        }
+        if layers.has(EmitLayers::VALUE_FLOWS) {
+            emit_value_flows(emitter, &record.identity, flows);
+        }
     }
 }
 
-fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
-    emit_derived_flow_edges(emitter, fn_id, flow);
+fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived, layers: EmitLayers) {
+    if layers.has(EmitLayers::FLOW_DATA) {
+        emit_derived_flow_data(emitter, fn_id, flow);
+    }
+    if layers.has(EmitLayers::FLOW_CTRL) {
+        emit_derived_flow_ctrl(emitter, fn_id, flow);
+    }
     for closure in flow.closures.values() {
-        emit_derived_flow(emitter, fn_id, closure);
+        emit_derived_flow(emitter, fn_id, closure, layers);
     }
 }
 
-fn emit_derived_flow_edges(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
+fn emit_derived_flow_data(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for edge in flow.data.as_deref().unwrap_or_default() {
         emitter.row(
             "flow_def_use",
@@ -251,6 +274,9 @@ fn emit_derived_flow_edges(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
             ],
         );
     }
+}
+
+fn emit_derived_flow_ctrl(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for edge in &flow.control {
         emitter.row(
             "flow_ctrl_dep",
@@ -532,7 +558,7 @@ mod tests {
         .unwrap();
         let mut emitter = Emitter::new();
         let record = records.remove(0);
-        emit_record(&mut emitter, &record);
+        emit_record(&mut emitter, &record, EmitLayers::all());
         assert!(record.flow.is_none());
     }
 }

@@ -12,7 +12,7 @@ use datafox::{
 use rstyle_core::cpg::model::Document;
 use serde::Serialize;
 
-use crate::emit::{BASE_SCHEMA, EmittedFacts, emit_documents};
+use crate::emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents_with_layers};
 use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
@@ -64,10 +64,18 @@ pub struct CpgEngine {
 }
 
 impl CpgEngine {
-    /// Builds a query engine from already-parsed CPG documents.
+    /// Builds a query engine from already-parsed CPG documents, emitting all fact layers.
     pub fn from_documents(documents: &[Document]) -> Result<Self, String> {
+        Self::from_documents_with_layers(documents, EmitLayers::all())
+    }
+
+    /// Builds a query engine from already-parsed CPG documents, emitting only `layers`.
+    pub fn from_documents_with_layers(
+        documents: &[Document],
+        layers: EmitLayers,
+    ) -> Result<Self, String> {
         let started = Instant::now();
-        let emitted: EmittedFacts = emit_documents(documents)?;
+        let emitted: EmittedFacts = emit_documents_with_layers(documents, layers)?;
         let storage = InMemoryStorage::from_numbered(emitted.numbered);
         let stdlib = datafox::parse_program(STDLIB_DL).expect("built-in stdlib parses");
         let stdlib_relations: BTreeSet<String> = stdlib
@@ -88,13 +96,26 @@ impl CpgEngine {
         })
     }
 
-    // rstyle-allow(side_effect_density): IO boundary: loads CPG JSON documents from files and directories
-    /// Loads one or more `.cpg.json` files (or directories containing them) from disk.
+    /// Loads one or more `.cpg.json` / `.cpg.json.zst` files (or directories) with all layers.
     pub fn from_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Self, String> {
+        Self::from_paths_with_layers(paths, EmitLayers::all())
+    }
+
+    /// Loads CPG documents from `paths`, deriving and emitting only the layers needed by `source`.
+    pub fn from_paths_for_query<P: AsRef<Path>>(paths: &[P], source: &str) -> Result<Self, String> {
+        let layers = layers_for_query(source)?;
+        Self::from_paths_with_layers(paths, layers)
+    }
+
+    // rstyle-allow(side_effect_density): IO boundary: loads CPG JSON/zstd documents from files and directories
+    fn from_paths_with_layers<P: AsRef<Path>>(
+        paths: &[P],
+        layers: EmitLayers,
+    ) -> Result<Self, String> {
         let started = Instant::now();
         let files = expand_paths(paths)?;
         let docs = read_documents(&files)?;
-        let mut engine = Self::from_documents(&docs)?;
+        let mut engine = Self::from_documents_with_layers(&docs, layers)?;
         engine.load_elapsed = started.elapsed();
         Ok(engine)
     }
@@ -205,6 +226,30 @@ impl CpgEngine {
             }
         }
         refs
+    }
+}
+
+fn layers_for_query(source: &str) -> Result<EmitLayers, String> {
+    check_query_depth(source)?;
+    let program =
+        datafox::parse_program(source.trim()).map_err(|e| format!("Datalog parse error: {e}"))?;
+    let mut layers = EmitLayers::empty();
+    for rule in &program.rules {
+        for clause in &rule.body {
+            add_clause_layer(clause, &mut layers);
+        }
+    }
+    for query in &program.queries {
+        for clause in query.clauses() {
+            add_clause_layer(&clause, &mut layers);
+        }
+    }
+    Ok(layers)
+}
+
+fn add_clause_layer(clause: &Clause, layers: &mut EmitLayers) {
+    if let Clause::Atom(atom) | Clause::Negated(atom) = clause {
+        layers.add_predicate(&atom.predicate);
     }
 }
 
@@ -489,5 +534,33 @@ mod tests {
         let quoted_parens = engine.run(r#"unit(_, "((((", _, _)"#).is_ok();
         let deep_err = engine.run(&deep).is_err();
         assert!(shadowed.tables[0].rows.len() == 3 && quoted_parens && deep_err);
+    }
+
+    #[test]
+    fn from_paths_for_query_emits_only_demanded_layers() {
+        let path = fixture("taint-go.cpg.json");
+        let full = CpgEngine::from_paths(&[&path]).unwrap();
+        let unit_only = CpgEngine::from_paths_for_query(&[&path], "unit(U, _, _, _)").unwrap();
+        let taint = CpgEngine::from_paths_for_query(&[&path], crate::TAINT_FLOW_DL).unwrap();
+        let dead = CpgEngine::from_paths_for_query(&[&path], crate::DEAD_STORE_DL).unwrap();
+        let writes_only =
+            CpgEngine::from_paths_for_query(&[&path], "flow_write(Fn, _, _, _, _)").unwrap();
+        let ctrl_only =
+            CpgEngine::from_paths_for_query(&[&path], "flow_ctrl_dep(Fn, _, _, _)").unwrap();
+        let ignored = CpgEngine::from_paths_for_query(&[&path], crate::IGNORED_RESULT_DL).unwrap();
+        let bad = CpgEngine::from_paths_for_query(&[&path], "bad :-").is_err();
+        assert!(
+            unit_only.total_facts() < full.total_facts()
+                && !unit_only.counts().contains_key("fn_def")
+                && !taint.counts().contains_key("cpg_node")
+                && !taint.counts().contains_key("pdg_node")
+                && !dead.counts().contains_key("flow_ctrl_dep")
+                && !writes_only.counts().contains_key("flow_def_use")
+                && !ctrl_only.counts().contains_key("flow_def_use")
+                && !ignored.counts().contains_key("flow_call")
+                && taint.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
+                    == full.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
+                && bad
+        );
     }
 }

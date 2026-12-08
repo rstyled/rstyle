@@ -176,57 +176,228 @@ struct FnCtx<'a> {
     lines: &'a LineTable<'a>,
 }
 
+/// Bitmask selecting which CPG fact layers to derive and emit for a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmitLayers(u16);
+
+impl EmitLayers {
+    pub const UNIT: u16 = 1 << 0;
+    pub const FN_DEF: u16 = 1 << 1;
+    pub const FN_DETAILS: u16 = 1 << 2;
+    pub const PDG: u16 = 1 << 3;
+    pub const CPG_CFG: u16 = 1 << 4;
+    pub const FLOW_DATA: u16 = 1 << 5;
+    pub const FLOW_CTRL: u16 = 1 << 6;
+    pub const WRITES: u16 = 1 << 7;
+    pub const RESULTS: u16 = 1 << 8;
+    pub const VALUE_FLOWS: u16 = 1 << 9;
+    const ALL_BITS: u16 = (1 << 10) - 1;
+
+    pub const fn all() -> Self {
+        Self(Self::ALL_BITS)
+    }
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    pub const fn has(self, mask: u16) -> bool {
+        (self.0 & mask) != 0
+    }
+
+    pub fn add_predicate(&mut self, predicate: &str) {
+        if let Some(&(_, mask)) = RELATION_LAYERS.iter().find(|(name, _)| *name == predicate) {
+            self.0 |= mask;
+        }
+    }
+
+    fn demand(self) -> Demand {
+        Demand {
+            graphs: self.has(Self::PDG),
+            bounds: false,
+            flow: self.has(Self::FLOW_DATA | Self::FLOW_CTRL | Self::WRITES),
+            defects: self.has(Self::WRITES | Self::RESULTS | Self::VALUE_FLOWS),
+        }
+    }
+}
+
+const RELATION_LAYERS: &[(&str, u16)] = &[
+    ("unit", EmitLayers::UNIT),
+    ("file", EmitLayers::UNIT),
+    ("capability", EmitLayers::UNIT),
+    ("import", EmitLayers::UNIT),
+    ("def", EmitLayers::UNIT),
+    ("implements", EmitLayers::UNIT),
+    ("fn_def", EmitLayers::FN_DEF),
+    ("param", EmitLayers::FN_DETAILS),
+    ("call", EmitLayers::FN_DETAILS),
+    ("ext_call", EmitLayers::FN_DETAILS),
+    ("effect", EmitLayers::FN_DETAILS),
+    ("mutation", EmitLayers::FN_DETAILS),
+    ("mutates_type", EmitLayers::FN_DETAILS),
+    ("guard_clause", EmitLayers::FN_DETAILS),
+    ("pdg_node", EmitLayers::PDG),
+    ("pdg_edge", EmitLayers::PDG),
+    ("cpg_node", EmitLayers::CPG_CFG),
+    ("cfg_edge", EmitLayers::CPG_CFG),
+    ("cfg_exit", EmitLayers::CPG_CFG),
+    ("place_access", EmitLayers::CPG_CFG),
+    ("call_ref", EmitLayers::CPG_CFG),
+    ("callback_edge", EmitLayers::CPG_CFG),
+    ("flow_def_use", EmitLayers::FLOW_DATA),
+    ("flow_ctrl_dep", EmitLayers::FLOW_CTRL),
+    ("flow_loop", EmitLayers::FLOW_CTRL),
+    ("flow_write", EmitLayers::WRITES),
+    ("flow_unreliable_sym", EmitLayers::WRITES),
+    ("result_use", EmitLayers::RESULTS),
+    ("flow_call", EmitLayers::VALUE_FLOWS),
+    ("flow_call_key", EmitLayers::VALUE_FLOWS),
+    ("flow_hop", EmitLayers::VALUE_FLOWS),
+    ("flow_hop_elem", EmitLayers::VALUE_FLOWS),
+    ("flow_typed_param", EmitLayers::VALUE_FLOWS),
+    ("flow_literal", EmitLayers::VALUE_FLOWS),
+    ("flow_named", EmitLayers::VALUE_FLOWS),
+    ("flow_list_lit", EmitLayers::VALUE_FLOWS),
+    ("flow_string_arg", EmitLayers::VALUE_FLOWS),
+    ("taint_source", EmitLayers::VALUE_FLOWS),
+    ("taint_sanitizer", EmitLayers::VALUE_FLOWS),
+    ("taint_input_param", EmitLayers::VALUE_FLOWS),
+    ("taint_sink_any", EmitLayers::VALUE_FLOWS),
+    ("taint_sink_only", EmitLayers::VALUE_FLOWS),
+    ("taint_sink_when", EmitLayers::VALUE_FLOWS),
+    ("taint_sink_argv", EmitLayers::VALUE_FLOWS),
+    ("taint_sink_shell", EmitLayers::VALUE_FLOWS),
+    ("calls_direct", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("reaches", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    (
+        "reaches_effect",
+        EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG,
+    ),
+    (
+        "reaches_mutation",
+        EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG,
+    ),
+    ("pdg_data_reaches", EmitLayers::PDG),
+    ("pdg_dep_reaches", EmitLayers::PDG),
+    ("param_flows_to_call", EmitLayers::PDG),
+    ("call_under_branch", EmitLayers::PDG),
+    ("cfg_reaches", EmitLayers::CPG_CFG),
+    ("cfg_in_loop", EmitLayers::CPG_CFG),
+];
+
 /// Emits all four CPG fact layers (including flow-sensitive & defect facts) for `documents`.
 pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
+    emit_documents_with_layers(documents, EmitLayers::all())
+}
+
+/// Emits only the CPG fact layers requested by `layers`, avoiding unneeded derivations.
+pub fn emit_documents_with_layers(
+    documents: &[Document],
+    layers: EmitLayers,
+) -> Result<EmittedFacts, String> {
     let mut emitter = Emitter::new();
-    crate::emit_flow::emit_taint_contracts(&mut emitter);
-    let demand = Demand {
-        graphs: true,
-        bounds: false,
-        flow: true,
-        defects: true,
+    if layers.has(EmitLayers::VALUE_FLOWS) {
+        crate::emit_flow::emit_taint_contracts(&mut emitter);
+    }
+    let needs_records = layers.has(
+        EmitLayers::FN_DEF
+            | EmitLayers::FN_DETAILS
+            | EmitLayers::PDG
+            | EmitLayers::FLOW_DATA
+            | EmitLayers::FLOW_CTRL
+            | EmitLayers::WRITES
+            | EmitLayers::RESULTS
+            | EmitLayers::VALUE_FLOWS,
+    );
+    let derived = if needs_records {
+        crate::emit_flow::derive_records_parallel(documents, layers.demand())
+    } else {
+        documents.iter().map(|_| Ok(Vec::new())).collect()
     };
-    let derived = crate::emit_flow::derive_records_parallel(documents, demand);
     let mut functions_loaded = 0usize;
 
     for (doc, records) in documents.iter().zip(derived) {
         let records = records?;
-        let unit = doc.unit.as_ref().expect("records requires a unit");
-        functions_loaded += emit_document(&mut emitter, doc, unit, &records);
+        let unit = doc
+            .unit
+            .as_ref()
+            .ok_or_else(|| "The document has no unit".to_owned())?;
+        functions_loaded += emit_document(&mut emitter, doc, (unit, &records), layers);
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
 }
 
-fn emit_document(emitter: &mut Emitter, doc: &Document, unit: &Unit, records: &[Record]) -> usize {
-    emit_unit_layer(emitter, doc, unit);
-    let functions_loaded = emit_record_facts(emitter, records);
-    emit_unit_cpg_and_flow(emitter, unit, records);
+fn emit_document(
+    emitter: &mut Emitter,
+    doc: &Document,
+    (unit, records): (&Unit, &[Record]),
+    layers: EmitLayers,
+) -> usize {
+    if layers.has(EmitLayers::UNIT) {
+        emit_unit_layer(emitter, doc, unit);
+    }
+    let functions_loaded = emit_record_facts(emitter, records, layers);
+    emit_unit_cpg_and_flow(emitter, unit, records, layers);
     functions_loaded
 }
 
-fn emit_record_facts(emitter: &mut Emitter, records: &[Record]) -> usize {
+fn emit_record_facts(emitter: &mut Emitter, records: &[Record], layers: EmitLayers) -> usize {
+    let emit_any = layers.has(EmitLayers::FN_DEF | EmitLayers::FN_DETAILS | EmitLayers::PDG);
     let mut functions_loaded = 0usize;
     for record in records {
         if let Measured::Known(facts) | Measured::Body(facts) = &record.measured {
-            emit_fn_facts(emitter, facts, record.graph.as_ref().or(facts.pdg.as_ref()));
+            if emit_any {
+                emit_fn_facts(
+                    emitter,
+                    facts,
+                    record.graph.as_ref().or(facts.pdg.as_ref()),
+                    layers,
+                );
+            }
             functions_loaded += 1;
         }
     }
     functions_loaded
 }
 
-fn emit_unit_cpg_and_flow(emitter: &mut Emitter, unit: &Unit, records: &[Record]) {
-    let lines = LineTable::new(unit);
-    let defs: HashMap<&str, &Definition> = unit
-        .definitions
-        .iter()
-        .map(|d| (d.id.as_str(), d))
-        .collect();
-    for function in unit.functions.as_deref().unwrap_or_default() {
-        emit_function_cpg(emitter, function, &defs, &lines);
+fn emit_unit_cpg_and_flow(
+    emitter: &mut Emitter,
+    unit: &Unit,
+    records: &[Record],
+    layers: EmitLayers,
+) {
+    let need_tables = layers.has(EmitLayers::CPG_CFG | EmitLayers::WRITES);
+    let lines = need_tables.then(|| LineTable::new(unit));
+    let defs: HashMap<&str, &Definition> = if need_tables {
+        unit.definitions
+            .iter()
+            .map(|d| (d.id.as_str(), d))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    if let Some(lines) = lines.as_ref()
+        && layers.has(EmitLayers::CPG_CFG)
+    {
+        for function in unit.functions.as_deref().unwrap_or_default() {
+            emit_function_cpg(emitter, function, &defs, lines);
+        }
     }
-    crate::emit_flow::emit_document_flow(emitter, unit, records, (&defs, &lines));
+    if layers.has(
+        EmitLayers::FLOW_DATA
+            | EmitLayers::FLOW_CTRL
+            | EmitLayers::WRITES
+            | EmitLayers::RESULTS
+            | EmitLayers::VALUE_FLOWS,
+    ) {
+        crate::emit_flow::emit_document_flow(
+            emitter,
+            (unit, records),
+            (&defs, lines.as_ref()),
+            layers,
+        );
+    }
 }
 
 fn emit_unit_layer(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
@@ -318,13 +489,27 @@ fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
     }
 }
 
-fn emit_fn_facts(emitter: &mut Emitter, facts: &FnFacts, pdg: Option<&Pdg>) {
-    emit_fn_header(emitter, facts);
-    emit_fn_calls_and_effects(emitter, facts);
-    emit_fn_mutations_and_pdg(emitter, facts, pdg);
+fn emit_fn_facts(emitter: &mut Emitter, facts: &FnFacts, pdg: Option<&Pdg>, layers: EmitLayers) {
+    if layers.has(EmitLayers::FN_DEF) {
+        emit_fn_def(emitter, facts);
+    }
+    if layers.has(EmitLayers::FN_DETAILS) {
+        emit_fn_details(emitter, facts);
+    }
+    if layers.has(EmitLayers::PDG)
+        && let Some(pdg) = pdg
+    {
+        emit_pdg(emitter, &facts.id, pdg);
+    }
 }
 
-fn emit_fn_header(emitter: &mut Emitter, facts: &FnFacts) {
+fn emit_fn_details(emitter: &mut Emitter, facts: &FnFacts) {
+    emit_fn_params(emitter, facts);
+    emit_fn_calls_and_effects(emitter, facts);
+    emit_fn_mutations(emitter, facts);
+}
+
+fn emit_fn_def(emitter: &mut Emitter, facts: &FnFacts) {
     let cyc = facts.complexity.as_ref().map_or(0, |m| m.cyclomatic as i64);
     let cog = facts.complexity.as_ref().map_or(0, |m| m.cognitive as i64);
     emitter.row(
@@ -344,7 +529,9 @@ fn emit_fn_header(emitter: &mut Emitter, facts: &FnFacts) {
     if let Some(iface) = facts.implements.as_deref() {
         emitter.row("implements", &[Arg::Str(&facts.id), Arg::Str(iface)]);
     }
+}
 
+fn emit_fn_params(emitter: &mut Emitter, facts: &FnFacts) {
     let param_offset = i64::from(facts.has_self);
     for (idx, param) in facts.param_list.iter().enumerate() {
         emitter.row(
@@ -427,13 +614,6 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
                 ],
             );
         }
-    }
-}
-
-fn emit_fn_mutations_and_pdg(emitter: &mut Emitter, facts: &FnFacts, pdg: Option<&Pdg>) {
-    emit_fn_mutations(emitter, facts);
-    if let Some(pdg) = pdg {
-        emit_pdg(emitter, &facts.id, pdg);
     }
 }
 
@@ -764,6 +944,7 @@ mod tests {
     fn emit_document_rejects_missing_unit_and_handles_missing_file_span() {
         let mut doc = parse_fixture("callables-go.cpg.json");
         doc.unit = None;
+        assert!(emit_documents_with_layers(&[doc.clone()], EmitLayers::empty()).is_err());
         assert!(emit_documents(&[doc]).is_err());
 
         let valid = parse_fixture("callables-go.cpg.json");
@@ -795,7 +976,7 @@ mod tests {
             ..base
         };
         let mut emitter = Emitter::new();
-        emit_fn_facts(&mut emitter, &facts, None);
+        emit_fn_facts(&mut emitter, &facts, None, EmitLayers::all());
         let emitted = emitter.finish(1, 1);
         assert!(
             emitted.counts.get("implements") == Some(&1)
