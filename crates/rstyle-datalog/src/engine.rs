@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use datafox::{
@@ -85,12 +85,13 @@ impl CpgEngine {
         })
     }
 
-    /// Loads one or more `.cpg.json` files from disk and builds the query engine.
+    // rstyle-allow(side_effect_density): IO boundary: loads CPG JSON documents from files and directories
+    /// Loads one or more `.cpg.json` files (or directories containing them) from disk.
     pub fn from_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Self, String> {
         let started = Instant::now();
-        let mut docs = Vec::with_capacity(paths.len());
-        for path in paths {
-            let path = path.as_ref();
+        let files = expand_paths(paths)?;
+        let mut docs = Vec::with_capacity(files.len());
+        for path in &files {
             let raw = fs::read_to_string(path)
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let doc: Document = serde_json::from_str(&raw)
@@ -283,6 +284,46 @@ fn collect_term_vars(terms: &[Term], cols: &mut Vec<String>) {
     }
 }
 
+fn expand_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Vec<PathBuf>, String> {
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        if path.is_dir() {
+            let mut found = Vec::new();
+            collect_dir_cpgs(path, &mut found)?;
+            if found.is_empty() {
+                return Err(format!("no .cpg.json files found in {}", path.display()));
+            }
+            found.sort();
+            expanded.extend(found);
+        } else {
+            expanded.push(path.to_path_buf());
+        }
+    }
+    Ok(expanded)
+}
+
+fn is_cpg_json(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".cpg.json"))
+}
+
+// rstyle-allow(side_effect_density): directory walker boundary for recursive .cpg.json discovery
+fn collect_dir_cpgs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dir_cpgs(&path, out)?;
+        } else if is_cpg_json(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +356,26 @@ mod tests {
         let invalid = CpgEngine::from_paths(&[&bad]).is_err();
         let _ = fs::remove_file(&bad);
         assert!(missing && wrote && invalid);
+    }
+
+    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("rstyle-datalog-dir-{}", std::process::id()));
+        let (nested, empty) = (root.join("sub"), root.join("empty"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = (fs::create_dir_all(&nested), fs::create_dir_all(&empty));
+        let _ = fs::copy(fixture("callables-go.cpg.json"), nested.join("a.cpg.json"));
+        let _ = fs::write(nested.join("ignore.txt"), "x");
+        (root, empty)
+    }
+
+    #[test]
+    fn from_paths_recursively_expands_directories_and_rejects_empty() {
+        let (root, empty) = stage_dir_fixture();
+        let loaded = CpgEngine::from_paths(&[&root]).map(|e| e.documents_loaded());
+        let empty_err = CpgEngine::from_paths(&[&empty]).is_err();
+        let missing_dir = collect_dir_cpgs(Path::new("/nonexistent-rstyle-dir"), &mut Vec::new());
+        let _ = fs::remove_dir_all(&root);
+        assert!(loaded == Ok(1) && empty_err && missing_dir.is_err());
     }
 
     const BAD_QUERIES: &[&str] = &[

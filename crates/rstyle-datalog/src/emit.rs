@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use datafox::{FactId, NumberedFacts, NumberedFactsBuilder};
 use rstyle_core::config::EffectPaths;
 use rstyle_core::cpg::model::{
-    Definition, Document, FileSpan, Function, Ran, RefTarget, Step, TargetKind, Unit,
+    Definition, Document, FileSpan, Function, NodeKind, Ran, RefTarget, Step, TargetKind, Unit,
 };
 use rstyle_core::facts::{CallEvent, EdgeKind, EffectKind, FnFacts, LibraryClass, Pdg};
 use serde::Serialize;
@@ -31,7 +31,10 @@ pub const BASE_SCHEMA: &[(&str, &str)] = &[
         "fn_def",
         "(FnId, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)",
     ),
-    ("param", "(FnId, Index, Name, Type, Uses)"),
+    (
+        "param",
+        "(FnId, Index, Name, Type, Uses) — Index matches pdg_node (1-based when receiver is at 0)",
+    ),
     ("call", "(CallerId, CalleeId, Line, Dynamic)"),
     (
         "ext_call",
@@ -149,6 +152,7 @@ struct FnCtx<'a> {
     defs: &'a HashMap<&'a str, &'a Definition>,
     symbols: HashMap<&'a str, &'a str>,
     node_spans: HashMap<&'a str, Option<&'a FileSpan>>,
+    node_kinds: HashMap<&'a str, NodeKind>,
     lines: &'a LineTable<'a>,
 }
 
@@ -300,12 +304,13 @@ fn emit_fn_header(emitter: &mut Emitter, facts: &FnFacts) {
         emitter.row("implements", &[Arg::Str(&facts.id), Arg::Str(iface)]);
     }
 
+    let param_offset = i64::from(facts.has_self);
     for (idx, param) in facts.param_list.iter().enumerate() {
         emitter.row(
             "param",
             &[
                 Arg::Str(&facts.id),
-                Arg::Int(idx as i64),
+                Arg::Int(idx as i64 + param_offset),
                 Arg::Str(&param.name),
                 Arg::Str(&param.ty),
                 Arg::Int(param.uses as i64),
@@ -477,6 +482,11 @@ fn emit_function_cpg(
             .iter()
             .map(|n| (n.id.as_str(), n.span.as_ref()))
             .collect(),
+        node_kinds: function
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.kind))
+            .collect(),
         lines,
     };
 
@@ -569,6 +579,12 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
 
 fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
     for r in &function.refs {
+        let is_call = r.dispatch.is_some()
+            || r.calls_back.is_some()
+            || ctx.node_kinds.get(r.node.as_str()) == Some(&NodeKind::Call);
+        if !is_call {
+            continue;
+        }
         let line = ctx
             .lines
             .line_of(ctx.node_spans.get(r.node.as_str()).copied().flatten());
@@ -770,6 +786,10 @@ mod tests {
             ),
             "op1"
         );
+        assert_eq!(
+            resolve_ref_target(Some(&mk(TargetKind::Field, Some("f1"))), &defs, &symbols),
+            "f1"
+        );
         assert_eq!(resolve_ref_target(None, &defs, &symbols), "");
         let steps = vec![
             Step::Field(FieldStep {
@@ -809,6 +829,7 @@ mod tests {
             defs: &def_map,
             symbols: HashMap::new(),
             node_spans: HashMap::new(),
+            node_kinds: HashMap::new(),
             lines: &lines,
         };
         let mut emitter = Emitter::new();

@@ -71,8 +71,34 @@ fn cli_query_from_file() {
 }
 
 #[test]
-fn cli_errors_and_help() {
-    let cases: &[&[&str]] = &[&["--help"], &["-h"], &["--bogus"], &["-q"], &["-f"], &[]];
+fn cli_limit_and_errors_and_help() {
+    let f = fixture_str("callables-go.cpg.json");
+    let (ok_lim, out_lim, _) =
+        run_cli(&["--limit", "1", "-q", "fn_def(Fn, _, _, _, _, _, _, _)", &f]);
+    let (ok_short, out_short, _) = run_cli(&[
+        "-l",
+        "1",
+        "--json",
+        "-q",
+        "fn_def(Fn, _, _, _, _, _, _, _)",
+        &f,
+    ]);
+    let parsed = serde_json::from_str::<serde_json::Value>(&out_short).ok();
+    let json_len_one = parsed.is_some_and(|v| {
+        v["tables"][0]["rows"]
+            .as_array()
+            .is_some_and(|r| r.len() == 1)
+    });
+    let cases: &[&[&str]] = &[
+        &["--help"],
+        &["-h"],
+        &["--bogus"],
+        &["-q"],
+        &["-f"],
+        &["--limit"],
+        &["--limit", "abc", &f],
+        &[],
+    ];
     let all_failed = cases.iter().all(|args| !run_cli(args).0);
-    assert!(all_failed);
+    assert!(ok_lim && out_lim.contains("showing 1 of") && ok_short && json_len_one && all_failed);
 }

@@ -7,6 +7,7 @@
 
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -15,6 +16,7 @@ use rstyle_datalog::{CpgEngine, QueryTable, RunReport};
 struct Args {
     schema: bool,
     json: bool,
+    limit: Option<usize>,
     query: Option<String>,
     query_file: Option<PathBuf>,
     cpg_files: Vec<PathBuf>,
@@ -25,6 +27,7 @@ fn parse_args() -> Result<Args, String> {
     let mut out = Args {
         schema: false,
         json: false,
+        limit: None,
         query: None,
         query_file: None,
         cpg_files: Vec::new(),
@@ -34,11 +37,17 @@ fn parse_args() -> Result<Args, String> {
     }
     if out.cpg_files.is_empty() {
         return Err(format!(
-            "expected at least one .cpg.json file\n\n{}",
+            "expected at least one .cpg.json file or directory\n\n{}",
             usage()
         ));
     }
     Ok(out)
+}
+
+fn parse_limit(rest: &mut impl Iterator<Item = String>) -> Result<usize, String> {
+    let raw = rest.next().ok_or("missing value for --limit")?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("invalid --limit value: {raw}"))
 }
 
 fn apply_arg(
@@ -52,6 +61,10 @@ fn apply_arg(
             ..out
         }),
         "--json" => Ok(Args { json: true, ..out }),
+        "-l" | "--limit" => Ok(Args {
+            limit: Some(parse_limit(rest)?),
+            ..out
+        }),
         "-q" | "--query" => {
             let value = rest.next().ok_or("missing value for --query")?;
             Ok(Args {
@@ -81,16 +94,16 @@ fn usage() -> String {
         "rstyle-datalog — Datalog query prototype over Rstyle compat.cpg documents",
         "",
         "Usage:",
-        "  rstyle-datalog --schema <file.cpg.json...>",
-        "  rstyle-datalog -q '<query or program>' [--json] <file.cpg.json...>",
-        "  rstyle-datalog -f <rules.dl> [--json] <file.cpg.json...>",
+        "  rstyle-datalog --schema <file-or-dir...>",
+        "  rstyle-datalog -q '<query or program>' [--limit <N>] [--json] <file-or-dir...>",
+        "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
         "",
         "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
     ]
     .join("\n")
 }
 
-fn format_table(table: &QueryTable) -> String {
+fn format_table(table: &QueryTable, total_rows: usize) -> String {
     if table.rows.is_empty() {
         return format!("(0 rows, {:.2}ms)", table.elapsed_ms);
     }
@@ -119,7 +132,12 @@ fn format_table(table: &QueryTable) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let footer = format!("({} rows, {:.2}ms)", table.rows.len(), table.elapsed_ms);
+    let count_note = if total_rows > table.rows.len() {
+        format!("showing {} of {} rows", table.rows.len(), total_rows)
+    } else {
+        format!("{} rows", table.rows.len())
+    };
+    let footer = format!("({count_note}, {:.2}ms)", table.elapsed_ms);
     format!("{header}\n{sep}\n{body}\n{footer}")
 }
 
@@ -138,14 +156,25 @@ fn column_widths(table: &QueryTable) -> Vec<usize> {
         .collect()
 }
 
-fn format_report(report: &RunReport, json: bool) -> String {
+fn apply_limit(mut report: RunReport, limit: Option<usize>) -> (RunReport, Vec<usize>) {
+    let totals: Vec<usize> = report.tables.iter().map(|t| t.rows.len()).collect();
+    if let Some(max_rows) = limit {
+        for table in &mut report.tables {
+            table.rows.truncate(max_rows);
+        }
+    }
+    (report, totals)
+}
+
+fn format_report(report: &RunReport, totals: &[usize], json: bool) -> String {
     if json {
         return serde_json::to_string_pretty(report).expect("RunReport is serializable");
     }
     let rendered = report
         .tables
         .iter()
-        .map(format_table)
+        .zip(totals)
+        .map(|(table, &total)| format_table(table, total))
         .collect::<Vec<_>>()
         .join("\n\n");
     format!("{rendered}\n")
@@ -170,8 +199,8 @@ fn execute() -> Result<(Option<String>, String), String> {
     let Some(source) = load_query_source(&args)? else {
         return Ok((None, engine.format_schema()));
     };
-    let report = engine.run(&source)?;
-    let body = format_report(&report, args.json);
+    let (report, totals) = apply_limit(engine.run(&source)?, args.limit);
+    let body = format_report(&report, &totals, args.json);
     let summary = (!args.json).then(|| {
         format!(
             "[loaded {} doc(s), {} fn(s), {} facts in {:.2}ms; evaluated in {:.2}ms]",
@@ -185,11 +214,19 @@ fn execute() -> Result<(Option<String>, String), String> {
     Ok((summary, body))
 }
 
+fn write_to(out: &mut impl Write, text: &str) -> Result<(), String> {
+    match out.write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(format!("failed writing output: {err}")),
+    }
+}
+
 fn print_success(summary: Option<String>, body: String) -> ExitCode {
     if let Some(line) = summary {
-        eprintln!("{line}");
+        let _ = writeln!(io::stderr().lock(), "{line}");
     }
-    print!("{body}");
+    let _ = write_to(&mut io::stdout().lock(), &body);
     ExitCode::SUCCESS
 }
 
@@ -197,8 +234,35 @@ fn main() -> ExitCode {
     match execute() {
         Ok((summary, body)) => print_success(summary, body),
         Err(msg) => {
-            eprintln!("{msg}");
+            let _ = writeln!(io::stderr().lock(), "{msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailWriter(io::ErrorKind);
+
+    impl Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "simulated"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_to_ignores_broken_pipe_and_reports_other_errors() {
+        let mut buf = Vec::new();
+        let ok = write_to(&mut buf, "hi").is_ok() && buf == b"hi";
+        let pipe = write_to(&mut FailWriter(io::ErrorKind::BrokenPipe), "hi").is_ok();
+        let other = write_to(&mut FailWriter(io::ErrorKind::PermissionDenied), "hi").is_err();
+        let flushed = FailWriter(io::ErrorKind::Other).flush().is_ok();
+        assert!(ok && pipe && other && flushed);
     }
 }

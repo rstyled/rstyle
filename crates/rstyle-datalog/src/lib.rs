@@ -108,4 +108,32 @@ mod tests {
         let report = engine.run(PROD_EFFECTS_QUERY).unwrap();
         assert!(engine.total_facts() > 100 && report.total_eval_ms < 5000.0);
     }
+
+    const METHOD_PARAM_ALIGN_QUERY: &str = r#"
+        has_param_zero(Fn) :- param(Fn, 0, _, _, _).
+        method_param(Fn, Idx, Name) :-
+            param(Fn, Idx, Name, _, _),
+            !has_param_zero(Fn),
+            pdg_node(Fn, 0, "param", _, _, _),
+            pdg_node(Fn, Idx, "param", _, _, _).
+        method_param(Fn, Idx, Name)
+    "#;
+
+    const BARE_ID_CALL_REF_QUERY: &str = r#"
+        bad(Fn, Node) :-
+            call_ref(Fn, Node, _, "none", _, 0, _),
+            cpg_node(Fn, Node, "identifier", _, _).
+        bad(Fn, Node)
+    "#;
+
+    #[test]
+    fn method_param_index_aligns_with_pdg_and_call_ref_skips_bare_identifiers() {
+        let engine = load_fixtures(&[
+            "callables-go.cpg.json",
+            "callback-free-classed-production.cpg.json",
+        ]);
+        let shifted = engine.run(METHOD_PARAM_ALIGN_QUERY).unwrap();
+        let bare_id = engine.run(BARE_ID_CALL_REF_QUERY).unwrap();
+        assert!(!shifted.tables[0].rows.is_empty() && bare_id.tables[0].rows.is_empty());
+    }
 }
