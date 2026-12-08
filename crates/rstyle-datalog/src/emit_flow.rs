@@ -49,19 +49,22 @@ pub const FLOW_SCHEMA: &[(&str, &str)] = &[
 
 /// Emits flow-sensitive, result-use, and value-flow facts for `documents`.
 pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
+    if documents.is_empty() {
+        return;
+    }
     let demand = Demand {
         graphs: false,
         bounds: false,
         flow: true,
         defects: true,
     };
+    let derived = derive_records_parallel(documents, demand);
     let mut next_site: i64 = 0;
-    for doc in documents {
-        let value = serde_json::to_value(doc).expect("Document is serializable");
-        let Ok(records) = rstyle_core::cpg::run_records(vec![value], demand) else {
+    for (doc, records) in documents.iter().zip(derived) {
+        let Some(records) = records else {
             continue;
         };
-        let unit = doc.unit.as_ref().expect("run_records requires a unit");
+        let unit = doc.unit.as_ref().expect("records requires a unit");
         let flows_by_fn: HashMap<&str, &Derived> = records
             .iter()
             .filter(|r| {
@@ -75,6 +78,30 @@ pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
             next_site = emit_record(emitter, record, next_site);
         }
     }
+}
+
+fn derive_records_parallel(documents: &[Document], demand: Demand) -> Vec<Option<Vec<Record>>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(documents.len());
+    let chunk_size = documents.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = documents
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|doc| rstyle_core::cpg::records::records(doc, demand).ok())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("record worker"))
+            .collect()
+    })
 }
 
 fn emit_record(emitter: &mut Emitter, record: &Record, mut next_site: i64) -> i64 {
