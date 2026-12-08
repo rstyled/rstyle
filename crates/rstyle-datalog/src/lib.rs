@@ -2,6 +2,7 @@
 
 pub mod emit;
 pub mod emit_flow;
+mod emit_writes;
 pub mod engine;
 pub mod rules;
 pub mod stdlib;
@@ -223,9 +224,25 @@ mod tests {
     }
 
     #[test]
-    fn dead_store_datalog_catches_overwritten_write_in_errors_go() {
-        let rust = rust_defect_sites("errors-go.cpg.json", "dead_store");
-        let dl = datalog_sites("errors-go.cpg.json", DEAD_STORE_DL, 2);
-        assert!(rust.is_subset(&dl) && extract_sites(&[vec![]], 0).is_empty());
+    fn taint_py_datalog_matches_rust_defects_report() {
+        let rust = rust_defect_sites("taint-py.cpg.json", "taint_flow");
+        let dl = datalog_sites("taint-py.cpg.json", TAINT_FLOW_DL, 2);
+        assert_eq!(dl, rust);
+    }
+
+    fn all_fixture_names() -> Vec<String> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rstyle-core/src/cpg/testdata");
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        let names = entries.filter_map(|e| e.file_name().into_string().ok());
+        names.filter(|n| n.ends_with(".cpg.json")).collect()
+    }
+
+    #[test]
+    fn dead_store_datalog_matches_rust_across_all_fixtures() {
+        let names = all_fixture_names();
+        let all_match = names.iter().all(|name| {
+            datalog_sites(name, DEAD_STORE_DL, 2) == rust_defect_sites(name, "dead_store")
+        });
+        assert!(names.len() >= 40 && all_match && extract_sites(&[vec![]], 0).is_empty());
     }
 }

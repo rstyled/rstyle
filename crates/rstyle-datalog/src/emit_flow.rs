@@ -1,14 +1,17 @@
 //! Emits Layer 4 flow-sensitive reaching-definition, result-use, and value-flow facts
 //! from `rstyle_core::cpg::run_records` so defect rules can run declaratively in Datalog.
 
+use std::collections::{BTreeSet, HashMap};
+
 use rstyle_core::cpg::defects::Examined;
 use rstyle_core::cpg::defects::ignored_result::ResultUse;
 use rstyle_core::cpg::defects::value_flow::{End, FlowCall, Start, ValueFlows};
 use rstyle_core::cpg::flow::Derived;
-use rstyle_core::cpg::model::{AccessMode, Document, Origin};
+use rstyle_core::cpg::model::Document;
 use rstyle_core::cpg::records::{Demand, Record};
 
-use crate::emit::{Arg, Emitter, LineTable};
+use crate::emit::{Arg, Emitter};
+use crate::emit_writes::emit_unit_writes;
 
 /// Schema documentation for Layer 4 flow-sensitive & defect base relations.
 pub const FLOW_SCHEMA: &[(&str, &str)] = &[
@@ -19,6 +22,7 @@ pub const FLOW_SCHEMA: &[(&str, &str)] = &[
     ("flow_ctrl_dep", "(FnId, BranchNode, TargetNode, Kind)"),
     ("flow_loop", "(FnId, HeadNode, MemberNode)"),
     ("flow_write", "(FnId, NodeId, SymId, SymName, Line)"),
+    ("flow_unreliable_sym", "(FnId, SymId)"),
     (
         "result_use",
         "(SiteIdx, FnId, CalleeId, CalleeName, Line, Dropped)",
@@ -27,17 +31,24 @@ pub const FLOW_SCHEMA: &[(&str, &str)] = &[
         "flow_call",
         "(FnId, CallIdx, Ns, Identity, Selected, Op, Line)",
     ),
+    ("flow_call_key", "(FnId, CallIdx, Key)"),
     (
         "flow_hop",
         "(FnId, FromKind, FromIdx, ToKind, ToCallIdx, ToPos)",
     ),
+    (
+        "flow_hop_elem",
+        "(FnId, FromKind, FromIdx, ToCallIdx, ToPos, ElemIdx)",
+    ),
     ("flow_typed_param", "(FnId, Ns, ParamPos, TypeOp, Line)"),
     ("flow_literal", "(FnId, CallIdx, ArgPos, Text)"),
+    ("flow_named", "(FnId, CallIdx, Param, Literal)"),
+    ("flow_list_lit", "(FnId, CallIdx, ArgPos, ElemIdx, Text)"),
+    ("flow_string_arg", "(FnId, CallIdx, ArgPos)"),
 ];
 
 /// Emits flow-sensitive, result-use, and value-flow facts for `documents`.
 pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
-    emit_source_writes(emitter, documents);
     let demand = Demand {
         graphs: false,
         bounds: false,
@@ -50,68 +61,15 @@ pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
         let Ok(records) = rstyle_core::cpg::run_records(vec![value], demand) else {
             continue;
         };
+        let unit = doc.unit.as_ref().expect("run_records requires a unit");
+        let flows_by_fn: HashMap<&str, &Derived> = records
+            .iter()
+            .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
+            .collect();
+        emit_unit_writes(emitter, unit, &flows_by_fn);
         for record in &records {
             next_site = emit_record(emitter, record, next_site);
         }
-    }
-}
-
-fn emit_source_writes(emitter: &mut Emitter, documents: &[Document]) {
-    for doc in documents {
-        let Some(unit) = doc.unit.as_ref() else {
-            continue;
-        };
-        let lines = LineTable::new(unit);
-        let defs: std::collections::HashMap<&str, &str> = unit
-            .definitions
-            .iter()
-            .map(|d| (d.id.as_str(), d.stable_identity.as_str()))
-            .collect();
-        for function in unit.functions.as_deref().unwrap_or_default() {
-            let fn_id = defs
-                .get(function.definition.as_str())
-                .copied()
-                .unwrap_or(&function.name);
-            emit_fn_writes(emitter, fn_id, function, &lines);
-        }
-    }
-}
-
-fn emit_fn_writes(
-    emitter: &mut Emitter,
-    fn_id: &str,
-    function: &rstyle_core::cpg::model::Function,
-    lines: &LineTable<'_>,
-) {
-    let nodes: std::collections::HashMap<&str, &rstyle_core::cpg::model::Node> =
-        function.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let symbols: std::collections::HashMap<&str, &str> = function
-        .symbols
-        .iter()
-        .map(|s| (s.id.as_str(), s.name.as_str()))
-        .collect();
-    for access in &function.accesses {
-        if access.mode != AccessMode::Write {
-            continue;
-        }
-        let Some(node) = nodes.get(access.node.as_str()) else {
-            continue;
-        };
-        if node.provenance.origin != Origin::Source {
-            continue;
-        }
-        let sym_name = symbols.get(access.symbol.as_str()).copied().unwrap_or("");
-        let line = lines.line_of(node.span.as_ref());
-        emitter.row(
-            "flow_write",
-            &[
-                Arg::Str(fn_id),
-                Arg::Str(&access.node),
-                Arg::Str(&access.symbol),
-                Arg::Str(sym_name),
-                Arg::Int(line),
-            ],
-        );
     }
 }
 
@@ -187,7 +145,11 @@ fn emit_value_flows(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
     emit_flow_calls(emitter, fn_id, &flows.namespace, &flows.calls);
     emit_flow_hops(emitter, fn_id, flows);
     for param in &flows.parameters {
-        let ty_op = strip_ns(param.ty.operation.as_deref(), &param.ty.identity);
+        let ty_op = strip_ns(
+            param.ty.operation.as_deref(),
+            &param.ty.name,
+            &param.ty.identity,
+        );
         emitter.row(
             "flow_typed_param",
             &[
@@ -203,7 +165,7 @@ fn emit_value_flows(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
 
 fn emit_flow_calls(emitter: &mut Emitter, fn_id: &str, ns: &str, calls: &[FlowCall]) {
     for (idx, call) in calls.iter().enumerate() {
-        let op = strip_ns(call.operation.as_deref(), &call.identity);
+        let op = strip_ns(call.operation.as_deref(), &call.name, &call.identity);
         emitter.row(
             "flow_call",
             &[
@@ -216,17 +178,81 @@ fn emit_flow_calls(emitter: &mut Emitter, fn_id: &str, ns: &str, calls: &[FlowCa
                 Arg::Int(call.line as i64),
             ],
         );
-        for (pos, text) in &call.literals {
-            emitter.row(
-                "flow_literal",
-                &[
-                    Arg::Str(fn_id),
-                    Arg::Int(idx as i64),
-                    Arg::Int(*pos as i64),
-                    Arg::Str(text),
-                ],
-            );
+        emit_call_keys(emitter, fn_id, idx as i64, call);
+        emit_call_args_meta(emitter, fn_id, idx as i64, call);
+    }
+}
+
+fn emit_call_keys(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &FlowCall) {
+    let op = call.operation.as_deref();
+    let bare = op.and_then(|s| s.split_once(':').map(|(_, rest)| rest));
+    let candidates = [
+        op,
+        bare,
+        Some(call.name.as_str()),
+        Some(strip_identity_ns(&call.identity)),
+    ];
+    let keys: BTreeSet<&str> = candidates
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    for key in keys {
+        emitter.row(
+            "flow_call_key",
+            &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Str(key)],
+        );
+    }
+}
+
+fn emit_call_args_meta(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &FlowCall) {
+    for (pos, text) in &call.literals {
+        emitter.row(
+            "flow_literal",
+            &[
+                Arg::Str(fn_id),
+                Arg::Int(call_idx),
+                Arg::Int(*pos as i64),
+                Arg::Str(text),
+            ],
+        );
+    }
+    for (param, lit) in &call.named {
+        emitter.row(
+            "flow_named",
+            &[
+                Arg::Str(fn_id),
+                Arg::Int(call_idx),
+                Arg::Str(param),
+                Arg::Str(lit),
+            ],
+        );
+    }
+    emit_call_lists_and_strings(emitter, fn_id, call_idx, call);
+}
+
+fn emit_call_lists_and_strings(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &FlowCall) {
+    for (pos, elems) in &call.lists {
+        for (elem_idx, text) in elems.iter().enumerate() {
+            if let Some(text) = text.as_deref() {
+                emitter.row(
+                    "flow_list_lit",
+                    &[
+                        Arg::Str(fn_id),
+                        Arg::Int(call_idx),
+                        Arg::Int(*pos as i64),
+                        Arg::Int(elem_idx as i64),
+                        Arg::Str(text),
+                    ],
+                );
+            }
         }
+    }
+    for pos in &call.strings {
+        emitter.row(
+            "flow_string_arg",
+            &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Int(*pos as i64)],
+        );
     }
 }
 
@@ -236,6 +262,25 @@ fn emit_flow_hops(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
             Start::Result(i) => ("result", i as i64),
             Start::Parameter(p) => ("param", p as i64),
         };
+        if let End::Argument {
+            call,
+            position,
+            element: Some(elem),
+        } = hop.to
+        {
+            emitter.row(
+                "flow_hop_elem",
+                &[
+                    Arg::Str(fn_id),
+                    Arg::Str(from_kind),
+                    Arg::Int(from_idx),
+                    Arg::Int(call as i64),
+                    Arg::Int(position as i64),
+                    Arg::Int(elem as i64),
+                ],
+            );
+            continue;
+        }
         let (to_kind, to_call, to_pos) = match hop.to {
             End::Argument { call, position, .. } => ("arg", call as i64, position as i64),
             End::Unplaced { call } => ("unplaced", call as i64, -1),
@@ -255,18 +300,27 @@ fn emit_flow_hops(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
     }
 }
 
-fn strip_ns<'a>(operation: Option<&'a str>, fallback: &'a str) -> &'a str {
-    let Some(op) = operation else {
-        return fallback;
-    };
-    op.split_once(':').map_or(op, |(_, rest)| rest)
+fn strip_ns<'a>(operation: Option<&'a str>, name: &'a str, identity: &'a str) -> &'a str {
+    if let Some(op) = operation {
+        return op.split_once(':').map_or(op, |(_, rest)| rest);
+    }
+    if !name.is_empty() {
+        return name;
+    }
+    strip_identity_ns(identity)
+}
+
+fn strip_identity_ns(identity: &str) -> &str {
+    identity
+        .split_once("::")
+        .filter(|(ns, _)| matches!(*ns, "py" | "go" | "cxx" | "rust"))
+        .map_or(identity, |(_, rest)| rest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstyle_core::cpg::defects::value_flow::Hop;
-    use rstyle_core::cpg::model::Access;
 
     fn parse_fixture(name: &str) -> Document {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -276,19 +330,19 @@ mod tests {
     }
 
     #[test]
-    fn emit_flow_handles_missing_unit_dangling_access_and_unplaced_hop() {
-        let mut doc = parse_fixture("taint-cxx.cpg.json");
-        let unit = doc.unit.as_ref().unwrap();
-        let mut func = unit.functions.as_ref().unwrap()[0].clone();
-        func.accesses.push(Access {
-            node: "missing-node-id".into(),
-            symbol: "sym".into(),
-            mode: AccessMode::Write,
-        });
-        let lines = LineTable::new(unit);
-        let mut emitter = Emitter::new();
-        emit_fn_writes(&mut emitter, "demo::f", &func, &lines);
+    fn strip_ns_handles_operation_name_and_prefixed_identity() {
+        let ok = strip_ns(Some("go:os.Open"), "os.Open", "go::os.Open") == "os.Open"
+            && strip_ns(None, "builtins.eval", "py::builtins.eval") == "builtins.eval"
+            && strip_ns(None, "", "py::os.environ") == "os.environ"
+            && strip_ns(None, "", "rust::std::env::var") == "std::env::var"
+            && strip_ns(None, "", "plain_fn") == "plain_fn";
+        assert!(ok);
+    }
 
+    #[test]
+    fn emit_flow_handles_missing_unit_and_unplaced_hop() {
+        let mut doc = parse_fixture("taint-cxx.cpg.json");
+        let mut emitter = Emitter::new();
         let flows = ValueFlows {
             identity: "demo::f".into(),
             namespace: "go".into(),
@@ -300,7 +354,6 @@ mod tests {
             parameters: Vec::new(),
         };
         emit_flow_hops(&mut emitter, "demo::f", &flows);
-
         doc.unit = None;
         emit_flow_layer(&mut emitter, &[doc]);
         let emitted = emitter.finish(1, 0);
