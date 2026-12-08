@@ -386,10 +386,7 @@ impl FunctionFacts {
         }
         let bytes = pack(unit, frames)?;
         if spoiled {
-            let path = self.objects.path(&sha256(&bytes))?;
-            if path.exists() {
-                std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-            }
+            remove_if_present(&self.objects.path(&sha256(&bytes))?)?;
         }
         let name = self.objects.put(&bytes)?;
         let mut written = self.written.lock().expect("no panic while keeping facts");
@@ -865,6 +862,30 @@ fn hex(bytes: &[u8]) -> String {
         text.push(HEX[usize::from(byte & 15)].into());
     }
     text
+}
+
+// rstyle-allow(side_effect_density): IO boundary: removes a spoiled object, ignoring concurrent removal
+fn remove_if_present(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod toctou_tests {
+    use super::remove_if_present;
+
+    #[test]
+    fn remove_if_present_handles_existing_missing_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pack.zst");
+        std::fs::write(&file, b"spoiled").unwrap();
+        assert!(remove_if_present(&file).is_ok());
+        assert!(remove_if_present(&file).is_ok());
+        assert!(remove_if_present(dir.path()).is_err());
+    }
 }
 
 #[cfg(test)]
