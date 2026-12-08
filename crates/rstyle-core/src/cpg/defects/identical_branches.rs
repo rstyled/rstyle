@@ -179,6 +179,7 @@ impl<'r, 'a> Twins<'r, 'a> {
         let written = |node: &Node| node.provenance.origin != Origin::MacroExpansion;
         let alike = left.kind == right.kind
             && left.children.len() == right.children.len()
+            && left.literal == right.literal
             && written(left)
             && written(right)
             && self.own_text(left)? == self.own_text(right)?;
