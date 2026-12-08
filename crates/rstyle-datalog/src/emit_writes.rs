@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rstyle_core::cpg::flow::Derived;
+use rstyle_core::cpg::flow::{Derived, whole_updates};
 use rstyle_core::cpg::model::{
     AccessMode, Definition, Function, Node, NodeKind, Origin, PlaceMode, Symbol, Type, TypeKind,
     Unit,
@@ -185,22 +185,6 @@ fn changed_elsewhere<'f>(function: &'f Function, vertices: &HashSet<&str>) -> BT
         .filter(|a| !strong.contains(a.node.as_str()))
         .map(|a| a.symbol.as_str());
     borrowed.chain(kept).collect()
-}
-
-fn whole_updates(function: &Function) -> HashSet<&str> {
-    let kinds: HashMap<&str, NodeKind> = function
-        .nodes
-        .iter()
-        .map(|n| (n.id.as_str(), n.kind))
-        .collect();
-    function
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::CompoundAssignment)
-        .filter_map(|n| n.children.first())
-        .map(String::as_str)
-        .filter(|target| kinds.get(target) == Some(&NodeKind::Identifier))
-        .collect()
 }
 
 fn parent_map(function: &Function) -> HashMap<&str, &Node> {
