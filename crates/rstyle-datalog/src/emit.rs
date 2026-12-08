@@ -73,13 +73,13 @@ pub struct EmittedFacts {
 }
 
 #[derive(Clone, Copy)]
-enum Arg<'a> {
+pub(crate) enum Arg<'a> {
     Str(&'a str),
     Int(i64),
     Bool(bool),
 }
 
-struct Emitter {
+pub(crate) struct Emitter {
     builder: NumberedFactsBuilder,
     counts: BTreeMap<String, usize>,
 }
@@ -92,7 +92,7 @@ impl Emitter {
         }
     }
 
-    fn row(&mut self, relation: &str, args: &[Arg<'_>]) {
+    pub(crate) fn row(&mut self, relation: &str, args: &[Arg<'_>]) {
         let ids: Vec<FactId> = args
             .iter()
             .map(|arg| match *arg {
@@ -118,12 +118,12 @@ impl Emitter {
 }
 
 /// Line-lookup table built from optional file contents in a CPG unit.
-struct LineTable<'a> {
+pub(crate) struct LineTable<'a> {
     files: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> LineTable<'a> {
-    fn new(unit: &'a Unit) -> Self {
+    pub(crate) fn new(unit: &'a Unit) -> Self {
         let files = unit
             .files
             .iter()
@@ -132,7 +132,7 @@ impl<'a> LineTable<'a> {
         Self { files }
     }
 
-    fn line_of(&self, span: Option<&FileSpan>) -> i64 {
+    pub(crate) fn line_of(&self, span: Option<&FileSpan>) -> i64 {
         let Some(span) = span else { return 0 };
         let Some(content) = self.files.get(span.file.as_str()) else {
             return 0;
@@ -156,7 +156,7 @@ struct FnCtx<'a> {
     lines: &'a LineTable<'a>,
 }
 
-/// Emits all three CPG fact layers for `documents`.
+/// Emits all four CPG fact layers (including flow-sensitive & defect facts) for `documents`.
 pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
     let mut emitter = Emitter::new();
     let mut functions_loaded = 0usize;
@@ -164,6 +164,7 @@ pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
     for doc in documents {
         functions_loaded += emit_document(&mut emitter, doc)?;
     }
+    crate::emit_flow::emit_flow_layer(&mut emitter, documents);
 
     Ok(emitter.finish(documents.len(), functions_loaded))
 }
