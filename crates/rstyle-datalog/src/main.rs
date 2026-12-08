@@ -222,12 +222,32 @@ fn write_to(out: &mut impl Write, text: &str) -> Result<(), String> {
     }
 }
 
-fn print_success(summary: Option<String>, body: String) -> ExitCode {
+// rstyle-allow(side_effect_density): CLI stdout/stderr output boundary
+fn finish_success(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    summary: Option<String>,
+    body: &str,
+) -> ExitCode {
     if let Some(line) = summary {
-        let _ = writeln!(io::stderr().lock(), "{line}");
+        let _ = writeln!(err, "{line}");
     }
-    let _ = write_to(&mut io::stdout().lock(), &body);
-    ExitCode::SUCCESS
+    match write_to(out, body) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            let _ = writeln!(err, "{msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_success(summary: Option<String>, body: String) -> ExitCode {
+    finish_success(
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+        summary,
+        &body,
+    )
 }
 
 fn main() -> ExitCode {
@@ -257,11 +277,25 @@ mod tests {
     }
 
     #[test]
-    fn write_to_ignores_broken_pipe_and_reports_other_errors() {
-        let mut buf = Vec::new();
-        let ok = write_to(&mut buf, "hi").is_ok() && buf == b"hi";
-        let pipe = write_to(&mut FailWriter(io::ErrorKind::BrokenPipe), "hi").is_ok();
-        let other = write_to(&mut FailWriter(io::ErrorKind::PermissionDenied), "hi").is_err();
+    fn finish_success_ignores_broken_pipe_and_fails_on_other_errors() {
+        let (mut buf, mut err) = (Vec::new(), Vec::new());
+        let ok = finish_success(&mut buf, &mut err, Some("s".into()), "hi") == ExitCode::SUCCESS
+            && buf == b"hi"
+            && err == b"s\n";
+        let pipe = finish_success(
+            &mut FailWriter(io::ErrorKind::BrokenPipe),
+            &mut Vec::new(),
+            None,
+            "hi",
+        ) == ExitCode::SUCCESS;
+        let mut fail_err = Vec::new();
+        let other = finish_success(
+            &mut FailWriter(io::ErrorKind::PermissionDenied),
+            &mut fail_err,
+            None,
+            "hi",
+        ) == ExitCode::FAILURE
+            && !fail_err.is_empty();
         let flushed = FailWriter(io::ErrorKind::Other).flush().is_ok();
         assert!(ok && pipe && other && flushed);
     }

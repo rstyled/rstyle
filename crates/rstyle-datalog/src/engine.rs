@@ -315,9 +315,10 @@ fn collect_dir_cpgs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let file_type = entry.file_type().ok();
+        if file_type.is_some_and(|ft| ft.is_dir()) {
             collect_dir_cpgs(&path, out)?;
-        } else if is_cpg_json(&path) {
+        } else if file_type.is_some_and(|ft| ft.is_file()) && is_cpg_json(&path) {
             out.push(path);
         }
     }
@@ -365,6 +366,8 @@ mod tests {
         let _ = (fs::create_dir_all(&nested), fs::create_dir_all(&empty));
         let _ = fs::copy(fixture("callables-go.cpg.json"), nested.join("a.cpg.json"));
         let _ = fs::write(nested.join("ignore.txt"), "x");
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink("..", nested.join("up"));
         (root, empty)
     }
 
