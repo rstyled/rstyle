@@ -66,8 +66,7 @@ impl CpgEngine {
         let started = Instant::now();
         let emitted: EmittedFacts = emit_documents(documents)?;
         let storage = InMemoryStorage::from_numbered(emitted.numbered);
-        let stdlib = datafox::parse_program(STDLIB_DL)
-            .map_err(|e| format!("built-in stdlib failed to parse: {e}"))?;
+        let stdlib = datafox::parse_program(STDLIB_DL).expect("built-in stdlib parses");
         let stdlib_relations: BTreeSet<String> = stdlib
             .defined()
             .into_iter()
@@ -170,7 +169,7 @@ impl CpgEngine {
         } else {
             let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
             datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
-                .map_err(|e| format!("stdlib evaluation error: {e}"))?
+                .expect("built-in stdlib evaluates")
         };
 
         let below = Layered::new(&self.storage, &stdlib_derived);
@@ -232,22 +231,22 @@ fn eval_one_query<S: FactStore + Sync>(
     let started = Instant::now();
     let columns = query_variables(query);
     let config = DatafoxConfig::new(store).with_environment(env.clone());
-    let client = DatafoxClient::new(config).map_err(|e| format!("query init error: {e}"))?;
+    let client = DatafoxClient::new(config).expect("valid datafox config");
 
     let mut seen: BTreeSet<Vec<Cell>> = BTreeSet::new();
     for answer in client
         .eval(query)
         .map_err(|e| format!("query eval error: {e}"))?
     {
-        let mut row = Vec::with_capacity(columns.len());
-        for col in &columns {
-            let cell = match answer.lookup(col) {
-                Some(Value::String(s)) => Cell::Str(s.to_string()),
-                Some(Value::Integer(n)) => Cell::Int(*n),
-                None => Cell::Str(String::new()),
-            };
-            row.push(cell);
-        }
+        let row = columns
+            .iter()
+            .map(
+                |col| match answer.lookup(col).expect("query variable bound") {
+                    Value::Integer(n) => Cell::Int(*n),
+                    Value::String(s) => Cell::Str(s.to_string()),
+                },
+            )
+            .collect();
         seen.insert(row);
     }
 
@@ -281,5 +280,73 @@ fn collect_term_vars(terms: &[Term], cols: &mut Vec<String>) {
             Term::Call { args, .. } => collect_term_vars(args, cols),
             Term::Const(_) | Term::Wildcard => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rstyle-core/src/cpg/testdata")
+            .join(name)
+    }
+
+    #[test]
+    fn accessors_display_and_schema_work() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        assert_eq!(engine.documents_loaded(), 1);
+        assert!(engine.functions_loaded() > 0);
+        assert!(engine.counts().contains_key("fn_def"));
+        assert!(engine.load_elapsed().as_nanos() > 0);
+        assert!(engine.format_schema().contains("fn_def"));
+        assert_eq!(Cell::Str("hi".into()).to_string(), "hi");
+        assert_eq!(Cell::Int(42).to_string(), "42");
+    }
+
+    #[test]
+    fn from_paths_reports_missing_and_invalid_files() {
+        let missing = CpgEngine::from_paths(&["/nonexistent-cpg.json"]).is_err();
+        let bad =
+            std::env::temp_dir().join(format!("rstyle-datalog-bad-{}.json", std::process::id()));
+        let wrote = fs::write(&bad, "not-json").is_ok();
+        let invalid = CpgEngine::from_paths(&[&bad]).is_err();
+        let _ = fs::remove_file(&bad);
+        assert!(missing && wrote && invalid);
+    }
+
+    const BAD_QUERIES: &[&str] = &[
+        "bad :-",
+        "only_fact(1).",
+        "bad(X) :- !bad(X).\nbad(X)",
+        "unit(U, _, _, _), X > 0",
+    ];
+
+    #[test]
+    fn run_reports_parse_empty_rule_and_eval_errors() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        let all_err = BAD_QUERIES.iter().all(|q| engine.run(q).is_err());
+        assert!(all_err);
+    }
+
+    #[test]
+    fn builtins_and_call_terms_collect_variables() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        let query =
+            "r(Fn, Cyc) :- fn_def(Fn, _, _, _, _, _, Cyc, _), Cyc > 0.\nr(Fn, Cyc), Cyc > 0";
+        let report = engine.run(query);
+        let rows = report.map(|r| r.tables[0].rows.len()).unwrap_or(0);
+        let name = "f".to_owned();
+        let var = Term::Var("X".to_owned());
+        let call = Term::Call {
+            name,
+            args: vec![var, Term::Wildcard],
+        };
+        let mut cols = Vec::new();
+        collect_term_vars(&[call], &mut cols);
+        let ok = rows > 0 && cols == ["X"];
+        assert!(ok);
     }
 }

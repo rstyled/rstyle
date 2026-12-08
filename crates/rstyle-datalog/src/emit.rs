@@ -668,3 +668,146 @@ fn enum_snake_name<T: Serialize>(value: &T) -> String {
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstyle_core::cpg::model::{CallsBack, FieldStep, IndexStep, PlaceRoot};
+    use rstyle_core::facts::{EffectEvent, EffectKind, GuardClause};
+
+    fn parse_fixture(name: &str) -> Document {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rstyle-core/src/cpg/testdata")
+            .join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn emit_document_rejects_missing_unit_and_handles_missing_file_span() {
+        let mut doc = parse_fixture("callables-go.cpg.json");
+        doc.unit = None;
+        assert!(emit_documents(&[doc]).is_err());
+
+        let valid = parse_fixture("callables-go.cpg.json");
+        let lines = LineTable::new(valid.unit.as_ref().unwrap());
+        let missing = FileSpan {
+            file: "missing-file-id".into(),
+            start: 0,
+            end: 1,
+        };
+        assert_eq!(lines.line_of(Some(&missing)), 0);
+    }
+
+    #[test]
+    fn emit_fn_facts_covers_implements_effects_guards_and_no_pdg() {
+        let doc = parse_fixture("callables-go.cpg.json");
+        let base = rstyle_core::cpg::all_facts(&doc).unwrap().remove(0);
+        let facts = FnFacts {
+            implements: Some("demo::Iface".into()),
+            pdg: None,
+            effects: vec![EffectEvent {
+                kind: EffectKind::Io,
+                detail: "write".into(),
+                line: 7,
+            }],
+            guard_clauses: vec![GuardClause {
+                line: 3,
+                statements: 2,
+            }],
+            ..base
+        };
+        let mut emitter = Emitter::new();
+        emit_fn_facts(&mut emitter, &facts);
+        let emitted = emitter.finish(1, 1);
+        assert!(
+            emitted.counts.get("implements") == Some(&1)
+                && emitted.counts.get("effect").copied().unwrap_or(0) >= 1
+                && emitted.counts.get("guard_clause") == Some(&1)
+        );
+    }
+
+    #[test]
+    fn resolve_ref_target_and_place_paths_cover_all_variants() {
+        let defs = HashMap::new();
+        let symbols = HashMap::new();
+        let mk = |kind, id: Option<&str>| RefTarget {
+            kind,
+            id: id.map(str::to_owned),
+            operation: None,
+        };
+        assert_eq!(
+            resolve_ref_target(
+                Some(&mk(TargetKind::Definition, Some("d1"))),
+                &defs,
+                &symbols
+            ),
+            "d1"
+        );
+        assert_eq!(
+            resolve_ref_target(Some(&mk(TargetKind::Symbol, Some("s1"))), &defs, &symbols),
+            "s1"
+        );
+        assert_eq!(
+            resolve_ref_target(
+                Some(&mk(TargetKind::LibraryOperation, Some("op1"))),
+                &defs,
+                &symbols
+            ),
+            "op1"
+        );
+        assert_eq!(resolve_ref_target(None, &defs, &symbols), "");
+        let steps = vec![
+            Step::Field(FieldStep {
+                field: "a".into(),
+                definition: None,
+            }),
+            Step::Index(IndexStep { index: None }),
+        ];
+        assert_eq!(format_place_path(&steps), "a.[]");
+    }
+
+    #[test]
+    fn emit_definition_rooted_place_and_callback_edges() {
+        let mut doc = parse_fixture("callables-go.cpg.json");
+        let unit = doc.unit.as_mut().unwrap();
+        let def_id = unit.definitions[0].id.clone();
+        let mut func = unit
+            .functions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| !f.places.is_empty())
+            .unwrap()
+            .clone();
+        func.places[0].root = PlaceRoot {
+            symbol: None,
+            definition: Some(def_id.clone()),
+        };
+        let lines = LineTable::new(unit);
+        let def_map: HashMap<&str, &Definition> = unit
+            .definitions
+            .iter()
+            .map(|d| (d.id.as_str(), d))
+            .collect();
+        let ctx = FnCtx {
+            fn_id: "demo::f",
+            defs: &def_map,
+            symbols: HashMap::new(),
+            node_spans: HashMap::new(),
+            lines: &lines,
+        };
+        let mut emitter = Emitter::new();
+        emit_function_places(&mut emitter, &ctx, &func);
+        let cb = CallsBack {
+            value: true,
+            reason: "test".into(),
+            runs: Some(vec![
+                Ran::Definition { id: def_id },
+                Ran::Closure { id: "c1".into() },
+            ]),
+        };
+        emit_callback_edges(&mut emitter, &ctx, "demo::cb", Some((&cb, 9)));
+        let emitted = emitter.finish(1, 1);
+        assert_eq!(emitted.counts.get("callback_edge"), Some(&1));
+    }
+}

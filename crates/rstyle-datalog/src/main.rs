@@ -136,9 +136,9 @@ fn column_widths(table: &QueryTable) -> Vec<usize> {
         .collect()
 }
 
-fn format_report(report: &RunReport, json: bool) -> Result<String, String> {
+fn format_report(report: &RunReport, json: bool) -> String {
     if json {
-        return serde_json::to_string_pretty(report).map_err(|e| e.to_string());
+        return serde_json::to_string_pretty(report).expect("RunReport is serializable");
     }
     let rendered = report
         .tables
@@ -146,28 +146,30 @@ fn format_report(report: &RunReport, json: bool) -> Result<String, String> {
         .map(format_table)
         .collect::<Vec<_>>()
         .join("\n\n");
-    Ok(format!("{rendered}\n"))
+    format!("{rendered}\n")
 }
 
-fn load_query_source(args: &Args) -> Result<String, String> {
+fn load_query_source(args: &Args) -> Result<Option<String>, String> {
+    if args.schema {
+        return Ok(None);
+    }
     match (&args.query, &args.query_file) {
-        (Some(q), _) => Ok(q.clone()),
-        (None, Some(path)) => {
-            fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
-        }
-        (None, None) => Err("missing query".to_owned()),
+        (Some(q), _) => Ok(Some(q.clone())),
+        (None, Some(path)) => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|e| format!("failed to read {}: {e}", path.display())),
+        (None, None) => Ok(None),
     }
 }
 
 fn execute() -> Result<(Option<String>, String), String> {
     let args = parse_args()?;
     let engine = CpgEngine::from_paths(&args.cpg_files)?;
-    if args.schema || (args.query.is_none() && args.query_file.is_none()) {
+    let Some(source) = load_query_source(&args)? else {
         return Ok((None, engine.format_schema()));
-    }
-    let source = load_query_source(&args)?;
+    };
     let report = engine.run(&source)?;
-    let body = format_report(&report, args.json)?;
+    let body = format_report(&report, args.json);
     let summary = (!args.json).then(|| {
         format!(
             "[loaded {} doc(s), {} fn(s), {} facts in {:.2}ms; evaluated in {:.2}ms]",
