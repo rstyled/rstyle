@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RULE: &str = "taint_flow";
 
 const SCHEMA: &str = "rstyle.taint-models/1";
+/// Frontend namespaces that ship embedded taint contract models.
+pub const NAMESPACES: &[&str] = &["go", "cxx", "rust", "py"];
 /// Model files compiled into the engine, one per frontend namespace.
 const EMBEDDED: &[&str] = &[
     include_str!("../contracts/taint/go.toml"),
@@ -29,65 +31,65 @@ const EMBEDDED: &[&str] = &[
 /// How a shell is told to take its next argument as code.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shell {
-    executables: Vec<String>,
-    flag: String,
+pub struct Shell {
+    pub executables: Vec<String>,
+    pub flag: String,
     /// Where the name a program is called by is, when it isn't the program the call runs, as
     /// `os.execl(path, name, ..)`'s is. Otherwise it's the sink's first argument.
-    name_at: Option<usize>,
+    pub name_at: Option<usize>,
 }
 
 /// A parameter a call has to pass a literal for a sink to be one, as Python's `shell=True`, by
 /// keyword or by position.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Passed {
-    parameter: String,
-    literal: String,
+pub struct Passed {
+    pub parameter: String,
+    pub literal: String,
 }
 
 /// Calls made on what a sink returns that add arguments after its own, as a builder's do: each of
 /// `one` adds what it's given, and each of `each` every element of a list written out for it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Appends {
+pub struct Appends {
     #[serde(default)]
-    one: Vec<String>,
+    pub one: Vec<String>,
     #[serde(default)]
-    each: Vec<String>,
+    pub each: Vec<String>,
 }
 
 /// Where a value is dangerous.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sink {
-    risk: String,
-    cwe: String,
-    arguments: Vec<usize>,
-    callees: Vec<String>,
-    shell: Option<Shell>,
-    when: Option<Passed>,
+pub struct Sink {
+    pub risk: String,
+    pub cwe: String,
+    pub arguments: Vec<usize>,
+    pub callees: Vec<String>,
+    pub shell: Option<Shell>,
+    pub when: Option<Passed>,
     #[serde(default)]
-    appends: Appends,
+    pub appends: Appends,
     /// Whether each of `arguments` is a program and its arguments in one, as `subprocess` takes
     /// them: a list written out, whose first element is the program, or a string, which is the
     /// program alone. A list that isn't written out can't be counted, so it's neither.
     #[serde(default)]
-    argv: bool,
+    pub argv: bool,
     /// The only input that's dangerous here, each by its source call or a parameter's type, which
     /// starts a flow for this sink alone. None means any input.
     #[serde(default)]
-    sources: Vec<String>,
+    pub sources: Vec<String>,
 }
 
 /// A type a parameter of is input in every part, where the function is handed the other type too:
 /// a request is a handler's input when it has a response to write, and not when it's a client's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InputParameter {
+pub struct InputParameter {
     #[serde(rename = "type")]
-    ty: String,
-    with: String,
+    pub ty: String,
+    pub with: String,
 }
 
 /// Where input comes from and goes, for one frontend namespace.
@@ -99,13 +101,13 @@ pub struct Models {
     #[serde(default)]
     namespace: String,
     #[serde(default)]
-    sources: Vec<String>,
+    pub sources: Vec<String>,
     #[serde(default)]
-    parameters: Vec<InputParameter>,
+    pub parameters: Vec<InputParameter>,
     #[serde(default)]
-    sinks: Vec<Sink>,
+    pub sinks: Vec<Sink>,
     #[serde(default)]
-    sanitizers: Vec<String>,
+    pub sanitizers: Vec<String>,
 }
 
 impl Models {

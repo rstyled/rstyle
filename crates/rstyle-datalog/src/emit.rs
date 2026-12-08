@@ -1,12 +1,13 @@
 //! Emits `datafox::NumberedFacts` from one or more Rstyle `compat.cpg` documents.
 //!
-//! Facts are emitted in three layers:
+//! Facts are emitted in four layers from a single parallel `rstyle_core::cpg::records` pass:
 //! 1. **Unit & symbols**: `unit`, `file`, `capability`, `import`, `def`, `implements`.
-//! 2. **Derived semantic facts** (`rstyle_core::cpg::all_facts` + CPG callbacks):
+//! 2. **Derived semantic facts** (from `Record.measured` + CPG callbacks):
 //!    `fn_def`, `param`, `call`, `ext_call`, `callback_edge`, `effect`, `mutation`,
 //!    `mutates_type`, `guard_clause`.
 //! 3. **Intra-procedural CPG/CFG/PDG**: `cfg_edge`, `cfg_exit`, `pdg_node`, `pdg_edge`,
 //!    `place_access`, `call_ref`, `cpg_node`.
+//! 4. **Flow-sensitive, defect, and taint contract facts** (`emit_flow`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -16,6 +17,7 @@ use rstyle_core::config::EffectPaths;
 use rstyle_core::cpg::model::{
     Definition, Document, FileSpan, Function, NodeKind, Ran, RefTarget, Step, TargetKind, Unit,
 };
+use rstyle_core::cpg::records::{Demand, Measured, Record};
 use rstyle_core::facts::{CallEvent, EdgeKind, EffectKind, FnFacts, LibraryClass, Pdg};
 use serde::Serialize;
 
@@ -159,28 +161,44 @@ struct FnCtx<'a> {
 /// Emits all four CPG fact layers (including flow-sensitive & defect facts) for `documents`.
 pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
     let mut emitter = Emitter::new();
+    crate::emit_flow::emit_taint_contracts(&mut emitter);
+    let demand = Demand {
+        graphs: true,
+        bounds: false,
+        flow: true,
+        defects: true,
+    };
+    let derived = crate::emit_flow::derive_records_parallel(documents, demand);
     let mut functions_loaded = 0usize;
 
-    for doc in documents {
-        functions_loaded += emit_document(&mut emitter, doc)?;
+    for (doc, records) in documents.iter().zip(derived) {
+        let records = records?;
+        let unit = doc.unit.as_ref().expect("records requires a unit");
+        functions_loaded += emit_document(&mut emitter, doc, unit, &records);
     }
-    crate::emit_flow::emit_flow_layer(&mut emitter, documents);
 
     Ok(emitter.finish(documents.len(), functions_loaded))
 }
 
-fn emit_document(emitter: &mut Emitter, doc: &Document) -> Result<usize, String> {
-    let unit = doc
-        .unit
-        .as_ref()
-        .ok_or_else(|| "CPG document has no unit".to_owned())?;
+fn emit_document(emitter: &mut Emitter, doc: &Document, unit: &Unit, records: &[Record]) -> usize {
     emit_unit_layer(emitter, doc, unit);
+    let functions_loaded = emit_record_facts(emitter, records);
+    emit_unit_cpg_and_flow(emitter, unit, records);
+    functions_loaded
+}
 
-    let fn_facts = rstyle_core::cpg::all_facts(doc)?;
-    for facts in &fn_facts {
-        emit_fn_facts(emitter, facts);
+fn emit_record_facts(emitter: &mut Emitter, records: &[Record]) -> usize {
+    let mut functions_loaded = 0usize;
+    for record in records {
+        if let Measured::Known(facts) | Measured::Body(facts) = &record.measured {
+            emit_fn_facts(emitter, facts, record.graph.as_ref().or(facts.pdg.as_ref()));
+            functions_loaded += 1;
+        }
     }
+    functions_loaded
+}
 
+fn emit_unit_cpg_and_flow(emitter: &mut Emitter, unit: &Unit, records: &[Record]) {
     let lines = LineTable::new(unit);
     let defs: HashMap<&str, &Definition> = unit
         .definitions
@@ -190,7 +208,7 @@ fn emit_document(emitter: &mut Emitter, doc: &Document) -> Result<usize, String>
     for function in unit.functions.as_deref().unwrap_or_default() {
         emit_function_cpg(emitter, function, &defs, &lines);
     }
-    Ok(fn_facts.len())
+    crate::emit_flow::emit_document_flow(emitter, unit, records);
 }
 
 fn emit_unit_layer(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
@@ -225,7 +243,11 @@ fn emit_unit_meta(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
         let status = enum_snake_name(&cap.status);
         emitter.row(
             "capability",
-            &[Arg::Str(&unit.id), Arg::Str(name), Arg::Str(&status)],
+            &[
+                Arg::Str(&unit.id),
+                Arg::Str(name),
+                Arg::Str(status.as_str()),
+            ],
         );
     }
 }
@@ -260,10 +282,10 @@ fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
             "def",
             &[
                 Arg::Str(&def.id),
-                Arg::Str(&kind),
+                Arg::Str(kind.as_str()),
                 Arg::Str(&def.name),
                 Arg::Str(&def.stable_identity),
-                Arg::Str(&scope),
+                Arg::Str(scope.as_str()),
                 Arg::Bool(def.standard),
             ],
         );
@@ -278,10 +300,10 @@ fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
     }
 }
 
-fn emit_fn_facts(emitter: &mut Emitter, facts: &FnFacts) {
+fn emit_fn_facts(emitter: &mut Emitter, facts: &FnFacts, pdg: Option<&Pdg>) {
     emit_fn_header(emitter, facts);
     emit_fn_calls_and_effects(emitter, facts);
-    emit_fn_mutations_and_pdg(emitter, facts);
+    emit_fn_mutations_and_pdg(emitter, facts, pdg);
 }
 
 fn emit_fn_header(emitter: &mut Emitter, facts: &FnFacts) {
@@ -390,9 +412,9 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
     }
 }
 
-fn emit_fn_mutations_and_pdg(emitter: &mut Emitter, facts: &FnFacts) {
+fn emit_fn_mutations_and_pdg(emitter: &mut Emitter, facts: &FnFacts, pdg: Option<&Pdg>) {
     emit_fn_mutations(emitter, facts);
-    if let Some(pdg) = &facts.pdg {
+    if let Some(pdg) = pdg {
         emit_pdg(emitter, &facts.id, pdg);
     }
 }
@@ -434,7 +456,7 @@ fn emit_pdg(emitter: &mut Emitter, fn_id: &str, pdg: &Pdg) {
             &[
                 Arg::Str(fn_id),
                 Arg::Int(idx as i64),
-                Arg::Str(&kind),
+                Arg::Str(kind.as_str()),
                 Arg::Str(node.callee_id.as_deref().unwrap_or("")),
                 Arg::Str(&node.detail),
                 Arg::Int(node.line as i64),
@@ -504,7 +526,7 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&node.id),
-                Arg::Str(&kind),
+                Arg::Str(kind.as_str()),
                 Arg::Str(&node.original_kind),
                 Arg::Int(ctx.lines.line_of(node.span.as_ref())),
             ],
@@ -569,8 +591,8 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
                 Arg::Str(&place.node),
                 Arg::Str(root_name),
                 Arg::Str(&path_str),
-                Arg::Str(&access),
-                Arg::Str(&mode),
+                Arg::Str(access.as_str()),
+                Arg::Str(mode.as_str()),
                 Arg::Int(escapes),
                 Arg::Int(line),
             ],
@@ -594,10 +616,8 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
             ctx.defs,
             &ctx.symbols,
         );
-        let disp = r
-            .dispatch
-            .as_ref()
-            .map_or_else(|| "none".to_owned(), enum_snake_name);
+        let disp = r.dispatch.as_ref().map(enum_snake_name);
+        let disp_str = disp.as_ref().map_or("none", EnumName::as_str);
         let status = enum_snake_name(&r.status);
         let cb_flag = r.calls_back.as_ref().is_some_and(|cb| cb.value);
         emitter.row(
@@ -606,8 +626,8 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&r.node),
                 Arg::Str(&target_str),
-                Arg::Str(&disp),
-                Arg::Str(&status),
+                Arg::Str(disp_str),
+                Arg::Str(status.as_str()),
                 Arg::Bool(cb_flag),
                 Arg::Int(line),
             ],
@@ -694,11 +714,26 @@ fn format_place_path(steps: &[Step]) -> String {
         .join(".")
 }
 
-fn enum_snake_name<T: Serialize>(value: &T) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|v| v.as_str().map(ToOwned::to_owned))
-        .unwrap_or_default()
+struct EnumName {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl EnumName {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len])
+            .unwrap_or("")
+            .trim_matches('"')
+    }
+}
+
+fn enum_snake_name<T: Serialize>(value: &T) -> EnumName {
+    let mut buf = [0u8; 64];
+    let mut cursor = &mut buf[..];
+    let _ = serde_json::to_writer(&mut cursor, value);
+    let remaining = cursor.len();
+    let len = buf.len() - remaining;
+    EnumName { buf, len }
 }
 
 #[cfg(test)]
@@ -749,7 +784,7 @@ mod tests {
             ..base
         };
         let mut emitter = Emitter::new();
-        emit_fn_facts(&mut emitter, &facts);
+        emit_fn_facts(&mut emitter, &facts, None);
         let emitted = emitter.finish(1, 1);
         assert!(
             emitted.counts.get("implements") == Some(&1)

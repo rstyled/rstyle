@@ -203,24 +203,26 @@ mod tests {
     }
 
     #[test]
-    fn ignored_result_datalog_matches_statistical_rule() {
+    fn ignored_result_datalog_matches_statistical_rule_and_deduplicates_sites() {
         let program = format!(
-            "result_use(0, \"f\", \"c\", \"op\", 10, 0).\n\
-             result_use(1, \"f\", \"c\", \"op\", 11, 0).\n\
-             result_use(2, \"f\", \"c\", \"op\", 12, 0).\n\
-             result_use(3, \"f\", \"c\", \"op\", 13, 0).\n\
-             result_use(4, \"f\", \"c\", \"op\", 14, 0).\n\
-             result_use(5, \"f\", \"c\", \"op\", 15, 0).\n\
-             result_use(6, \"f\", \"c\", \"op\", 16, 0).\n\
-             result_use(7, \"f\", \"c\", \"op\", 17, 0).\n\
-             result_use(8, \"f\", \"c\", \"op\", 18, 0).\n\
-             result_use(9, \"f\", \"c\", \"op\", 19, 1).\n\
+            "result_use(\"a.rs:10:4\", \"f\", \"c\", \"op\", 10, 0).\n\
+             result_use(\"a.rs:10:4\", \"f\", \"c\", \"op\", 10, 0).\n\
+             result_use(\"a.rs:11:4\", \"f\", \"c\", \"op\", 11, 0).\n\
+             result_use(\"a.rs:12:4\", \"f\", \"c\", \"op\", 12, 0).\n\
+             result_use(\"a.rs:13:4\", \"f\", \"c\", \"op\", 13, 0).\n\
+             result_use(\"a.rs:14:4\", \"f\", \"c\", \"op\", 14, 0).\n\
+             result_use(\"a.rs:15:4\", \"f\", \"c\", \"op\", 15, 0).\n\
+             result_use(\"a.rs:16:4\", \"f\", \"c\", \"op\", 16, 0).\n\
+             result_use(\"a.rs:17:4\", \"f\", \"c\", \"op\", 17, 0).\n\
+             result_use(\"a.rs:18:4\", \"f\", \"c\", \"op\", 18, 0).\n\
+             result_use(\"a.rs:19:4\", \"f\", \"c\", \"op\", 19, 1).\n\
              {IGNORED_RESULT_DL}"
         );
         let engine = CpgEngine::from_documents(&[]).unwrap();
         let rows = &engine.run(&program).unwrap().tables[0].rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0][3], Cell::Int(19));
+        assert_eq!(rows[0][5], Cell::Int(10));
     }
 
     #[test]

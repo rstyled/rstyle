@@ -1,19 +1,21 @@
-//! Emits Layer 4 flow-sensitive reaching-definition, result-use, and value-flow facts
-//! from `rstyle_core::cpg::run_records` so defect rules can run declaratively in Datalog.
+//! Emits Layer 4 flow-sensitive reaching-definition, result-use, value-flow, and taint-contract
+//! facts from `rstyle_core::cpg::records` and `rstyle_core::cpg::defects::taint` so defect rules
+//! run declaratively in Datalog with zero contract drift.
 
 use std::collections::{BTreeSet, HashMap};
 
 use rstyle_core::cpg::defects::Examined;
 use rstyle_core::cpg::defects::ignored_result::ResultUse;
+use rstyle_core::cpg::defects::taint::{self, Models, Sink};
 use rstyle_core::cpg::defects::value_flow::{End, FlowCall, Start, ValueFlows};
 use rstyle_core::cpg::flow::Derived;
-use rstyle_core::cpg::model::Document;
+use rstyle_core::cpg::model::{Document, Unit};
 use rstyle_core::cpg::records::{Demand, Measured, Record};
 
 use crate::emit::{Arg, Emitter};
 use crate::emit_writes::emit_unit_writes;
 
-/// Schema documentation for Layer 4 flow-sensitive & defect base relations.
+/// Schema documentation for Layer 4 flow-sensitive, defect, and taint contract base relations.
 pub const FLOW_SCHEMA: &[(&str, &str)] = &[
     (
         "flow_def_use",
@@ -25,7 +27,7 @@ pub const FLOW_SCHEMA: &[(&str, &str)] = &[
     ("flow_unreliable_sym", "(FnId, SymId)"),
     (
         "result_use",
-        "(SiteIdx, FnId, CalleeId, CalleeName, Line, Dropped)",
+        "(SiteKey, FnId, CalleeId, CalleeName, Line, Dropped)",
     ),
     (
         "flow_call",
@@ -45,42 +47,134 @@ pub const FLOW_SCHEMA: &[(&str, &str)] = &[
     ("flow_named", "(FnId, CallIdx, Param, Literal)"),
     ("flow_list_lit", "(FnId, CallIdx, ArgPos, ElemIdx, Text)"),
     ("flow_string_arg", "(FnId, CallIdx, ArgPos)"),
+    ("taint_source", "(Ns, Key)"),
+    ("taint_sanitizer", "(Ns, Key)"),
+    ("taint_input_param", "(Ns, TypeKey, WithKey)"),
+    ("taint_sink_any", "(Ns, Key, ArgPos, Risk, Cwe)"),
+    ("taint_sink_only", "(Ns, Key, ArgPos, SourceKey, Risk, Cwe)"),
+    (
+        "taint_sink_when",
+        "(Ns, Key, ArgPos, Param, Literal, Risk, Cwe)",
+    ),
+    ("taint_sink_argv", "(Ns, Key, ArgPos, Risk, Cwe)"),
+    ("taint_sink_shell", "(Ns, Key, NameAt, FlagAt, CodeAt)"),
 ];
 
-/// Emits flow-sensitive, result-use, and value-flow facts for `documents`.
-pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
-    if documents.is_empty() {
-        return;
+/// Emits embedded taint contract models directly from `rstyle-core` so Datalog rules stay in sync.
+pub(crate) fn emit_taint_contracts(emitter: &mut Emitter) {
+    for &ns in taint::NAMESPACES {
+        emit_namespace_contracts(emitter, ns, Models::of(ns));
     }
-    let demand = Demand {
-        graphs: false,
-        bounds: false,
-        flow: true,
-        defects: true,
-    };
-    let derived = derive_records_parallel(documents, demand);
-    let mut next_site: i64 = 0;
-    for (doc, records) in documents.iter().zip(derived) {
-        let Some(records) = records else {
-            continue;
-        };
-        let unit = doc.unit.as_ref().expect("records requires a unit");
-        let flows_by_fn: HashMap<&str, &Derived> = records
-            .iter()
-            .filter(|r| {
-                matches!(r.measured, Measured::Known(_))
-                    && matches!(r.defects, Some(Examined::Read { .. }))
-            })
-            .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
-            .collect();
-        emit_unit_writes(emitter, unit, &flows_by_fn);
-        for record in &records {
-            next_site = emit_record(emitter, record, next_site);
+}
+
+fn emit_namespace_contracts(emitter: &mut Emitter, ns: &str, models: &Models) {
+    emit_namespace_endpoints(emitter, ns, models);
+    for sink in &models.sinks {
+        emit_taint_sink(emitter, ns, sink);
+    }
+}
+
+fn emit_namespace_endpoints(emitter: &mut Emitter, ns: &str, models: &Models) {
+    for src in &models.sources {
+        emitter.row("taint_source", &[Arg::Str(ns), Arg::Str(src)]);
+    }
+    for san in &models.sanitizers {
+        emitter.row("taint_sanitizer", &[Arg::Str(ns), Arg::Str(san)]);
+    }
+    for param in &models.parameters {
+        emitter.row(
+            "taint_input_param",
+            &[Arg::Str(ns), Arg::Str(&param.ty), Arg::Str(&param.with)],
+        );
+    }
+}
+
+fn emit_taint_sink(emitter: &mut Emitter, ns: &str, sink: &Sink) {
+    for callee in &sink.callees {
+        for &arg in &sink.arguments {
+            emit_taint_sink_arg(emitter, ns, callee, (arg, sink));
+            emit_taint_sink_shell(emitter, ns, callee, (arg, sink));
         }
     }
 }
 
-fn derive_records_parallel(documents: &[Document], demand: Demand) -> Vec<Option<Vec<Record>>> {
+fn emit_taint_sink_arg(emitter: &mut Emitter, ns: &str, callee: &str, (arg, sink): (usize, &Sink)) {
+    let pos = arg as i64;
+    if !sink.sources.is_empty() {
+        for src in &sink.sources {
+            emitter.row(
+                "taint_sink_only",
+                &[
+                    Arg::Str(ns),
+                    Arg::Str(callee),
+                    Arg::Int(pos),
+                    Arg::Str(src),
+                    Arg::Str(&sink.risk),
+                    Arg::Str(&sink.cwe),
+                ],
+            );
+        }
+    } else if let Some(when) = &sink.when {
+        emitter.row(
+            "taint_sink_when",
+            &[
+                Arg::Str(ns),
+                Arg::Str(callee),
+                Arg::Int(pos),
+                Arg::Str(&when.parameter),
+                Arg::Str(&when.literal),
+                Arg::Str(&sink.risk),
+                Arg::Str(&sink.cwe),
+            ],
+        );
+    } else {
+        let rel = if sink.argv {
+            "taint_sink_argv"
+        } else {
+            "taint_sink_any"
+        };
+        emitter.row(
+            rel,
+            &[
+                Arg::Str(ns),
+                Arg::Str(callee),
+                Arg::Int(pos),
+                Arg::Str(&sink.risk),
+                Arg::Str(&sink.cwe),
+            ],
+        );
+    }
+}
+
+fn emit_taint_sink_shell(
+    emitter: &mut Emitter,
+    ns: &str,
+    callee: &str,
+    (arg, sink): (usize, &Sink),
+) {
+    if let Some(shell) = &sink.shell {
+        let name_at = shell.name_at.unwrap_or(arg) as i64;
+        emitter.row(
+            "taint_sink_shell",
+            &[
+                Arg::Str(ns),
+                Arg::Str(callee),
+                Arg::Int(name_at),
+                Arg::Int(name_at + 1),
+                Arg::Int(name_at + 2),
+            ],
+        );
+    }
+}
+
+/// Derives `rstyle-core` records for every document in parallel across available worker threads.
+pub(crate) fn derive_records_parallel(
+    documents: &[Document],
+    demand: Demand,
+) -> Vec<Result<Vec<Record>, String>> {
+    if documents.is_empty() {
+        return Vec::new();
+    }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(documents.len());
@@ -92,7 +186,7 @@ fn derive_records_parallel(documents: &[Document], demand: Demand) -> Vec<Option
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|doc| rstyle_core::cpg::records::records(doc, demand).ok())
+                        .map(|doc| rstyle_core::cpg::records::records(doc, demand))
                         .collect::<Vec<_>>()
                 })
             })
@@ -104,20 +198,42 @@ fn derive_records_parallel(documents: &[Document], demand: Demand) -> Vec<Option
     })
 }
 
-fn emit_record(emitter: &mut Emitter, record: &Record, mut next_site: i64) -> i64 {
+/// Emits flow-sensitive, result-use, and value-flow facts for one document's derived records.
+pub(crate) fn emit_document_flow(emitter: &mut Emitter, unit: &Unit, records: &[Record]) {
+    let flows_by_fn: HashMap<&str, &Derived> = records
+        .iter()
+        .filter(|r| {
+            matches!(r.measured, Measured::Known(_))
+                && matches!(r.defects, Some(Examined::Read { .. }))
+        })
+        .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
+        .collect();
+    emit_unit_writes(emitter, unit, &flows_by_fn);
+    for record in records {
+        emit_record(emitter, record);
+    }
+}
+
+fn emit_record(emitter: &mut Emitter, record: &Record) {
     if let Some(flow) = &record.flow {
         emit_derived_flow(emitter, &record.identity, flow);
     }
     if matches!(record.measured, Measured::Known(_))
         && let Some(Examined::Read { results, flows, .. }) = &record.defects
     {
-        next_site = emit_result_uses(emitter, &record.identity, results, next_site);
+        emit_result_uses(emitter, &record.identity, &record.path, results);
         emit_value_flows(emitter, &record.identity, flows);
     }
-    next_site
 }
 
 fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
+    emit_derived_flow_edges(emitter, fn_id, flow);
+    for closure in flow.closures.values() {
+        emit_derived_flow(emitter, fn_id, closure);
+    }
+}
+
+fn emit_derived_flow_edges(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for edge in flow.data.as_deref().unwrap_or_default() {
         emitter.row(
             "flow_def_use",
@@ -151,17 +267,13 @@ fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     }
 }
 
-fn emit_result_uses(
-    emitter: &mut Emitter,
-    fn_id: &str,
-    results: &[ResultUse],
-    mut next_site: i64,
-) -> i64 {
+fn emit_result_uses(emitter: &mut Emitter, fn_id: &str, path: &str, results: &[ResultUse]) {
     for item in results {
+        let site = format!("{path}:{}:{}", item.line, item.column);
         emitter.row(
             "result_use",
             &[
-                Arg::Int(next_site),
+                Arg::Str(&site),
                 Arg::Str(fn_id),
                 Arg::Str(&item.callee),
                 Arg::Str(&item.name),
@@ -169,9 +281,7 @@ fn emit_result_uses(
                 Arg::Bool(item.dropped),
             ],
         );
-        next_site += 1;
     }
-    next_site
 }
 
 fn emit_value_flows(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
@@ -388,17 +498,24 @@ mod tests {
         };
         emit_flow_hops(&mut emitter, "demo::f", &flows);
         doc.unit = None;
-        emit_flow_layer(&mut emitter, &[doc]);
+        let derived = derive_records_parallel(
+            &[doc],
+            Demand {
+                graphs: false,
+                bounds: false,
+                flow: true,
+                defects: true,
+            },
+        );
         let emitted = emitter.finish(1, 0);
-        assert_eq!(emitted.counts.get("flow_hop"), Some(&1));
+        assert!(derived[0].is_err() && emitted.counts.get("flow_hop") == Some(&1));
     }
 
     #[test]
     fn emit_record_skips_missing_flow() {
         let doc = parse_fixture("taint-cxx.cpg.json");
-        let value = serde_json::to_value(&doc).unwrap();
-        let mut records = rstyle_core::cpg::run_records(
-            vec![value],
+        let mut records = rstyle_core::cpg::records::records(
+            &doc,
             Demand {
                 graphs: false,
                 bounds: false,
@@ -409,7 +526,7 @@ mod tests {
         .unwrap();
         let mut emitter = Emitter::new();
         let record = records.remove(0);
-        let next = emit_record(&mut emitter, &record, 0);
-        assert!(record.flow.is_none() && next >= 0);
+        emit_record(&mut emitter, &record);
+        assert!(record.flow.is_none());
     }
 }

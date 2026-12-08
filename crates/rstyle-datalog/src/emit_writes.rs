@@ -72,34 +72,62 @@ pub(crate) fn emit_unit_writes(
     }
 }
 
+struct FnLookup<'a> {
+    nodes: HashMap<&'a str, &'a Node>,
+    parents: HashMap<&'a str, &'a Node>,
+    symbols: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> FnLookup<'a> {
+    fn new(function: &'a Function) -> Self {
+        Self {
+            nodes: function.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+            parents: parent_map(function),
+            symbols: function
+                .symbols
+                .iter()
+                .map(|s| (s.id.as_str(), s.name.as_str()))
+                .collect(),
+        }
+    }
+}
+
 fn emit_function_writes(
     emitter: &mut Emitter,
     fn_id: &str,
     (function, flow): (&Function, &Derived),
     tables: &UnitTables<'_>,
 ) {
+    let lookup = FnLookup::new(function);
+    emit_flow_writes(emitter, fn_id, (function, flow), (&lookup, tables));
+}
+
+fn emit_flow_writes(
+    emitter: &mut Emitter,
+    fn_id: &str,
+    (function, flow): (&Function, &Derived),
+    (lookup, tables): (&FnLookup<'_>, &UnitTables<'_>),
+) {
     let vertices: HashSet<&str> = flow.dominators.keys().map(String::as_str).collect();
-    for sym in unreliable_symbols(function, &vertices, tables) {
-        emitter.row("flow_unreliable_sym", &[Arg::Str(fn_id), Arg::Str(sym)]);
-    }
-    let nodes: HashMap<&str, &Node> = function.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let parents = parent_map(function);
-    let symbols: HashMap<&str, &str> = function
-        .symbols
-        .iter()
-        .map(|s| (s.id.as_str(), s.name.as_str()))
-        .collect();
+    let mut written_syms: HashSet<&str> = HashSet::new();
     for access in &function.accesses {
         if access.mode != AccessMode::Write || !vertices.contains(access.node.as_str()) {
             continue;
         }
-        let Some(&node) = nodes.get(access.node.as_str()) else {
+        let Some(&node) = lookup.nodes.get(access.node.as_str()) else {
             continue;
         };
-        if node.provenance.origin != Origin::Source || !stores_a_value(node, &parents, &nodes) {
+        if node.provenance.origin != Origin::Source
+            || !stores_a_value(node, &lookup.parents, &lookup.nodes)
+        {
             continue;
         }
-        let sym_name = symbols.get(access.symbol.as_str()).copied().unwrap_or("");
+        written_syms.insert(access.symbol.as_str());
+        let sym_name = lookup
+            .symbols
+            .get(access.symbol.as_str())
+            .copied()
+            .unwrap_or("");
         let line = tables.lines.line_of(node.span.as_ref());
         emitter.row(
             "flow_write",
@@ -111,6 +139,16 @@ fn emit_function_writes(
                 Arg::Int(line),
             ],
         );
+    }
+    if !written_syms.is_empty() {
+        for sym in unreliable_symbols(function, &vertices, tables) {
+            if written_syms.contains(sym) {
+                emitter.row("flow_unreliable_sym", &[Arg::Str(fn_id), Arg::Str(sym)]);
+            }
+        }
+    }
+    for closure in flow.closures.values() {
+        emit_flow_writes(emitter, fn_id, (function, closure), (lookup, tables));
     }
 }
 
