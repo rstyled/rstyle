@@ -62,14 +62,9 @@ pub const BASE_SCHEMA: &[(&str, &str)] = &[
 pub struct EmittedFacts {
     pub numbered: NumberedFacts,
     pub counts: BTreeMap<String, usize>,
+    pub total_facts: usize,
     pub documents_loaded: usize,
     pub functions_loaded: usize,
-}
-
-impl EmittedFacts {
-    pub fn total_facts(&self) -> usize {
-        self.counts.values().sum()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -106,9 +101,11 @@ impl Emitter {
     }
 
     fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
+        let total_facts = self.counts.values().sum();
         EmittedFacts {
             numbered: self.builder.finish(),
             counts: self.counts,
+            total_facts,
             documents_loaded,
             functions_loaded,
         }

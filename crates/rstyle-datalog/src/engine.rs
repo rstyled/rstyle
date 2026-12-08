@@ -51,6 +51,7 @@ pub struct RunReport {
 pub struct CpgEngine {
     storage: InMemoryStorage,
     counts: BTreeMap<String, usize>,
+    total_facts: usize,
     documents_loaded: usize,
     functions_loaded: usize,
     load_elapsed: Duration,
@@ -75,6 +76,7 @@ impl CpgEngine {
         Ok(Self {
             storage,
             counts: emitted.counts,
+            total_facts: emitted.total_facts,
             documents_loaded: emitted.documents_loaded,
             functions_loaded: emitted.functions_loaded,
             load_elapsed: started.elapsed(),
@@ -106,7 +108,7 @@ impl CpgEngine {
     }
 
     pub fn total_facts(&self) -> usize {
-        self.counts.values().sum()
+        self.total_facts
     }
 
     pub fn documents_loaded(&self) -> usize {
