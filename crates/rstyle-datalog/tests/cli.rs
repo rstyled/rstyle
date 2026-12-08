@@ -100,8 +100,8 @@ fn cli_limit_and_errors_and_help() {
             .as_array()
             .is_some_and(|r| r.len() == 1)
     });
-    let all_failed = BAD_CLI_CASES.iter().all(|args| !run_cli(args).0)
-        && !run_cli(&["--limit", "abc", &f]).0;
+    let all_failed =
+        BAD_CLI_CASES.iter().all(|args| !run_cli(args).0) && !run_cli(&["--limit", "abc", &f]).0;
     assert!(ok_lim && out_lim.contains("showing 1 of") && ok_short && json_len_one && all_failed);
 }
 

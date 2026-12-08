@@ -46,10 +46,30 @@ fn parse_args() -> Result<Args, String> {
     Ok(out)
 }
 
-fn parse_limit(rest: &mut impl Iterator<Item = String>) -> Result<usize, String> {
-    let raw = rest.next().ok_or("missing value for --limit")?;
-    raw.parse::<usize>()
-        .map_err(|_| format!("invalid --limit value: {raw}"))
+fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> {
+    match arg {
+        "-l" | "--limit" => {
+            let n = value
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --limit value: {value}"))?;
+            Ok(Args {
+                limit: Some(n),
+                ..out
+            })
+        }
+        "-r" | "--rule" => Ok(Args {
+            rule: Some(value),
+            ..out
+        }),
+        "-q" | "--query" => Ok(Args {
+            query: Some(value),
+            ..out
+        }),
+        _ => Ok(Args {
+            query_file: Some(PathBuf::from(value)),
+            ..out
+        }),
+    }
 }
 
 fn apply_arg(
@@ -63,30 +83,11 @@ fn apply_arg(
             ..out
         }),
         "--json" => Ok(Args { json: true, ..out }),
-        "-l" | "--limit" => Ok(Args {
-            limit: Some(parse_limit(rest)?),
-            ..out
-        }),
-        "-r" | "--rule" => {
-            let value = rest.next().ok_or("missing value for --rule")?;
-            Ok(Args {
-                rule: Some(value),
-                ..out
-            })
-        }
-        "-q" | "--query" => {
-            let value = rest.next().ok_or("missing value for --query")?;
-            Ok(Args {
-                query: Some(value),
-                ..out
-            })
-        }
-        "-f" | "--file" => {
-            let value = rest.next().ok_or("missing value for --file")?;
-            Ok(Args {
-                query_file: Some(PathBuf::from(value)),
-                ..out
-            })
+        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" => {
+            let value = rest
+                .next()
+                .ok_or_else(|| format!("missing value for {arg}"))?;
+            apply_value_arg(out, arg, value)
         }
         "-h" | "--help" => Err(usage()),
         other if other.starts_with('-') => Err(format!("unknown flag: {other}\n\n{}", usage())),
