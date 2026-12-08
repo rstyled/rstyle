@@ -90,14 +90,7 @@ impl CpgEngine {
     pub fn from_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Self, String> {
         let started = Instant::now();
         let files = expand_paths(paths)?;
-        let mut docs = Vec::with_capacity(files.len());
-        for path in &files {
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-            let doc: Document = serde_json::from_str(&raw)
-                .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
-            docs.push(doc);
-        }
+        let docs = read_documents(&files)?;
         let mut engine = Self::from_documents(&docs)?;
         engine.load_elapsed = started.elapsed();
         Ok(engine)
@@ -282,6 +275,32 @@ fn collect_term_vars(terms: &[Term], cols: &mut Vec<String>) {
             Term::Const(_) | Term::Wildcard => {}
         }
     }
+}
+
+// rstyle-allow(side_effect_density): file read and JSON parse boundary for one CPG document
+fn read_document(path: &Path) -> Result<Document, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", path.display()))
+}
+
+fn read_documents(files: &[PathBuf]) -> Result<Vec<Document>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(files.len().max(1));
+    let chunk_size = files.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(chunk_size)
+            .map(|chunk| scope.spawn(move || chunk.iter().map(|p| read_document(p)).collect()))
+            .collect();
+        let mut docs = Vec::with_capacity(files.len());
+        for handle in handles {
+            let parsed: Result<Vec<Document>, String> = handle.join().expect("reader thread");
+            docs.extend(parsed?);
+        }
+        Ok(docs)
+    })
 }
 
 fn expand_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Vec<PathBuf>, String> {
