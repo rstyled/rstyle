@@ -188,9 +188,6 @@ fn publish_run(staged: &Path, runs: &Runs, now: SystemTime) -> Result<PathBuf, S
             0 => runs.parent.join(&name),
             _ => runs.parent.join(format!("{name}-{attempt}")),
         };
-        if target.exists() {
-            continue;
-        }
         if try_publish_rename(staged, &target)? {
             return Ok(target);
         }
