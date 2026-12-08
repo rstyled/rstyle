@@ -84,6 +84,8 @@ fn usage() -> String {
         "  rstyle-datalog --schema <file.cpg.json...>",
         "  rstyle-datalog -q '<query or program>' [--json] <file.cpg.json...>",
         "  rstyle-datalog -f <rules.dl> [--json] <file.cpg.json...>",
+        "",
+        "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
     ]
     .join("\n")
 }

@@ -9,12 +9,14 @@
 //!    `place_access`, `call_ref`, `cpg_node`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use datafox::{FactId, NumberedFacts, NumberedFactsBuilder};
+use rstyle_core::config::EffectPaths;
 use rstyle_core::cpg::model::{
     Definition, Document, FileSpan, Function, Ran, RefTarget, Step, TargetKind, Unit,
 };
-use rstyle_core::facts::{EdgeKind, FnFacts, LibraryClass, Pdg};
+use rstyle_core::facts::{CallEvent, EdgeKind, EffectKind, FnFacts, LibraryClass, Pdg};
 use serde::Serialize;
 
 /// Schema documentation for every base relation emitted from a CPG document.
@@ -338,13 +340,26 @@ fn emit_fn_calls_and_effects(emitter: &mut Emitter, facts: &FnFacts) {
     }
 }
 
+fn default_effect_paths() -> &'static EffectPaths {
+    static PATHS: OnceLock<EffectPaths> = OnceLock::new();
+    PATHS.get_or_init(EffectPaths::default)
+}
+
+fn classify_call_effect(call: &CallEvent) -> (Option<EffectKind>, &'static str) {
+    if let Some(kind) = default_effect_paths().classify(&call.callee) {
+        return (Some(kind), kind.name());
+    }
+    match call.library {
+        Some(LibraryClass::Pure) => (None, "pure"),
+        Some(LibraryClass::Effect(kind)) => (Some(kind), kind.name()),
+        None if call.dynamic => (Some(EffectKind::Unknown), EffectKind::Unknown.name()),
+        None => (None, "unclassified"),
+    }
+}
+
 fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
     for call in &facts.calls {
-        let lib_str = match call.library {
-            Some(LibraryClass::Pure) => "pure",
-            Some(LibraryClass::Effect(kind)) => kind.name(),
-            None => "unclassified",
-        };
+        let (effect_kind, lib_str) = classify_call_effect(call);
         emitter.row(
             "ext_call",
             &[
@@ -355,7 +370,7 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
                 Arg::Str(lib_str),
             ],
         );
-        if let Some(LibraryClass::Effect(kind)) = call.library {
+        if let Some(kind) = effect_kind {
             emitter.row(
                 "effect",
                 &[
@@ -809,5 +824,28 @@ mod tests {
         emit_callback_edges(&mut emitter, &ctx, "demo::cb", Some((&cb, 9)));
         let emitted = emitter.finish(1, 1);
         assert_eq!(emitted.counts.get("callback_edge"), Some(&1));
+    }
+
+    #[test]
+    fn classify_call_effect_handles_rust_paths_and_dynamic_unknowns() {
+        let mk = |callee: &str, dynamic: bool, library: Option<LibraryClass>| CallEvent {
+            callee: callee.into(),
+            line: 1,
+            dynamic,
+            library,
+            library_callee: None,
+        };
+        let io = classify_call_effect(&mk("std::fs::read_to_string", false, None));
+        let time = classify_call_effect(&mk("std::time::Instant::now", false, None));
+        let dyn_unk = classify_call_effect(&mk("cb", true, None));
+        let pure = classify_call_effect(&mk("core::str::len", false, Some(LibraryClass::Pure)));
+        let unclass = classify_call_effect(&mk("foo::bar", false, None));
+        assert!(
+            io == (Some(EffectKind::Io), "io")
+                && time == (Some(EffectKind::Time), "time")
+                && dyn_unk == (Some(EffectKind::Unknown), "unknown")
+                && pure == (None, "pure")
+                && unclass == (None, "unclassified")
+        );
     }
 }
