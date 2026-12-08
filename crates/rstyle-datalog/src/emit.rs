@@ -958,6 +958,18 @@ mod tests {
     }
 
     #[test]
+    fn relation_layers_covers_all_schema_relations() {
+        let mapped: std::collections::BTreeSet<&str> =
+            RELATION_LAYERS.iter().map(|(name, _)| *name).collect();
+        let all_known = BASE_SCHEMA
+            .iter()
+            .chain(crate::emit_flow::FLOW_SCHEMA.iter())
+            .chain(crate::stdlib::STDLIB_SCHEMA.iter())
+            .all(|(name, _)| mapped.contains(name));
+        assert!(all_known);
+    }
+
+    #[test]
     fn emit_fn_facts_covers_implements_effects_guards_and_no_pdg() {
         let doc = parse_fixture("callables-go.cpg.json");
         let base = rstyle_core::cpg::all_facts(&doc).unwrap().remove(0);
