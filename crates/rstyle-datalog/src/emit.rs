@@ -85,7 +85,7 @@ pub(crate) struct Emitter {
 }
 
 impl Emitter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             builder: NumberedFactsBuilder::new(),
             counts: BTreeMap::new(),
@@ -105,7 +105,7 @@ impl Emitter {
         *self.counts.entry(relation.to_owned()).or_insert(0) += 1;
     }
 
-    fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
+    pub(crate) fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
         let total_facts = self.counts.values().sum();
         EmittedFacts {
             numbered: self.builder.finish(),

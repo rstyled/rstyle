@@ -226,6 +226,6 @@ mod tests {
     fn dead_store_datalog_catches_overwritten_write_in_errors_go() {
         let rust = rust_defect_sites("errors-go.cpg.json", "dead_store");
         let dl = datalog_sites("errors-go.cpg.json", DEAD_STORE_DL, 2);
-        assert!(rust.is_subset(&dl));
+        assert!(rust.is_subset(&dl) && extract_sites(&[vec![]], 0).is_empty());
     }
 }

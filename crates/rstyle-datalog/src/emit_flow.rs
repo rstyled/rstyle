@@ -46,9 +46,7 @@ pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
     };
     let mut next_site: i64 = 0;
     for doc in documents {
-        let Ok(value) = serde_json::to_value(doc) else {
-            continue;
-        };
+        let value = serde_json::to_value(doc).expect("Document is serializable");
         let Ok(records) = rstyle_core::cpg::run_records(vec![value], demand) else {
             continue;
         };
@@ -262,4 +260,70 @@ fn strip_ns<'a>(operation: Option<&'a str>, fallback: &'a str) -> &'a str {
         return fallback;
     };
     op.split_once(':').map_or(op, |(_, rest)| rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstyle_core::cpg::defects::value_flow::Hop;
+    use rstyle_core::cpg::model::Access;
+
+    fn parse_fixture(name: &str) -> Document {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rstyle-core/src/cpg/testdata")
+            .join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn emit_flow_handles_missing_unit_dangling_access_and_unplaced_hop() {
+        let mut doc = parse_fixture("taint-cxx.cpg.json");
+        let unit = doc.unit.as_ref().unwrap();
+        let mut func = unit.functions.as_ref().unwrap()[0].clone();
+        func.accesses.push(Access {
+            node: "missing-node-id".into(),
+            symbol: "sym".into(),
+            mode: AccessMode::Write,
+        });
+        let lines = LineTable::new(unit);
+        let mut emitter = Emitter::new();
+        emit_fn_writes(&mut emitter, "demo::f", &func, &lines);
+
+        let flows = ValueFlows {
+            identity: "demo::f".into(),
+            namespace: "go".into(),
+            calls: Vec::new(),
+            hops: vec![Hop {
+                from: Start::Parameter(0),
+                to: End::Unplaced { call: 0 },
+            }],
+            parameters: Vec::new(),
+        };
+        emit_flow_hops(&mut emitter, "demo::f", &flows);
+
+        doc.unit = None;
+        emit_flow_layer(&mut emitter, &[doc]);
+        let emitted = emitter.finish(1, 0);
+        assert_eq!(emitted.counts.get("flow_hop"), Some(&1));
+    }
+
+    #[test]
+    fn emit_record_skips_missing_flow() {
+        let doc = parse_fixture("taint-cxx.cpg.json");
+        let value = serde_json::to_value(&doc).unwrap();
+        let mut records = rstyle_core::cpg::run_records(
+            vec![value],
+            Demand {
+                graphs: false,
+                bounds: false,
+                flow: false,
+                defects: true,
+            },
+        )
+        .unwrap();
+        let mut emitter = Emitter::new();
+        let record = records.remove(0);
+        let next = emit_record(&mut emitter, &record, 0);
+        assert!(record.flow.is_none() && next >= 0);
+    }
 }
