@@ -1,0 +1,673 @@
+//! Emits `datafox::NumberedFacts` from one or more Rstyle `compat.cpg` documents.
+//!
+//! Facts are emitted in three layers:
+//! 1. **Unit & symbols**: `unit`, `file`, `capability`, `import`, `def`, `implements`.
+//! 2. **Derived semantic facts** (`rstyle_core::cpg::all_facts` + CPG callbacks):
+//!    `fn_def`, `param`, `call`, `ext_call`, `callback_edge`, `effect`, `mutation`,
+//!    `mutates_type`, `guard_clause`.
+//! 3. **Intra-procedural CPG/CFG/PDG**: `cfg_edge`, `cfg_exit`, `pdg_node`, `pdg_edge`,
+//!    `place_access`, `call_ref`, `cpg_node`.
+
+use std::collections::{BTreeMap, HashMap};
+
+use datafox::{FactId, NumberedFacts, NumberedFactsBuilder};
+use rstyle_core::cpg::model::{
+    Definition, Document, FileSpan, Function, Ran, RefTarget, Step, TargetKind, Unit,
+};
+use rstyle_core::facts::{EdgeKind, FnFacts, LibraryClass, Pdg};
+use serde::Serialize;
+
+/// Schema documentation for every base relation emitted from a CPG document.
+pub const BASE_SCHEMA: &[(&str, &str)] = &[
+    ("unit", "(UnitId, Language, LangVersion, Producer)"),
+    ("file", "(FileId, Path, IsTest)"),
+    ("capability", "(UnitId, Name, Status)"),
+    ("import", "(UnitId, Namespace, Path)"),
+    ("def", "(DefId, Kind, Name, StableId, Scope, Standard)"),
+    ("implements", "(ImplDef, TraitDef)"),
+    (
+        "fn_def",
+        "(FnId, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)",
+    ),
+    ("param", "(FnId, Index, Name, Type, Uses)"),
+    ("call", "(CallerId, CalleeId, Line, Dynamic)"),
+    (
+        "ext_call",
+        "(CallerId, CalleeName, Line, Dynamic, LibraryClass)",
+    ),
+    ("callback_edge", "(CallerId, ViaCallee, RanId, Line)"),
+    ("effect", "(FnId, Kind, Detail, Line)"),
+    (
+        "mutation",
+        "(FnId, Root, FieldPath, Line, Escapes, Delegated)",
+    ),
+    ("mutates_type", "(FnId, TypeId)"),
+    ("guard_clause", "(FnId, Line, NestedStatements)"),
+    ("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)"),
+    ("cfg_exit", "(FnId, NodeId, Kind)"),
+    ("pdg_node", "(FnId, NodeIdx, Kind, CalleeId, Detail, Line)"),
+    ("pdg_edge", "(FnId, FromIdx, ToIdx, Kind, ArgPos)"),
+    (
+        "place_access",
+        "(FnId, NodeId, RootName, Path, Access, Mode, Escapes, Line)",
+    ),
+    (
+        "call_ref",
+        "(FnId, NodeId, Target, Dispatch, Status, CallsBack, Line)",
+    ),
+    ("cpg_node", "(FnId, NodeId, Kind, OriginalKind, Line)"),
+];
+
+/// Emitted numbered facts together with per-relation tuple counts.
+pub struct EmittedFacts {
+    pub numbered: NumberedFacts,
+    pub counts: BTreeMap<String, usize>,
+    pub documents_loaded: usize,
+    pub functions_loaded: usize,
+}
+
+impl EmittedFacts {
+    pub fn total_facts(&self) -> usize {
+        self.counts.values().sum()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Arg<'a> {
+    Str(&'a str),
+    Int(i64),
+    Bool(bool),
+}
+
+struct Emitter {
+    builder: NumberedFactsBuilder,
+    counts: BTreeMap<String, usize>,
+}
+
+impl Emitter {
+    fn new() -> Self {
+        Self {
+            builder: NumberedFactsBuilder::new(),
+            counts: BTreeMap::new(),
+        }
+    }
+
+    fn row(&mut self, relation: &str, args: &[Arg<'_>]) {
+        let ids: Vec<FactId> = args
+            .iter()
+            .map(|arg| match *arg {
+                Arg::Str(s) => self.builder.str(s),
+                Arg::Int(n) => self.builder.int(n),
+                Arg::Bool(b) => self.builder.int(i64::from(b)),
+            })
+            .collect();
+        self.builder.push(relation, &ids);
+        *self.counts.entry(relation.to_owned()).or_insert(0) += 1;
+    }
+
+    fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
+        EmittedFacts {
+            numbered: self.builder.finish(),
+            counts: self.counts,
+            documents_loaded,
+            functions_loaded,
+        }
+    }
+}
+
+/// Line-lookup table built from optional file contents in a CPG unit.
+struct LineTable<'a> {
+    files: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> LineTable<'a> {
+    fn new(unit: &'a Unit) -> Self {
+        let files = unit
+            .files
+            .iter()
+            .filter_map(|file| Some((file.id.as_str(), file.content.as_deref()?)))
+            .collect();
+        Self { files }
+    }
+
+    fn line_of(&self, span: Option<&FileSpan>) -> i64 {
+        let Some(span) = span else { return 0 };
+        let Some(content) = self.files.get(span.file.as_str()) else {
+            return 0;
+        };
+        let end = span.start.min(content.len());
+        let line = content.as_bytes()[..end]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+            + 1;
+        i64::try_from(line).unwrap_or(0)
+    }
+}
+
+struct FnCtx<'a> {
+    fn_id: &'a str,
+    defs: &'a HashMap<&'a str, &'a Definition>,
+    symbols: HashMap<&'a str, &'a str>,
+    node_spans: HashMap<&'a str, Option<&'a FileSpan>>,
+    lines: &'a LineTable<'a>,
+}
+
+/// Emits all three CPG fact layers for `documents`.
+pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
+    let mut emitter = Emitter::new();
+    let mut functions_loaded = 0usize;
+
+    for doc in documents {
+        functions_loaded += emit_document(&mut emitter, doc)?;
+    }
+
+    Ok(emitter.finish(documents.len(), functions_loaded))
+}
+
+fn emit_document(emitter: &mut Emitter, doc: &Document) -> Result<usize, String> {
+    let unit = doc
+        .unit
+        .as_ref()
+        .ok_or_else(|| "CPG document has no unit".to_owned())?;
+    emit_unit_layer(emitter, doc, unit);
+
+    let fn_facts = rstyle_core::cpg::all_facts(doc)?;
+    for facts in &fn_facts {
+        emit_fn_facts(emitter, facts);
+    }
+
+    let lines = LineTable::new(unit);
+    let defs: HashMap<&str, &Definition> = unit
+        .definitions
+        .iter()
+        .map(|d| (d.id.as_str(), d))
+        .collect();
+    for function in unit.functions.as_deref().unwrap_or_default() {
+        emit_function_cpg(emitter, function, &defs, &lines);
+    }
+    Ok(fn_facts.len())
+}
+
+fn emit_unit_layer(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
+    emit_unit_meta(emitter, doc, unit);
+    emit_imports(emitter, unit);
+    emit_definitions(emitter, &unit.definitions);
+}
+
+fn emit_unit_meta(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
+    emitter.row(
+        "unit",
+        &[
+            Arg::Str(&unit.id),
+            Arg::Str(&unit.language.name),
+            Arg::Str(&unit.language.version),
+            Arg::Str(&doc.producer.name),
+        ],
+    );
+
+    for file in &unit.files {
+        emitter.row(
+            "file",
+            &[
+                Arg::Str(&file.id),
+                Arg::Str(&file.path),
+                Arg::Bool(file.test),
+            ],
+        );
+    }
+
+    for (name, cap) in &doc.coverage.capabilities {
+        let status = enum_snake_name(&cap.status);
+        emitter.row(
+            "capability",
+            &[Arg::Str(&unit.id), Arg::Str(name), Arg::Str(&status)],
+        );
+    }
+}
+
+fn emit_imports(emitter: &mut Emitter, unit: &Unit) {
+    let ns_names: HashMap<&str, &str> = unit
+        .namespaces
+        .iter()
+        .map(|ns| (ns.id.as_str(), ns.name.as_str()))
+        .collect();
+    for import in &unit.imports {
+        let ns = ns_names
+            .get(import.namespace.as_str())
+            .copied()
+            .unwrap_or(&import.namespace);
+        emitter.row(
+            "import",
+            &[Arg::Str(&unit.id), Arg::Str(ns), Arg::Str(&import.path)],
+        );
+    }
+}
+
+fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
+    let def_identities: HashMap<&str, &str> = definitions
+        .iter()
+        .map(|d| (d.id.as_str(), d.stable_identity.as_str()))
+        .collect();
+    for def in definitions {
+        let kind = enum_snake_name(&def.kind);
+        let scope = enum_snake_name(&def.scope);
+        emitter.row(
+            "def",
+            &[
+                Arg::Str(&def.id),
+                Arg::Str(&kind),
+                Arg::Str(&def.name),
+                Arg::Str(&def.stable_identity),
+                Arg::Str(&scope),
+                Arg::Bool(def.standard),
+            ],
+        );
+
+        if let Some(target_id) = def.implements.as_deref() {
+            let target_stable = def_identities.get(target_id).copied().unwrap_or(target_id);
+            emitter.row(
+                "implements",
+                &[Arg::Str(&def.stable_identity), Arg::Str(target_stable)],
+            );
+        }
+    }
+}
+
+fn emit_fn_facts(emitter: &mut Emitter, facts: &FnFacts) {
+    emit_fn_header(emitter, facts);
+    emit_fn_calls_and_effects(emitter, facts);
+    emit_fn_mutations_and_pdg(emitter, facts);
+}
+
+fn emit_fn_header(emitter: &mut Emitter, facts: &FnFacts) {
+    let cyc = facts.complexity.as_ref().map_or(0, |m| m.cyclomatic as i64);
+    let cog = facts.complexity.as_ref().map_or(0, |m| m.cognitive as i64);
+    emitter.row(
+        "fn_def",
+        &[
+            Arg::Str(&facts.id),
+            Arg::Str(&facts.name),
+            Arg::Str(&facts.path),
+            Arg::Int(facts.line as i64),
+            Arg::Int(facts.params as i64),
+            Arg::Int(facts.statements as i64),
+            Arg::Int(cyc),
+            Arg::Int(cog),
+        ],
+    );
+
+    if let Some(iface) = facts.implements.as_deref() {
+        emitter.row("implements", &[Arg::Str(&facts.id), Arg::Str(iface)]);
+    }
+
+    for (idx, param) in facts.param_list.iter().enumerate() {
+        emitter.row(
+            "param",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Int(idx as i64),
+                Arg::Str(&param.name),
+                Arg::Str(&param.ty),
+                Arg::Int(param.uses as i64),
+            ],
+        );
+    }
+}
+
+fn emit_fn_calls_and_effects(emitter: &mut Emitter, facts: &FnFacts) {
+    for edge in &facts.edges {
+        emitter.row(
+            "call",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Str(&edge.callee),
+                Arg::Int(edge.line as i64),
+                Arg::Bool(edge.dynamic),
+            ],
+        );
+    }
+    emit_ext_calls(emitter, facts);
+    for eff in &facts.effects {
+        emitter.row(
+            "effect",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Str(eff.kind.name()),
+                Arg::Str(&eff.detail),
+                Arg::Int(eff.line as i64),
+            ],
+        );
+    }
+}
+
+fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
+    for call in &facts.calls {
+        let lib_str = match call.library {
+            Some(LibraryClass::Pure) => "pure",
+            Some(LibraryClass::Effect(kind)) => kind.name(),
+            None => "unclassified",
+        };
+        emitter.row(
+            "ext_call",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Str(&call.callee),
+                Arg::Int(call.line as i64),
+                Arg::Bool(call.dynamic),
+                Arg::Str(lib_str),
+            ],
+        );
+        if let Some(LibraryClass::Effect(kind)) = call.library {
+            emitter.row(
+                "effect",
+                &[
+                    Arg::Str(&facts.id),
+                    Arg::Str(kind.name()),
+                    Arg::Str(&call.callee),
+                    Arg::Int(call.line as i64),
+                ],
+            );
+        }
+    }
+}
+
+fn emit_fn_mutations_and_pdg(emitter: &mut Emitter, facts: &FnFacts) {
+    emit_fn_mutations(emitter, facts);
+    if let Some(pdg) = &facts.pdg {
+        emit_pdg(emitter, &facts.id, pdg);
+    }
+}
+
+fn emit_fn_mutations(emitter: &mut Emitter, facts: &FnFacts) {
+    for mut_ev in &facts.mutations {
+        emitter.row(
+            "mutation",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Str(&mut_ev.root),
+                Arg::Str(&mut_ev.field_path),
+                Arg::Int(mut_ev.line as i64),
+                Arg::Bool(mut_ev.escapes),
+                Arg::Bool(mut_ev.delegated),
+            ],
+        );
+    }
+    for ty in &facts.mutated_types {
+        emitter.row("mutates_type", &[Arg::Str(&facts.id), Arg::Str(ty)]);
+    }
+    for gc in &facts.guard_clauses {
+        emitter.row(
+            "guard_clause",
+            &[
+                Arg::Str(&facts.id),
+                Arg::Int(gc.line as i64),
+                Arg::Int(gc.statements as i64),
+            ],
+        );
+    }
+}
+
+fn emit_pdg(emitter: &mut Emitter, fn_id: &str, pdg: &Pdg) {
+    for (idx, node) in pdg.nodes.iter().enumerate() {
+        let kind = enum_snake_name(&node.kind);
+        emitter.row(
+            "pdg_node",
+            &[
+                Arg::Str(fn_id),
+                Arg::Int(idx as i64),
+                Arg::Str(&kind),
+                Arg::Str(node.callee_id.as_deref().unwrap_or("")),
+                Arg::Str(&node.detail),
+                Arg::Int(node.line as i64),
+            ],
+        );
+    }
+
+    for edge in &pdg.edges {
+        let kind = match edge.kind {
+            EdgeKind::Data => "data",
+            EdgeKind::Ctrl => "ctrl",
+        };
+        emitter.row(
+            "pdg_edge",
+            &[
+                Arg::Str(fn_id),
+                Arg::Int(edge.from as i64),
+                Arg::Int(edge.to as i64),
+                Arg::Str(kind),
+                Arg::Int(edge.arg_pos as i64),
+            ],
+        );
+    }
+}
+
+fn emit_function_cpg(
+    emitter: &mut Emitter,
+    function: &Function,
+    defs: &HashMap<&str, &Definition>,
+    lines: &LineTable<'_>,
+) {
+    let fn_id = defs
+        .get(function.definition.as_str())
+        .map_or(function.name.as_str(), |d| d.stable_identity.as_str());
+
+    let ctx = FnCtx {
+        fn_id,
+        defs,
+        symbols: function
+            .symbols
+            .iter()
+            .map(|s| (s.id.as_str(), s.name.as_str()))
+            .collect(),
+        node_spans: function
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.span.as_ref()))
+            .collect(),
+        lines,
+    };
+
+    emit_function_nodes_and_cfg(emitter, &ctx, function);
+    emit_function_places(emitter, &ctx, function);
+    emit_function_refs(emitter, &ctx, function);
+}
+
+fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
+    for node in &function.nodes {
+        let kind = enum_snake_name(&node.kind);
+        emitter.row(
+            "cpg_node",
+            &[
+                Arg::Str(ctx.fn_id),
+                Arg::Str(&node.id),
+                Arg::Str(&kind),
+                Arg::Str(&node.original_kind),
+                Arg::Int(ctx.lines.line_of(node.span.as_ref())),
+            ],
+        );
+    }
+
+    for edge in &function.cfg.edges {
+        emitter.row(
+            "cfg_edge",
+            &[
+                Arg::Str(ctx.fn_id),
+                Arg::Str(&edge.source),
+                Arg::Str(&edge.target),
+                Arg::Str(&edge.kind),
+                Arg::Str(edge.loop_role.as_deref().unwrap_or("")),
+            ],
+        );
+    }
+
+    for exit in &function.cfg.exits {
+        emitter.row(
+            "cfg_exit",
+            &[
+                Arg::Str(ctx.fn_id),
+                Arg::Str(&exit.id),
+                Arg::Str(&exit.kind),
+            ],
+        );
+    }
+}
+
+fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
+    for place in &function.places {
+        let root_name = place
+            .root
+            .symbol
+            .as_deref()
+            .and_then(|sid| ctx.symbols.get(sid).copied())
+            .or_else(|| {
+                place
+                    .root
+                    .definition
+                    .as_deref()
+                    .and_then(|did| ctx.defs.get(did).map(|d| d.stable_identity.as_str()))
+            })
+            .unwrap_or("");
+        let path_str = format_place_path(&place.path);
+        let access = enum_snake_name(&place.access);
+        let mode = enum_snake_name(&place.mode);
+        let escapes = match place.escapes {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        };
+        let line = ctx
+            .lines
+            .line_of(ctx.node_spans.get(place.node.as_str()).copied().flatten());
+        emitter.row(
+            "place_access",
+            &[
+                Arg::Str(ctx.fn_id),
+                Arg::Str(&place.node),
+                Arg::Str(root_name),
+                Arg::Str(&path_str),
+                Arg::Str(&access),
+                Arg::Str(&mode),
+                Arg::Int(escapes),
+                Arg::Int(line),
+            ],
+        );
+    }
+}
+
+fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
+    for r in &function.refs {
+        let line = ctx
+            .lines
+            .line_of(ctx.node_spans.get(r.node.as_str()).copied().flatten());
+        let target_str = resolve_ref_target(
+            r.selected.as_ref().or(r.target.as_ref()),
+            ctx.defs,
+            &ctx.symbols,
+        );
+        let disp = r
+            .dispatch
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), enum_snake_name);
+        let status = enum_snake_name(&r.status);
+        let cb_flag = r.calls_back.as_ref().is_some_and(|cb| cb.value);
+        emitter.row(
+            "call_ref",
+            &[
+                Arg::Str(ctx.fn_id),
+                Arg::Str(&r.node),
+                Arg::Str(&target_str),
+                Arg::Str(&disp),
+                Arg::Str(&status),
+                Arg::Bool(cb_flag),
+                Arg::Int(line),
+            ],
+        );
+        emit_callback_edges(
+            emitter,
+            ctx,
+            &target_str,
+            r.calls_back.as_ref().zip(Some(line)),
+        );
+    }
+}
+
+fn emit_callback_edges(
+    emitter: &mut Emitter,
+    ctx: &FnCtx<'_>,
+    target: &str,
+    callback: Option<(&rstyle_core::cpg::model::CallsBack, i64)>,
+) {
+    let Some((cb, line)) = callback else {
+        return;
+    };
+    let Some(runs) = cb.runs.as_deref() else {
+        return;
+    };
+    for ran in runs {
+        if let Ran::Definition { id } = ran {
+            let ran_identity = ctx
+                .defs
+                .get(id.as_str())
+                .map_or(id.as_str(), |d| d.stable_identity.as_str());
+            emitter.row(
+                "callback_edge",
+                &[
+                    Arg::Str(ctx.fn_id),
+                    Arg::Str(target),
+                    Arg::Str(ran_identity),
+                    Arg::Int(line),
+                ],
+            );
+        }
+    }
+}
+
+fn resolve_ref_target(
+    target: Option<&RefTarget>,
+    defs: &HashMap<&str, &Definition>,
+    symbols: &HashMap<&str, &str>,
+) -> String {
+    let Some(target) = target else {
+        return String::new();
+    };
+    match target.kind {
+        TargetKind::Definition => target
+            .id
+            .as_deref()
+            .and_then(|id| defs.get(id).map(|d| d.stable_identity.clone()))
+            .or_else(|| target.id.clone())
+            .unwrap_or_default(),
+        TargetKind::Symbol => target
+            .id
+            .as_deref()
+            .and_then(|id| symbols.get(id).map(|s| (*s).to_owned()))
+            .or_else(|| target.id.clone())
+            .unwrap_or_default(),
+        TargetKind::LibraryOperation => target
+            .operation
+            .clone()
+            .or_else(|| target.id.clone())
+            .unwrap_or_default(),
+        _ => target.id.clone().unwrap_or_default(),
+    }
+}
+
+fn format_place_path(steps: &[Step]) -> String {
+    steps
+        .iter()
+        .map(|step| match step {
+            Step::Field(f) => f.field.as_str(),
+            Step::Index(_) => "[]",
+            Step::Deref(_) => "*",
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn enum_snake_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default()
+}
