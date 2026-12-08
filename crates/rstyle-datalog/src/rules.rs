@@ -53,9 +53,18 @@ taint_source("cxx", "read").
 
 taint_sink_any("cxx", "system", 0, "command injection", "CWE-78").
 taint_sink_any("cxx", "popen", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execl", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execlp", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execle", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execv", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execvp", 0, "command injection", "CWE-78").
+taint_sink_any("cxx", "execve", 0, "command injection", "CWE-78").
 taint_sink_any("cxx", "fopen", 0, "path traversal", "CWE-22").
+taint_sink_any("cxx", "freopen", 0, "path traversal", "CWE-22").
 taint_sink_any("cxx", "open", 0, "path traversal", "CWE-22").
 taint_sink_any("cxx", "remove", 0, "path traversal", "CWE-22").
+taint_sink_any("cxx", "unlink", 0, "path traversal", "CWE-22").
+taint_sink_any("cxx", "rmdir", 0, "path traversal", "CWE-22").
 
 % --- Go taint models (from rstyle-core/src/cpg/contracts/taint/go.toml) ---
 taint_source("go", "net/url.Values.Get").
@@ -93,6 +102,10 @@ taint_sink_any("go", "database/sql.Tx.Exec", 1, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.Tx.Query", 1, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.Tx.QueryRow", 1, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.Tx.Prepare", 1, "SQL injection", "CWE-89").
+taint_sink_any("go", "database/sql.Conn.ExecContext", 2, "SQL injection", "CWE-89").
+taint_sink_any("go", "database/sql.Conn.QueryContext", 2, "SQL injection", "CWE-89").
+taint_sink_any("go", "database/sql.Conn.QueryRowContext", 2, "SQL injection", "CWE-89").
+taint_sink_any("go", "database/sql.Conn.PrepareContext", 2, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.DB.ExecContext", 2, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.DB.QueryContext", 2, "SQL injection", "CWE-89").
 taint_sink_any("go", "database/sql.DB.QueryRowContext", 2, "SQL injection", "CWE-89").
@@ -245,7 +258,7 @@ taint_sink_any("rust", "std::fs::remove_dir_all", 0, "path traversal", "CWE-22")
 taint_sink_any("rust", "std::fs::File::open", 0, "path traversal", "CWE-22").
 taint_sink_any("rust", "std::fs::File::create", 0, "path traversal", "CWE-22").
 
-% --- Flow-sensitive + inter-procedural propagation ---
+% --- Flow-sensitive + context-sensitive inter-procedural propagation ---
 is_workspace_fn(Fn) :-
     fn_def(Fn, _, _, _, _, _, _, _).
 
@@ -254,34 +267,146 @@ is_sanitizer_call(Fn, CallIdx) :-
     flow_call_key(Fn, CallIdx, Key),
     taint_sanitizer(Ns, Key).
 
-% 1. Base tainted results: source calls + workspace callees that return tainted values.
-tainted_result(Fn, CallIdx, SrcOp) :-
+% 1. Per-position return passthrough summaries: fn_passes_param(Fn, ParamPos)
+%    holds when parameter ParamPos of Fn reaches Fn's return value (without hitting a sanitizer).
+param_to_arg(Fn, ParamPos, CallIdx, ArgPos) :-
+    flow_hop(Fn, "param", ParamPos, "arg", CallIdx, ArgPos).
+
+param_to_arg(Fn, ParamPos, CallIdx, ArgPos) :-
+    flow_hop_elem(Fn, "param", ParamPos, CallIdx, ArgPos, _).
+
+param_to_arg(Fn, ParamPos, CallIdx, ArgPos) :-
+    param_to_result(Fn, ParamPos, FromCall),
+    flow_hop(Fn, "result", FromCall, "arg", CallIdx, ArgPos).
+
+param_to_arg(Fn, ParamPos, CallIdx, ArgPos) :-
+    param_to_result(Fn, ParamPos, FromCall),
+    flow_hop_elem(Fn, "result", FromCall, CallIdx, ArgPos, _).
+
+param_to_unplaced(Fn, ParamPos, CallIdx) :-
+    flow_hop(Fn, "param", ParamPos, "unplaced", CallIdx, _).
+
+param_to_unplaced(Fn, ParamPos, CallIdx) :-
+    param_to_result(Fn, ParamPos, FromCall),
+    flow_hop(Fn, "result", FromCall, "unplaced", CallIdx, _).
+
+param_to_result(Fn, ParamPos, CallIdx) :-
+    param_to_arg(Fn, ParamPos, CallIdx, _),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    !is_workspace_fn(Selected).
+
+param_to_result(Fn, ParamPos, CallIdx) :-
+    param_to_unplaced(Fn, ParamPos, CallIdx),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    !is_workspace_fn(Selected).
+
+param_to_result(Fn, ParamPos, CallIdx) :-
+    param_to_arg(Fn, ParamPos, CallIdx, ArgPos),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, ArgPos).
+
+param_to_result(Fn, ParamPos, CallIdx) :-
+    param_to_unplaced(Fn, ParamPos, CallIdx),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, _).
+
+fn_passes_param(Fn, ParamPos) :-
+    flow_hop(Fn, "param", ParamPos, "return", _, _).
+
+fn_passes_param(Fn, ParamPos) :-
+    param_to_result(Fn, ParamPos, CallIdx),
+    flow_hop(Fn, "result", CallIdx, "return", _, _).
+
+% 2. Own-origin taint summaries: fn_returns_own_taint(Fn, SrcOp) holds only when Fn
+%    returns taint originating inside Fn (a source call, a handler input parameter, or a
+%    callee that itself returns own taint) -- never taint passed in by an arbitrary caller.
+own_tainted_result(Fn, CallIdx, SrcOp) :-
     flow_call(Fn, CallIdx, Ns, _, _, _, _),
     flow_call_key(Fn, CallIdx, SrcOp),
     taint_source(Ns, SrcOp).
 
-tainted_result(Fn, CallIdx, SrcOp) :-
+own_tainted_result(Fn, CallIdx, SrcOp) :-
     flow_call(Fn, CallIdx, _, _, Selected, _, _),
-    fn_returns_taint(Selected, SrcOp).
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_returns_own_taint(Selected, SrcOp).
 
-% 2. Base tainted parameters: handler inputs (e.g. *http.Request paired with ResponseWriter)
-%    plus inter-procedural taint passed by callers.
-tainted_param(Fn, ParamPos, TypeOp) :-
+own_tainted_param(Fn, ParamPos, TypeOp) :-
     flow_typed_param(Fn, Ns, ParamPos, TypeOp, _),
     taint_input_param(Ns, TypeOp, WithOp),
     flow_typed_param(Fn, Ns, _, WithOp, _).
 
+own_tainted_arg(Fn, ToCall, ToPos, SrcOp) :-
+    own_tainted_result(Fn, FromCall, SrcOp),
+    flow_hop(Fn, "result", FromCall, "arg", ToCall, ToPos).
+
+own_tainted_arg(Fn, ToCall, ToPos, SrcOp) :-
+    own_tainted_param(Fn, ParamPos, SrcOp),
+    flow_hop(Fn, "param", ParamPos, "arg", ToCall, ToPos).
+
+own_tainted_arg(Fn, ToCall, ToPos, SrcOp) :-
+    own_tainted_result(Fn, FromCall, SrcOp),
+    flow_hop_elem(Fn, "result", FromCall, ToCall, ToPos, _).
+
+own_tainted_arg(Fn, ToCall, ToPos, SrcOp) :-
+    own_tainted_param(Fn, ParamPos, SrcOp),
+    flow_hop_elem(Fn, "param", ParamPos, ToCall, ToPos, _).
+
+own_tainted_unplaced(Fn, ToCall, SrcOp) :-
+    own_tainted_result(Fn, FromCall, SrcOp),
+    flow_hop(Fn, "result", FromCall, "unplaced", ToCall, _).
+
+own_tainted_unplaced(Fn, ToCall, SrcOp) :-
+    own_tainted_param(Fn, ParamPos, SrcOp),
+    flow_hop(Fn, "param", ParamPos, "unplaced", ToCall, _).
+
+own_tainted_result(Fn, CallIdx, SrcOp) :-
+    own_tainted_arg(Fn, CallIdx, _, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    !is_workspace_fn(Selected).
+
+own_tainted_result(Fn, CallIdx, SrcOp) :-
+    own_tainted_unplaced(Fn, CallIdx, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    !is_workspace_fn(Selected).
+
+own_tainted_result(Fn, CallIdx, SrcOp) :-
+    own_tainted_arg(Fn, CallIdx, ArgPos, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, ArgPos).
+
+own_tainted_result(Fn, CallIdx, SrcOp) :-
+    own_tainted_unplaced(Fn, CallIdx, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, _).
+
+fn_returns_own_taint(Fn, SrcOp) :-
+    own_tainted_result(Fn, CallIdx, SrcOp),
+    flow_hop(Fn, "result", CallIdx, "return", _, _).
+
+fn_returns_own_taint(Fn, SrcOp) :-
+    own_tainted_param(Fn, ParamPos, SrcOp),
+    flow_hop(Fn, "param", ParamPos, "return", _, _).
+
+% 3. Full taint propagation (own origins + caller-to-callee arguments + context-sensitive returns).
+tainted_result(Fn, CallIdx, SrcOp) :-
+    own_tainted_result(Fn, CallIdx, SrcOp).
+
+tainted_param(Fn, ParamPos, SrcOp) :-
+    own_tainted_param(Fn, ParamPos, SrcOp).
+
 tainted_param(Callee, ArgPos, SrcOp) :-
-    tainted_arg(Caller, CallIdx, ArgPos, SrcOp),
+    tainted_any_arg(Caller, CallIdx, ArgPos, SrcOp),
     flow_call(Caller, CallIdx, _, _, Callee, _, _),
     is_workspace_fn(Callee).
 
-tainted_param(Callee, ArgPos, SrcOp) :-
-    tainted_elem(Caller, CallIdx, ArgPos, _, SrcOp),
-    flow_call(Caller, CallIdx, _, _, Callee, _, _),
-    is_workspace_fn(Callee).
-
-% 3. Propagate through flow_hop and flow_hop_elem to call arguments (and through non-sanitizer library calls).
 tainted_arg(Fn, ToCall, ToPos, SrcOp) :-
     tainted_result(Fn, FromCall, SrcOp),
     flow_hop(Fn, "result", FromCall, "arg", ToCall, ToPos).
@@ -298,6 +423,14 @@ tainted_elem(Fn, ToCall, ToPos, ElemIdx, SrcOp) :-
     tainted_param(Fn, ParamPos, SrcOp),
     flow_hop_elem(Fn, "param", ParamPos, ToCall, ToPos, ElemIdx).
 
+tainted_unplaced(Fn, ToCall, SrcOp) :-
+    tainted_result(Fn, FromCall, SrcOp),
+    flow_hop(Fn, "result", FromCall, "unplaced", ToCall, _).
+
+tainted_unplaced(Fn, ToCall, SrcOp) :-
+    tainted_param(Fn, ParamPos, SrcOp),
+    flow_hop(Fn, "param", ParamPos, "unplaced", ToCall, _).
+
 tainted_any_arg(Fn, CallIdx, ArgPos, SrcOp) :-
     tainted_arg(Fn, CallIdx, ArgPos, SrcOp).
 
@@ -310,14 +443,23 @@ tainted_result(Fn, CallIdx, SrcOp) :-
     !is_sanitizer_call(Fn, CallIdx),
     !is_workspace_fn(Selected).
 
-% 4. Inter-procedural return summaries (direct source return or param-to-return passthrough).
-fn_returns_taint(Fn, SrcOp) :-
-    tainted_result(Fn, CallIdx, SrcOp),
-    flow_hop(Fn, "result", CallIdx, "return", _, _).
+tainted_result(Fn, CallIdx, SrcOp) :-
+    tainted_unplaced(Fn, CallIdx, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    !is_workspace_fn(Selected).
 
-fn_returns_taint(Fn, SrcOp) :-
-    tainted_param(Fn, ParamPos, SrcOp),
-    flow_hop(Fn, "param", ParamPos, "return", _, _).
+tainted_result(Fn, CallIdx, SrcOp) :-
+    tainted_any_arg(Fn, CallIdx, ArgPos, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, ArgPos).
+
+tainted_result(Fn, CallIdx, SrcOp) :-
+    tainted_unplaced(Fn, CallIdx, SrcOp),
+    flow_call(Fn, CallIdx, _, _, Selected, _, _),
+    !is_sanitizer_call(Fn, CallIdx),
+    fn_passes_param(Selected, _).
 
 % 5. Sink matching (general, source-restricted, `when` parameter, `argv`, and shell `-c`).
 taint_finding(Fn, Key, Line, Risk, Cwe) :-

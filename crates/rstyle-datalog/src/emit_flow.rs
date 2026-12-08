@@ -8,7 +8,7 @@ use rstyle_core::cpg::defects::ignored_result::ResultUse;
 use rstyle_core::cpg::defects::value_flow::{End, FlowCall, Start, ValueFlows};
 use rstyle_core::cpg::flow::Derived;
 use rstyle_core::cpg::model::Document;
-use rstyle_core::cpg::records::{Demand, Record};
+use rstyle_core::cpg::records::{Demand, Measured, Record};
 
 use crate::emit::{Arg, Emitter};
 use crate::emit_writes::emit_unit_writes;
@@ -64,6 +64,10 @@ pub(crate) fn emit_flow_layer(emitter: &mut Emitter, documents: &[Document]) {
         let unit = doc.unit.as_ref().expect("run_records requires a unit");
         let flows_by_fn: HashMap<&str, &Derived> = records
             .iter()
+            .filter(|r| {
+                matches!(r.measured, Measured::Known(_))
+                    && matches!(r.defects, Some(Examined::Read { .. }))
+            })
             .filter_map(|r| Some((r.function.as_str(), r.flow.as_ref()?)))
             .collect();
         emit_unit_writes(emitter, unit, &flows_by_fn);
@@ -77,7 +81,9 @@ fn emit_record(emitter: &mut Emitter, record: &Record, mut next_site: i64) -> i6
     if let Some(flow) = &record.flow {
         emit_derived_flow(emitter, &record.identity, flow);
     }
-    if let Some(Examined::Read { results, flows, .. }) = &record.defects {
+    if matches!(record.measured, Measured::Known(_))
+        && let Some(Examined::Read { results, flows, .. }) = &record.defects
+    {
         next_site = emit_result_uses(emitter, &record.identity, results, next_site);
         emit_value_flows(emitter, &record.identity, flows);
     }

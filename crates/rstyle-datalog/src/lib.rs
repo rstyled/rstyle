@@ -245,4 +245,42 @@ mod tests {
         });
         assert!(names.len() >= 40 && all_match && extract_sites(&[vec![]], 0).is_empty());
     }
+
+    #[test]
+    fn taint_return_passthrough_is_context_sensitive_and_handles_unplaced() {
+        let program = format!(
+            "fn_def(\"id\", \"id\", \"t.go\", 1, 2, 1, 1, 0).\n\
+             fn_def(\"a\", \"a\", \"t.go\", 5, 8, 1, 1, 0).\n\
+             fn_def(\"b\", \"b\", \"t.go\", 10, 12, 1, 1, 0).\n\
+             fn_def(\"u\", \"u\", \"t.go\", 15, 18, 1, 1, 0).\n\
+             flow_hop(\"id\", \"param\", 0, \"return\", -1, -1).\n\
+             flow_call(\"a\", 0, \"go\", \"os.Getenv\", \"os.Getenv\", \"os.Getenv\", 6).\n\
+             flow_call_key(\"a\", 0, \"os.Getenv\").\n\
+             flow_call(\"a\", 1, \"go\", \"id\", \"id\", \"id\", 6).\n\
+             flow_call_key(\"a\", 1, \"id\").\n\
+             flow_call(\"a\", 2, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 7).\n\
+             flow_call_key(\"a\", 2, \"os/exec.Command\").\n\
+             flow_hop(\"a\", \"result\", 0, \"arg\", 1, 0).\n\
+             flow_hop(\"a\", \"result\", 1, \"arg\", 2, 0).\n\
+             flow_call(\"b\", 0, \"go\", \"id\", \"id\", \"id\", 11).\n\
+             flow_call_key(\"b\", 0, \"id\").\n\
+             flow_call(\"b\", 1, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 11).\n\
+             flow_call_key(\"b\", 1, \"os/exec.Command\").\n\
+             flow_hop(\"b\", \"result\", 0, \"arg\", 1, 0).\n\
+             flow_call(\"u\", 0, \"go\", \"os.Getenv\", \"os.Getenv\", \"os.Getenv\", 16).\n\
+             flow_call_key(\"u\", 0, \"os.Getenv\").\n\
+             flow_call(\"u\", 1, \"go\", \"id\", \"id\", \"id\", 16).\n\
+             flow_call_key(\"u\", 1, \"id\").\n\
+             flow_call(\"u\", 2, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 17).\n\
+             flow_call_key(\"u\", 2, \"os/exec.Command\").\n\
+             flow_hop(\"u\", \"result\", 0, \"unplaced\", 1, -1).\n\
+             flow_hop(\"u\", \"result\", 1, \"arg\", 2, 0).\n\
+             {TAINT_FLOW_DL}"
+        );
+        let engine = CpgEngine::from_documents(&[]).unwrap();
+        let sites = extract_sites(&engine.run(&program).unwrap().tables[0].rows, 2);
+        let expected: BTreeSet<(String, i64)> =
+            [("a".into(), 7), ("u".into(), 17)].into_iter().collect();
+        assert_eq!(sites, expected);
+    }
 }
