@@ -88,13 +88,34 @@ call_under_branch(Fn, BranchLine, Callee, CallLine) :-
     pdg_node(Fn, BranchIdx, _, _, _, BranchLine),
     pdg_node(Fn, CallIdx, "call", Callee, _, CallLine).
 
-% Intra-procedural CFG reachability and loop detection.
+% Intra-procedural CFG reachability.
 cfg_reaches(Fn, A, B) :-
     cfg_edge(Fn, A, B, _, _).
 cfg_reaches(Fn, A, C) :-
     cfg_edge(Fn, A, B, _, _),
     cfg_reaches(Fn, B, C).
 
+% Natural-loop membership anchored at CFG back_edges (avoids O(V^2) all-pairs cfg_reaches).
+cfg_loop_fn(Fn) :-
+    cfg_edge(Fn, _, _, _, "back_edge").
+cfg_loop_edge(Fn, A, B) :-
+    cfg_loop_fn(Fn),
+    cfg_edge(Fn, A, B, _, _).
+cfg_loop_bwd(Fn, Head, Head) :-
+    cfg_edge(Fn, _, Head, _, "back_edge").
+cfg_loop_bwd(Fn, Head, Tail) :-
+    cfg_edge(Fn, Tail, Head, _, "back_edge").
+cfg_loop_bwd(Fn, Head, Prev) :-
+    cfg_loop_bwd(Fn, Head, Node),
+    Node != Head,
+    cfg_loop_edge(Fn, Prev, Node).
+cfg_loop_fwd(Fn, Head, Head) :-
+    cfg_edge(Fn, _, Head, _, "back_edge").
+cfg_loop_fwd(Fn, Head, Next) :-
+    cfg_loop_fwd(Fn, Head, Node),
+    cfg_loop_edge(Fn, Node, Next),
+    cfg_loop_bwd(Fn, Head, Next).
+
 cfg_in_loop(Fn, Node) :-
-    cfg_reaches(Fn, Node, Node).
+    cfg_loop_fwd(Fn, _, Node).
 "#;
