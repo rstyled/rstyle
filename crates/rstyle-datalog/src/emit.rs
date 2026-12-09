@@ -38,7 +38,8 @@ impl EmitLayers {
     pub const RESULTS: u16 = 1 << 8;
     pub const VALUE_FLOWS: u16 = 1 << 9;
     pub const CALLBACKS: u16 = 1 << 10;
-    const ALL_BITS: u16 = (1 << 11) - 1;
+    pub const CFG: u16 = 1 << 11;
+    const ALL_BITS: u16 = (1 << 12) - 1;
 
     pub const fn all() -> Self {
         Self(Self::ALL_BITS)
@@ -135,8 +136,8 @@ define_relations! {
         Mutation("mutation", "(FnId, Root, FieldPath, Line, Escapes, Delegated)", EmitLayers::FN_DETAILS),
         MutatesType("mutates_type", "(FnId, TypeId)", EmitLayers::FN_DETAILS),
         GuardClause("guard_clause", "(FnId, Line, NestedStatements)", EmitLayers::FN_DETAILS),
-        CfgEdge("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)", EmitLayers::CPG_CFG),
-        CfgExit("cfg_exit", "(FnId, NodeId, Kind)", EmitLayers::CPG_CFG),
+        CfgEdge("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)", EmitLayers::CFG),
+        CfgExit("cfg_exit", "(FnId, NodeId, Kind)", EmitLayers::CFG),
         PdgNode("pdg_node", "(FnId, NodeIdx, Kind, CalleeId, Detail, Line)", EmitLayers::PDG),
         PdgEdge("pdg_edge", "(FnId, FromIdx, ToIdx, Kind, ArgPos)", EmitLayers::PDG),
         PlaceAccess("place_access", "(FnId, NodeId, RootName, Path, Access, Mode, Escapes, Line)", EmitLayers::CPG_CFG),
@@ -365,9 +366,10 @@ fn emit_unit_cpg_and_flow(
 ) {
     let need_cpg = layers.has(EmitLayers::CPG_CFG);
     let need_cb = layers.has(EmitLayers::CALLBACKS) && unit_has_callbacks(unit);
-    let need_tables = need_cpg || need_cb || layers.has(EmitLayers::WRITES);
-    let lines = need_tables.then(|| LineTable::new(unit));
-    let defs: HashMap<&str, &Definition> = if need_tables {
+    let need_cfg = layers.has(EmitLayers::CFG);
+    let need_lines = need_cpg || need_cb || layers.has(EmitLayers::WRITES);
+    let lines = need_lines.then(|| LineTable::new(unit));
+    let defs: HashMap<&str, &Definition> = if need_lines || need_cfg {
         unit.definitions
             .iter()
             .map(|d| (d.id.as_str(), d))
@@ -375,6 +377,9 @@ fn emit_unit_cpg_and_flow(
     } else {
         HashMap::new()
     };
+    if need_cfg {
+        emit_unit_cfg(emitter, unit, &defs);
+    }
     if let Some(lines) = lines.as_ref()
         && (need_cpg || need_cb)
     {
@@ -393,6 +398,15 @@ fn emit_unit_cpg_and_flow(
             (&defs, lines.as_ref()),
             layers,
         );
+    }
+}
+
+fn emit_unit_cfg(emitter: &mut Emitter, unit: &Unit, defs: &HashMap<&str, &Definition>) {
+    for function in unit.functions.as_deref().unwrap_or_default() {
+        let fn_id = defs
+            .get(function.definition.as_str())
+            .map_or(function.name.as_str(), |d| d.stable_identity.as_str());
+        emit_function_cfg(emitter, fn_id, function);
     }
 }
 
@@ -732,13 +746,13 @@ fn emit_function_cpg(
     };
 
     if layers.has(EmitLayers::CPG_CFG) {
-        emit_function_nodes_and_cfg(emitter, &ctx, function);
+        emit_function_nodes(emitter, &ctx, function);
         emit_function_places(emitter, &ctx, function);
     }
     emit_function_refs(emitter, &ctx, function, layers);
 }
 
-fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
+fn emit_function_nodes(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
     for node in &function.nodes {
         let kind = enum_snake_name(&node.kind);
         emitter.row(
@@ -752,12 +766,14 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
             ],
         );
     }
+}
 
+fn emit_function_cfg(emitter: &mut Emitter, fn_id: &str, function: &Function) {
     for edge in &function.cfg.edges {
         emitter.row(
             Rel::CfgEdge,
             &[
-                Arg::Str(ctx.fn_id),
+                Arg::Str(fn_id),
                 Arg::Str(&edge.source),
                 Arg::Str(&edge.target),
                 Arg::Str(&edge.kind),
@@ -769,11 +785,7 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
     for exit in &function.cfg.exits {
         emitter.row(
             Rel::CfgExit,
-            &[
-                Arg::Str(ctx.fn_id),
-                Arg::Str(&exit.id),
-                Arg::Str(&exit.kind),
-            ],
+            &[Arg::Str(fn_id), Arg::Str(&exit.id), Arg::Str(&exit.kind)],
         );
     }
 }

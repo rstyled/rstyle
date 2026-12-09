@@ -554,6 +554,7 @@ mod tests {
                 .unwrap();
         let cpg_only =
             CpgEngine::from_paths_for_query(&[&cb_path], "cpg_node(Fn, _, _, _, _)").unwrap();
+        let cfg_only = CpgEngine::from_paths_for_query(&[&path], "cfg_in_loop(Fn, _)").unwrap();
         let bad = CpgEngine::from_paths_for_query(&[&path], "bad :-").is_err();
         assert!(
             unit_only.total_facts() < full.total_facts()
@@ -567,6 +568,9 @@ mod tests {
                 && !reaches_eff.counts().contains_key("cpg_node")
                 && reaches_eff.counts().contains_key("callback_edge")
                 && !cpg_only.counts().contains_key("callback_edge")
+                && !cpg_only.counts().contains_key("cfg_edge")
+                && !cfg_only.counts().contains_key("cpg_node")
+                && cfg_only.counts().contains_key("cfg_edge")
                 && taint.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
                     == full.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
                 && bad

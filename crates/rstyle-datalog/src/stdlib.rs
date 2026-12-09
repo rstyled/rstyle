@@ -34,8 +34,8 @@ define_stdlib! {
     ("pdg_dep_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data + control dependence", EmitLayers::PDG),
     ("param_flows_to_call", "(Fn, ParamIdx, Callee, CallLine) — parameter flows via PDG data edges into a call", EmitLayers::PDG),
     ("call_under_branch", "(Fn, BranchLine, Callee, CallLine) — call is control-dependent on a branch/match/loop", EmitLayers::PDG),
-    ("cfg_reaches", "(Fn, FromNode, ToNode) — intra-procedural CFG reachability", EmitLayers::CPG_CFG),
-    ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CPG_CFG),
+    ("cfg_reaches", "(Fn, FromNode, ToNode) — intra-procedural CFG reachability", EmitLayers::CFG),
+    ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CFG),
 }
 
 /// Standard derived Datalog rules over Rstyle CPG facts.
