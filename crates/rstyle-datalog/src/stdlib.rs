@@ -26,10 +26,10 @@ macro_rules! define_stdlib {
 }
 
 define_stdlib! {
-    ("calls_direct", "(Caller, Callee) — direct workspace call or resolved higher-order callback", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
-    ("reaches", "(Caller, Callee) — transitive call + callback reachability", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
-    ("reaches_effect", "(Fn, Kind, OriginFn, Detail, Line) — direct or transitive reachability to an effect", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
-    ("reaches_mutation", "(Fn, OriginFn, Root, FieldPath, Line) — direct or transitive reachability to an escaping mutation", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("calls_direct", "(Caller, Callee) — direct workspace call or resolved higher-order callback", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
+    ("reaches", "(Caller, Callee) — transitive call + callback reachability", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
+    ("reaches_effect", "(Fn, Kind, OriginFn, Detail, Line) — direct or transitive reachability to an effect", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
+    ("reaches_mutation", "(Fn, OriginFn, Root, FieldPath, Line) — direct or transitive reachability to an escaping mutation", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
     ("pdg_data_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data dependence", EmitLayers::PDG),
     ("pdg_dep_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data + control dependence", EmitLayers::PDG),
     ("param_flows_to_call", "(Fn, ParamIdx, Callee, CallLine) — parameter flows via PDG data edges into a call", EmitLayers::PDG),

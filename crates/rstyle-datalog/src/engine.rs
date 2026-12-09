@@ -548,6 +548,12 @@ mod tests {
         let ctrl_only =
             CpgEngine::from_paths_for_query(&[&path], "flow_ctrl_dep(Fn, _, _, _)").unwrap();
         let ignored = CpgEngine::from_paths_for_query(&[&path], crate::IGNORED_RESULT_DL).unwrap();
+        let cb_path = fixture("for-iterator-chains.cpg.json");
+        let reaches_eff =
+            CpgEngine::from_paths_for_query(&[&path, &cb_path], "reaches_effect(Fn, K, O, D, _)")
+                .unwrap();
+        let cpg_only =
+            CpgEngine::from_paths_for_query(&[&cb_path], "cpg_node(Fn, _, _, _, _)").unwrap();
         let bad = CpgEngine::from_paths_for_query(&[&path], "bad :-").is_err();
         assert!(
             unit_only.total_facts() < full.total_facts()
@@ -558,6 +564,9 @@ mod tests {
                 && !writes_only.counts().contains_key("flow_def_use")
                 && !ctrl_only.counts().contains_key("flow_def_use")
                 && !ignored.counts().contains_key("flow_call")
+                && !reaches_eff.counts().contains_key("cpg_node")
+                && reaches_eff.counts().contains_key("callback_edge")
+                && !cpg_only.counts().contains_key("callback_edge")
                 && taint.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
                     == full.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
                 && bad

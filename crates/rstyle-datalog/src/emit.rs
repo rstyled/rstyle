@@ -37,7 +37,8 @@ impl EmitLayers {
     pub const WRITES: u16 = 1 << 7;
     pub const RESULTS: u16 = 1 << 8;
     pub const VALUE_FLOWS: u16 = 1 << 9;
-    const ALL_BITS: u16 = (1 << 10) - 1;
+    pub const CALLBACKS: u16 = 1 << 10;
+    const ALL_BITS: u16 = (1 << 11) - 1;
 
     pub const fn all() -> Self {
         Self(Self::ALL_BITS)
@@ -129,7 +130,7 @@ define_relations! {
         Param("param", "(FnId, Index, Name, Type, Uses) — Index matches pdg_node (1-based when receiver is at 0)", EmitLayers::FN_DETAILS),
         Call("call", "(CallerId, CalleeId, Line, Dynamic)", EmitLayers::FN_DETAILS),
         ExtCall("ext_call", "(CallerId, CalleeName, Line, Dynamic, LibraryClass)", EmitLayers::FN_DETAILS),
-        CallbackEdge("callback_edge", "(CallerId, ViaCallee, RanId, Line)", EmitLayers::CPG_CFG),
+        CallbackEdge("callback_edge", "(CallerId, ViaCallee, RanId, Line)", EmitLayers::CALLBACKS),
         Effect("effect", "(FnId, Kind, Detail, Line)", EmitLayers::FN_DETAILS),
         Mutation("mutation", "(FnId, Root, FieldPath, Line, Escapes, Delegated)", EmitLayers::FN_DETAILS),
         MutatesType("mutates_type", "(FnId, TypeId)", EmitLayers::FN_DETAILS),
@@ -362,7 +363,9 @@ fn emit_unit_cpg_and_flow(
     records: &[Record],
     layers: EmitLayers,
 ) {
-    let need_tables = layers.has(EmitLayers::CPG_CFG | EmitLayers::WRITES);
+    let need_cpg = layers.has(EmitLayers::CPG_CFG);
+    let need_cb = layers.has(EmitLayers::CALLBACKS) && unit_has_callbacks(unit);
+    let need_tables = need_cpg || need_cb || layers.has(EmitLayers::WRITES);
     let lines = need_tables.then(|| LineTable::new(unit));
     let defs: HashMap<&str, &Definition> = if need_tables {
         unit.definitions
@@ -373,11 +376,9 @@ fn emit_unit_cpg_and_flow(
         HashMap::new()
     };
     if let Some(lines) = lines.as_ref()
-        && layers.has(EmitLayers::CPG_CFG)
+        && (need_cpg || need_cb)
     {
-        for function in unit.functions.as_deref().unwrap_or_default() {
-            emit_function_cpg(emitter, function, &defs, lines);
-        }
+        emit_unit_functions(emitter, unit, (&defs, lines), layers);
     }
     if layers.has(
         EmitLayers::FLOW_DATA
@@ -392,6 +393,35 @@ fn emit_unit_cpg_and_flow(
             (&defs, lines.as_ref()),
             layers,
         );
+    }
+}
+
+fn fn_has_callbacks(function: &Function) -> bool {
+    function
+        .refs
+        .iter()
+        .any(|r| r.calls_back.as_ref().is_some_and(|cb| cb.runs.is_some()))
+}
+
+fn unit_has_callbacks(unit: &Unit) -> bool {
+    unit.functions
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(fn_has_callbacks)
+}
+
+fn emit_unit_functions(
+    emitter: &mut Emitter,
+    unit: &Unit,
+    (defs, lines): (&HashMap<&str, &Definition>, &LineTable<'_>),
+    layers: EmitLayers,
+) {
+    let full_cpg = layers.has(EmitLayers::CPG_CFG);
+    for function in unit.functions.as_deref().unwrap_or_default() {
+        if full_cpg || fn_has_callbacks(function) {
+            emit_function_cpg(emitter, function, (defs, lines), layers);
+        }
     }
 }
 
@@ -678,8 +708,8 @@ fn emit_pdg(emitter: &mut Emitter, fn_id: &str, pdg: &Pdg) {
 fn emit_function_cpg(
     emitter: &mut Emitter,
     function: &Function,
-    defs: &HashMap<&str, &Definition>,
-    lines: &LineTable<'_>,
+    (defs, lines): (&HashMap<&str, &Definition>, &LineTable<'_>),
+    layers: EmitLayers,
 ) {
     let fn_id = defs
         .get(function.definition.as_str())
@@ -701,9 +731,11 @@ fn emit_function_cpg(
         lines,
     };
 
-    emit_function_nodes_and_cfg(emitter, &ctx, function);
-    emit_function_places(emitter, &ctx, function);
-    emit_function_refs(emitter, &ctx, function);
+    if layers.has(EmitLayers::CPG_CFG) {
+        emit_function_nodes_and_cfg(emitter, &ctx, function);
+        emit_function_places(emitter, &ctx, function);
+    }
+    emit_function_refs(emitter, &ctx, function, layers);
 }
 
 fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
@@ -790,7 +822,14 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
     }
 }
 
-fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Function) {
+fn emit_function_refs(
+    emitter: &mut Emitter,
+    ctx: &FnCtx<'_>,
+    function: &Function,
+    layers: EmitLayers,
+) {
+    let emit_call_ref = layers.has(EmitLayers::CPG_CFG);
+    let emit_callbacks = layers.has(EmitLayers::CALLBACKS);
     for r in &function.refs {
         let node_info = ctx.nodes.get(r.node.as_str()).copied();
         let is_call = r.dispatch.is_some()
@@ -805,28 +844,32 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
             ctx.defs,
             &ctx.symbols,
         );
-        let disp = r.dispatch.as_ref().map(enum_snake_name);
-        let disp_str = disp.as_ref().map_or("none", EnumName::as_str);
-        let status = enum_snake_name(&r.status);
-        let cb_flag = r.calls_back.as_ref().is_some_and(|cb| cb.value);
-        emitter.row(
-            Rel::CallRef,
-            &[
-                Arg::Str(ctx.fn_id),
-                Arg::Str(&r.node),
-                Arg::Str(target_str),
-                Arg::Str(disp_str),
-                Arg::Str(status.as_str()),
-                Arg::Bool(cb_flag),
-                Arg::Int(line),
-            ],
-        );
-        emit_callback_edges(
-            emitter,
-            ctx,
-            target_str,
-            r.calls_back.as_ref().zip(Some(line)),
-        );
+        if emit_call_ref {
+            let disp = r.dispatch.as_ref().map(enum_snake_name);
+            let disp_str = disp.as_ref().map_or("none", EnumName::as_str);
+            let status = enum_snake_name(&r.status);
+            let cb_flag = r.calls_back.as_ref().is_some_and(|cb| cb.value);
+            emitter.row(
+                Rel::CallRef,
+                &[
+                    Arg::Str(ctx.fn_id),
+                    Arg::Str(&r.node),
+                    Arg::Str(target_str),
+                    Arg::Str(disp_str),
+                    Arg::Str(status.as_str()),
+                    Arg::Bool(cb_flag),
+                    Arg::Int(line),
+                ],
+            );
+        }
+        if emit_callbacks {
+            emit_callback_edges(
+                emitter,
+                ctx,
+                target_str,
+                r.calls_back.as_ref().zip(Some(line)),
+            );
+        }
     }
 }
 
