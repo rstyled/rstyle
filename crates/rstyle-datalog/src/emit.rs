@@ -22,49 +22,152 @@ use rstyle_core::cpg::records::{Demand, Measured, Record};
 use rstyle_core::facts::{CallEvent, EdgeKind, EffectKind, FnFacts, LibraryClass, Pdg};
 use serde::Serialize;
 
-/// Schema documentation for every base relation emitted from a CPG document.
-pub const BASE_SCHEMA: &[(&str, &str)] = &[
-    ("unit", "(UnitId, Language, LangVersion, Producer)"),
-    ("file", "(FileId, Path, IsTest)"),
-    ("capability", "(UnitId, Name, Status)"),
-    ("import", "(UnitId, Namespace, Path)"),
-    ("def", "(DefId, Kind, Name, StableId, Scope, Standard)"),
-    ("implements", "(ImplDef, TraitDef)"),
+/// Bitmask selecting which CPG fact layers to derive and emit for a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmitLayers(u16);
+
+impl EmitLayers {
+    pub const UNIT: u16 = 1 << 0;
+    pub const FN_DEF: u16 = 1 << 1;
+    pub const FN_DETAILS: u16 = 1 << 2;
+    pub const PDG: u16 = 1 << 3;
+    pub const CPG_CFG: u16 = 1 << 4;
+    pub const FLOW_DATA: u16 = 1 << 5;
+    pub const FLOW_CTRL: u16 = 1 << 6;
+    pub const WRITES: u16 = 1 << 7;
+    pub const RESULTS: u16 = 1 << 8;
+    pub const VALUE_FLOWS: u16 = 1 << 9;
+    const ALL_BITS: u16 = (1 << 10) - 1;
+
+    pub const fn all() -> Self {
+        Self(Self::ALL_BITS)
+    }
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    pub const fn has(self, mask: u16) -> bool {
+        (self.0 & mask) != 0
+    }
+
+    pub fn add_predicate(&mut self, predicate: &str) {
+        if let Some(mask) = Rel::layer_of(predicate).or_else(|| crate::stdlib::layer_of(predicate))
+        {
+            self.0 |= mask;
+        }
+    }
+
+    fn demand(self) -> Demand {
+        Demand {
+            graphs: self.has(Self::PDG),
+            bounds: false,
+            flow: self.has(Self::FLOW_DATA | Self::FLOW_CTRL | Self::WRITES),
+            defects: self.has(Self::WRITES | Self::RESULTS | Self::VALUE_FLOWS),
+        }
+    }
+}
+
+macro_rules! define_relations {
     (
-        "fn_def",
-        "(FnId, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)",
-    ),
-    (
-        "param",
-        "(FnId, Index, Name, Type, Uses) — Index matches pdg_node (1-based when receiver is at 0)",
-    ),
-    ("call", "(CallerId, CalleeId, Line, Dynamic)"),
-    (
-        "ext_call",
-        "(CallerId, CalleeName, Line, Dynamic, LibraryClass)",
-    ),
-    ("callback_edge", "(CallerId, ViaCallee, RanId, Line)"),
-    ("effect", "(FnId, Kind, Detail, Line)"),
-    (
-        "mutation",
-        "(FnId, Root, FieldPath, Line, Escapes, Delegated)",
-    ),
-    ("mutates_type", "(FnId, TypeId)"),
-    ("guard_clause", "(FnId, Line, NestedStatements)"),
-    ("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)"),
-    ("cfg_exit", "(FnId, NodeId, Kind)"),
-    ("pdg_node", "(FnId, NodeIdx, Kind, CalleeId, Detail, Line)"),
-    ("pdg_edge", "(FnId, FromIdx, ToIdx, Kind, ArgPos)"),
-    (
-        "place_access",
-        "(FnId, NodeId, RootName, Path, Access, Mode, Escapes, Line)",
-    ),
-    (
-        "call_ref",
-        "(FnId, NodeId, Target, Dispatch, Status, CallsBack, Line)",
-    ),
-    ("cpg_node", "(FnId, NodeId, Kind, OriginalKind, Line)"),
-];
+        base { $( $BaseVar:ident ($base_name:literal, $base_sig:literal, $base_layer:expr) ),* $(,)? }
+        flow { $( $FlowVar:ident ($flow_name:literal, $flow_sig:literal, $flow_layer:expr) ),* $(,)? }
+    ) => {
+        /// Typed base relation identifier generated from a single source of truth so
+        /// emission sites, schema documentation, and `EmitLayers` cannot drift.
+        #[repr(u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Rel {
+            $( $BaseVar, )*
+            $( $FlowVar, )*
+        }
+
+        impl Rel {
+            const NAMES: &[&str] = &[
+                $( $base_name, )*
+                $( $flow_name, )*
+            ];
+
+            const LAYERS: &[(&str, u16)] = &[
+                $( ($base_name, $base_layer), )*
+                $( ($flow_name, $flow_layer), )*
+            ];
+
+            pub(crate) const fn name(self) -> &'static str {
+                Self::NAMES[self as usize]
+            }
+
+            pub(crate) fn layer_of(name: &str) -> Option<u16> {
+                Self::LAYERS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|&(_, mask)| mask)
+            }
+        }
+
+        /// Schema documentation for every base relation emitted from a CPG document.
+        pub const BASE_SCHEMA: &[(&str, &str)] = &[
+            $( ($base_name, $base_sig), )*
+        ];
+
+        /// Schema documentation for Layer 4 flow-sensitive, defect, and taint contract relations.
+        pub const FLOW_SCHEMA: &[(&str, &str)] = &[
+            $( ($flow_name, $flow_sig), )*
+        ];
+    };
+}
+
+define_relations! {
+    base {
+        Unit("unit", "(UnitId, Language, LangVersion, Producer)", EmitLayers::UNIT),
+        File("file", "(FileId, Path, IsTest)", EmitLayers::UNIT),
+        Capability("capability", "(UnitId, Name, Status)", EmitLayers::UNIT),
+        Import("import", "(UnitId, Namespace, Path)", EmitLayers::UNIT),
+        Def("def", "(DefId, Kind, Name, StableId, Scope, Standard)", EmitLayers::UNIT),
+        Implements("implements", "(ImplDef, TraitDef)", EmitLayers::UNIT | EmitLayers::FN_DEF),
+        FnDef("fn_def", "(FnId, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)", EmitLayers::FN_DEF),
+        Param("param", "(FnId, Index, Name, Type, Uses) — Index matches pdg_node (1-based when receiver is at 0)", EmitLayers::FN_DETAILS),
+        Call("call", "(CallerId, CalleeId, Line, Dynamic)", EmitLayers::FN_DETAILS),
+        ExtCall("ext_call", "(CallerId, CalleeName, Line, Dynamic, LibraryClass)", EmitLayers::FN_DETAILS),
+        CallbackEdge("callback_edge", "(CallerId, ViaCallee, RanId, Line)", EmitLayers::CPG_CFG),
+        Effect("effect", "(FnId, Kind, Detail, Line)", EmitLayers::FN_DETAILS),
+        Mutation("mutation", "(FnId, Root, FieldPath, Line, Escapes, Delegated)", EmitLayers::FN_DETAILS),
+        MutatesType("mutates_type", "(FnId, TypeId)", EmitLayers::FN_DETAILS),
+        GuardClause("guard_clause", "(FnId, Line, NestedStatements)", EmitLayers::FN_DETAILS),
+        CfgEdge("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)", EmitLayers::CPG_CFG),
+        CfgExit("cfg_exit", "(FnId, NodeId, Kind)", EmitLayers::CPG_CFG),
+        PdgNode("pdg_node", "(FnId, NodeIdx, Kind, CalleeId, Detail, Line)", EmitLayers::PDG),
+        PdgEdge("pdg_edge", "(FnId, FromIdx, ToIdx, Kind, ArgPos)", EmitLayers::PDG),
+        PlaceAccess("place_access", "(FnId, NodeId, RootName, Path, Access, Mode, Escapes, Line)", EmitLayers::CPG_CFG),
+        CallRef("call_ref", "(FnId, NodeId, Target, Dispatch, Status, CallsBack, Line)", EmitLayers::CPG_CFG),
+        CpgNode("cpg_node", "(FnId, NodeId, Kind, OriginalKind, Line)", EmitLayers::CPG_CFG),
+    }
+    flow {
+        FlowDefUse("flow_def_use", "(FnId, WriteNode, ReadNode, Symbol, Approx)", EmitLayers::FLOW_DATA),
+        FlowCtrlDep("flow_ctrl_dep", "(FnId, BranchNode, TargetNode, Kind)", EmitLayers::FLOW_CTRL),
+        FlowLoop("flow_loop", "(FnId, HeadNode, MemberNode)", EmitLayers::FLOW_CTRL),
+        FlowWrite("flow_write", "(FnId, NodeId, SymId, SymName, Line)", EmitLayers::WRITES),
+        FlowUnreliableSym("flow_unreliable_sym", "(FnId, SymId)", EmitLayers::WRITES),
+        ResultUse("result_use", "(SiteKey, FnId, CalleeId, CalleeName, Line, Dropped)", EmitLayers::RESULTS),
+        FlowCall("flow_call", "(FnId, CallIdx, Ns, Identity, Selected, Op, Line)", EmitLayers::VALUE_FLOWS),
+        FlowCallKey("flow_call_key", "(FnId, CallIdx, Key)", EmitLayers::VALUE_FLOWS),
+        FlowHop("flow_hop", "(FnId, FromKind, FromIdx, ToKind, ToCallIdx, ToPos)", EmitLayers::VALUE_FLOWS),
+        FlowHopElem("flow_hop_elem", "(FnId, FromKind, FromIdx, ToCallIdx, ToPos, ElemIdx)", EmitLayers::VALUE_FLOWS),
+        FlowTypedParam("flow_typed_param", "(FnId, Ns, ParamPos, TypeOp, Line)", EmitLayers::VALUE_FLOWS),
+        FlowLiteral("flow_literal", "(FnId, CallIdx, ArgPos, Text)", EmitLayers::VALUE_FLOWS),
+        FlowNamed("flow_named", "(FnId, CallIdx, Param, Literal)", EmitLayers::VALUE_FLOWS),
+        FlowListLit("flow_list_lit", "(FnId, CallIdx, ArgPos, ElemIdx, Text)", EmitLayers::VALUE_FLOWS),
+        FlowStringArg("flow_string_arg", "(FnId, CallIdx, ArgPos)", EmitLayers::VALUE_FLOWS),
+        TaintSource("taint_source", "(Ns, Key)", EmitLayers::VALUE_FLOWS),
+        TaintSanitizer("taint_sanitizer", "(Ns, Key)", EmitLayers::VALUE_FLOWS),
+        TaintInputParam("taint_input_param", "(Ns, TypeKey, WithKey)", EmitLayers::VALUE_FLOWS),
+        TaintSinkAny("taint_sink_any", "(Ns, Key, ArgPos, Risk, Cwe)", EmitLayers::VALUE_FLOWS),
+        TaintSinkOnly("taint_sink_only", "(Ns, Key, ArgPos, SourceKey, Risk, Cwe)", EmitLayers::VALUE_FLOWS),
+        TaintSinkWhen("taint_sink_when", "(Ns, Key, ArgPos, Param, Literal, Risk, Cwe)", EmitLayers::VALUE_FLOWS),
+        TaintSinkArgv("taint_sink_argv", "(Ns, Key, ArgPos, Risk, Cwe)", EmitLayers::VALUE_FLOWS),
+        TaintSinkShell("taint_sink_shell", "(Ns, Key, NameAt, FlagAt, CodeAt)", EmitLayers::VALUE_FLOWS),
+    }
+}
 
 /// Emitted numbered facts together with per-relation tuple counts.
 pub struct EmittedFacts {
@@ -97,9 +200,10 @@ impl Emitter {
         }
     }
 
-    pub(crate) fn row(&mut self, relation: &'static str, args: &[Arg<'_>]) {
-        push_row(&mut self.builder, &mut self.scratch, relation, args);
-        *self.counts.entry(relation).or_insert(0) += 1;
+    pub(crate) fn row(&mut self, relation: Rel, args: &[Arg<'_>]) {
+        let name = relation.name();
+        push_row(&mut self.builder, &mut self.scratch, name, args);
+        *self.counts.entry(name).or_insert(0) += 1;
     }
 
     pub(crate) fn finish(self, documents_loaded: usize, functions_loaded: usize) -> EmittedFacts {
@@ -175,115 +279,6 @@ struct FnCtx<'a> {
     nodes: HashMap<&'a str, (Option<&'a FileSpan>, NodeKind)>,
     lines: &'a LineTable<'a>,
 }
-
-/// Bitmask selecting which CPG fact layers to derive and emit for a query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmitLayers(u16);
-
-impl EmitLayers {
-    pub const UNIT: u16 = 1 << 0;
-    pub const FN_DEF: u16 = 1 << 1;
-    pub const FN_DETAILS: u16 = 1 << 2;
-    pub const PDG: u16 = 1 << 3;
-    pub const CPG_CFG: u16 = 1 << 4;
-    pub const FLOW_DATA: u16 = 1 << 5;
-    pub const FLOW_CTRL: u16 = 1 << 6;
-    pub const WRITES: u16 = 1 << 7;
-    pub const RESULTS: u16 = 1 << 8;
-    pub const VALUE_FLOWS: u16 = 1 << 9;
-    const ALL_BITS: u16 = (1 << 10) - 1;
-
-    pub const fn all() -> Self {
-        Self(Self::ALL_BITS)
-    }
-
-    pub const fn empty() -> Self {
-        Self(0)
-    }
-
-    pub const fn has(self, mask: u16) -> bool {
-        (self.0 & mask) != 0
-    }
-
-    pub fn add_predicate(&mut self, predicate: &str) {
-        if let Some(&(_, mask)) = RELATION_LAYERS.iter().find(|(name, _)| *name == predicate) {
-            self.0 |= mask;
-        }
-    }
-
-    fn demand(self) -> Demand {
-        Demand {
-            graphs: self.has(Self::PDG),
-            bounds: false,
-            flow: self.has(Self::FLOW_DATA | Self::FLOW_CTRL | Self::WRITES),
-            defects: self.has(Self::WRITES | Self::RESULTS | Self::VALUE_FLOWS),
-        }
-    }
-}
-
-const RELATION_LAYERS: &[(&str, u16)] = &[
-    ("unit", EmitLayers::UNIT),
-    ("file", EmitLayers::UNIT),
-    ("capability", EmitLayers::UNIT),
-    ("import", EmitLayers::UNIT),
-    ("def", EmitLayers::UNIT),
-    ("implements", EmitLayers::UNIT),
-    ("fn_def", EmitLayers::FN_DEF),
-    ("param", EmitLayers::FN_DETAILS),
-    ("call", EmitLayers::FN_DETAILS),
-    ("ext_call", EmitLayers::FN_DETAILS),
-    ("effect", EmitLayers::FN_DETAILS),
-    ("mutation", EmitLayers::FN_DETAILS),
-    ("mutates_type", EmitLayers::FN_DETAILS),
-    ("guard_clause", EmitLayers::FN_DETAILS),
-    ("pdg_node", EmitLayers::PDG),
-    ("pdg_edge", EmitLayers::PDG),
-    ("cpg_node", EmitLayers::CPG_CFG),
-    ("cfg_edge", EmitLayers::CPG_CFG),
-    ("cfg_exit", EmitLayers::CPG_CFG),
-    ("place_access", EmitLayers::CPG_CFG),
-    ("call_ref", EmitLayers::CPG_CFG),
-    ("callback_edge", EmitLayers::CPG_CFG),
-    ("flow_def_use", EmitLayers::FLOW_DATA),
-    ("flow_ctrl_dep", EmitLayers::FLOW_CTRL),
-    ("flow_loop", EmitLayers::FLOW_CTRL),
-    ("flow_write", EmitLayers::WRITES),
-    ("flow_unreliable_sym", EmitLayers::WRITES),
-    ("result_use", EmitLayers::RESULTS),
-    ("flow_call", EmitLayers::VALUE_FLOWS),
-    ("flow_call_key", EmitLayers::VALUE_FLOWS),
-    ("flow_hop", EmitLayers::VALUE_FLOWS),
-    ("flow_hop_elem", EmitLayers::VALUE_FLOWS),
-    ("flow_typed_param", EmitLayers::VALUE_FLOWS),
-    ("flow_literal", EmitLayers::VALUE_FLOWS),
-    ("flow_named", EmitLayers::VALUE_FLOWS),
-    ("flow_list_lit", EmitLayers::VALUE_FLOWS),
-    ("flow_string_arg", EmitLayers::VALUE_FLOWS),
-    ("taint_source", EmitLayers::VALUE_FLOWS),
-    ("taint_sanitizer", EmitLayers::VALUE_FLOWS),
-    ("taint_input_param", EmitLayers::VALUE_FLOWS),
-    ("taint_sink_any", EmitLayers::VALUE_FLOWS),
-    ("taint_sink_only", EmitLayers::VALUE_FLOWS),
-    ("taint_sink_when", EmitLayers::VALUE_FLOWS),
-    ("taint_sink_argv", EmitLayers::VALUE_FLOWS),
-    ("taint_sink_shell", EmitLayers::VALUE_FLOWS),
-    ("calls_direct", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
-    ("reaches", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
-    (
-        "reaches_effect",
-        EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG,
-    ),
-    (
-        "reaches_mutation",
-        EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG,
-    ),
-    ("pdg_data_reaches", EmitLayers::PDG),
-    ("pdg_dep_reaches", EmitLayers::PDG),
-    ("param_flows_to_call", EmitLayers::PDG),
-    ("call_under_branch", EmitLayers::PDG),
-    ("cfg_reaches", EmitLayers::CPG_CFG),
-    ("cfg_in_loop", EmitLayers::CPG_CFG),
-];
 
 /// Emits all four CPG fact layers (including flow-sensitive & defect facts) for `documents`.
 pub fn emit_documents(documents: &[Document]) -> Result<EmittedFacts, String> {
@@ -408,7 +403,7 @@ fn emit_unit_layer(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
 
 fn emit_unit_meta(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
     emitter.row(
-        "unit",
+        Rel::Unit,
         &[
             Arg::Str(&unit.id),
             Arg::Str(&unit.language.name),
@@ -419,7 +414,7 @@ fn emit_unit_meta(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
 
     for file in &unit.files {
         emitter.row(
-            "file",
+            Rel::File,
             &[
                 Arg::Str(&file.id),
                 Arg::Str(&file.path),
@@ -431,7 +426,7 @@ fn emit_unit_meta(emitter: &mut Emitter, doc: &Document, unit: &Unit) {
     for (name, cap) in &doc.coverage.capabilities {
         let status = enum_snake_name(&cap.status);
         emitter.row(
-            "capability",
+            Rel::Capability,
             &[
                 Arg::Str(&unit.id),
                 Arg::Str(name),
@@ -453,7 +448,7 @@ fn emit_imports(emitter: &mut Emitter, unit: &Unit) {
             .copied()
             .unwrap_or(&import.namespace);
         emitter.row(
-            "import",
+            Rel::Import,
             &[Arg::Str(&unit.id), Arg::Str(ns), Arg::Str(&import.path)],
         );
     }
@@ -468,7 +463,7 @@ fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
         let kind = enum_snake_name(&def.kind);
         let scope = enum_snake_name(&def.scope);
         emitter.row(
-            "def",
+            Rel::Def,
             &[
                 Arg::Str(&def.id),
                 Arg::Str(kind.as_str()),
@@ -482,7 +477,7 @@ fn emit_definitions(emitter: &mut Emitter, definitions: &[Definition]) {
         if let Some(target_id) = def.implements.as_deref() {
             let target_stable = def_identities.get(target_id).copied().unwrap_or(target_id);
             emitter.row(
-                "implements",
+                Rel::Implements,
                 &[Arg::Str(&def.stable_identity), Arg::Str(target_stable)],
             );
         }
@@ -513,7 +508,7 @@ fn emit_fn_def(emitter: &mut Emitter, facts: &FnFacts) {
     let cyc = facts.complexity.as_ref().map_or(0, |m| m.cyclomatic as i64);
     let cog = facts.complexity.as_ref().map_or(0, |m| m.cognitive as i64);
     emitter.row(
-        "fn_def",
+        Rel::FnDef,
         &[
             Arg::Str(&facts.id),
             Arg::Str(&facts.name),
@@ -527,7 +522,7 @@ fn emit_fn_def(emitter: &mut Emitter, facts: &FnFacts) {
     );
 
     if let Some(iface) = facts.implements.as_deref() {
-        emitter.row("implements", &[Arg::Str(&facts.id), Arg::Str(iface)]);
+        emitter.row(Rel::Implements, &[Arg::Str(&facts.id), Arg::Str(iface)]);
     }
 }
 
@@ -535,7 +530,7 @@ fn emit_fn_params(emitter: &mut Emitter, facts: &FnFacts) {
     let param_offset = i64::from(facts.has_self);
     for (idx, param) in facts.param_list.iter().enumerate() {
         emitter.row(
-            "param",
+            Rel::Param,
             &[
                 Arg::Str(&facts.id),
                 Arg::Int(idx as i64 + param_offset),
@@ -550,7 +545,7 @@ fn emit_fn_params(emitter: &mut Emitter, facts: &FnFacts) {
 fn emit_fn_calls_and_effects(emitter: &mut Emitter, facts: &FnFacts) {
     for edge in &facts.edges {
         emitter.row(
-            "call",
+            Rel::Call,
             &[
                 Arg::Str(&facts.id),
                 Arg::Str(&edge.callee),
@@ -562,7 +557,7 @@ fn emit_fn_calls_and_effects(emitter: &mut Emitter, facts: &FnFacts) {
     emit_ext_calls(emitter, facts);
     for eff in &facts.effects {
         emitter.row(
-            "effect",
+            Rel::Effect,
             &[
                 Arg::Str(&facts.id),
                 Arg::Str(eff.kind.name()),
@@ -594,7 +589,7 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
     for call in &facts.calls {
         let (effect_kind, lib_str) = classify_call_effect(call);
         emitter.row(
-            "ext_call",
+            Rel::ExtCall,
             &[
                 Arg::Str(&facts.id),
                 Arg::Str(&call.callee),
@@ -605,7 +600,7 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
         );
         if let Some(kind) = effect_kind {
             emitter.row(
-                "effect",
+                Rel::Effect,
                 &[
                     Arg::Str(&facts.id),
                     Arg::Str(kind.name()),
@@ -620,7 +615,7 @@ fn emit_ext_calls(emitter: &mut Emitter, facts: &FnFacts) {
 fn emit_fn_mutations(emitter: &mut Emitter, facts: &FnFacts) {
     for mut_ev in &facts.mutations {
         emitter.row(
-            "mutation",
+            Rel::Mutation,
             &[
                 Arg::Str(&facts.id),
                 Arg::Str(&mut_ev.root),
@@ -632,11 +627,11 @@ fn emit_fn_mutations(emitter: &mut Emitter, facts: &FnFacts) {
         );
     }
     for ty in &facts.mutated_types {
-        emitter.row("mutates_type", &[Arg::Str(&facts.id), Arg::Str(ty)]);
+        emitter.row(Rel::MutatesType, &[Arg::Str(&facts.id), Arg::Str(ty)]);
     }
     for gc in &facts.guard_clauses {
         emitter.row(
-            "guard_clause",
+            Rel::GuardClause,
             &[
                 Arg::Str(&facts.id),
                 Arg::Int(gc.line as i64),
@@ -650,7 +645,7 @@ fn emit_pdg(emitter: &mut Emitter, fn_id: &str, pdg: &Pdg) {
     for (idx, node) in pdg.nodes.iter().enumerate() {
         let kind = enum_snake_name(&node.kind);
         emitter.row(
-            "pdg_node",
+            Rel::PdgNode,
             &[
                 Arg::Str(fn_id),
                 Arg::Int(idx as i64),
@@ -668,7 +663,7 @@ fn emit_pdg(emitter: &mut Emitter, fn_id: &str, pdg: &Pdg) {
             EdgeKind::Ctrl => "ctrl",
         };
         emitter.row(
-            "pdg_edge",
+            Rel::PdgEdge,
             &[
                 Arg::Str(fn_id),
                 Arg::Int(edge.from as i64),
@@ -715,7 +710,7 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
     for node in &function.nodes {
         let kind = enum_snake_name(&node.kind);
         emitter.row(
-            "cpg_node",
+            Rel::CpgNode,
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&node.id),
@@ -728,7 +723,7 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
 
     for edge in &function.cfg.edges {
         emitter.row(
-            "cfg_edge",
+            Rel::CfgEdge,
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&edge.source),
@@ -741,7 +736,7 @@ fn emit_function_nodes_and_cfg(emitter: &mut Emitter, ctx: &FnCtx<'_>, function:
 
     for exit in &function.cfg.exits {
         emitter.row(
-            "cfg_exit",
+            Rel::CfgExit,
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&exit.id),
@@ -780,7 +775,7 @@ fn emit_function_places(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Funct
                 .and_then(|&(span, _)| span),
         );
         emitter.row(
-            "place_access",
+            Rel::PlaceAccess,
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&place.node),
@@ -815,7 +810,7 @@ fn emit_function_refs(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functio
         let status = enum_snake_name(&r.status);
         let cb_flag = r.calls_back.as_ref().is_some_and(|cb| cb.value);
         emitter.row(
-            "call_ref",
+            Rel::CallRef,
             &[
                 Arg::Str(ctx.fn_id),
                 Arg::Str(&r.node),
@@ -854,7 +849,7 @@ fn emit_callback_edges(
                 .get(id.as_str())
                 .map_or(id.as_str(), |d| d.stable_identity.as_str());
             emitter.row(
-                "callback_edge",
+                Rel::CallbackEdge,
                 &[
                     Arg::Str(ctx.fn_id),
                     Arg::Str(target),
@@ -955,18 +950,6 @@ mod tests {
             end: 1,
         };
         assert_eq!(lines.line_of(Some(&missing)), 0);
-    }
-
-    #[test]
-    fn relation_layers_covers_all_schema_relations() {
-        let mapped: std::collections::BTreeSet<&str> =
-            RELATION_LAYERS.iter().map(|(name, _)| *name).collect();
-        let all_known = BASE_SCHEMA
-            .iter()
-            .chain(crate::emit_flow::FLOW_SCHEMA.iter())
-            .chain(crate::stdlib::STDLIB_SCHEMA.iter())
-            .all(|(name, _)| mapped.contains(name));
-        assert!(all_known);
     }
 
     #[test]

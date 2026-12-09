@@ -12,53 +12,10 @@ use rstyle_core::cpg::flow::Derived;
 use rstyle_core::cpg::model::{Definition, Document, Unit};
 use rstyle_core::cpg::records::{Demand, Measured, Record};
 
-use crate::emit::{Arg, EmitLayers, Emitter, LineTable};
+use crate::emit::{Arg, EmitLayers, Emitter, LineTable, Rel};
 use crate::emit_writes::emit_unit_writes;
 
-/// Schema documentation for Layer 4 flow-sensitive, defect, and taint contract base relations.
-pub const FLOW_SCHEMA: &[(&str, &str)] = &[
-    (
-        "flow_def_use",
-        "(FnId, WriteNode, ReadNode, Symbol, Approx)",
-    ),
-    ("flow_ctrl_dep", "(FnId, BranchNode, TargetNode, Kind)"),
-    ("flow_loop", "(FnId, HeadNode, MemberNode)"),
-    ("flow_write", "(FnId, NodeId, SymId, SymName, Line)"),
-    ("flow_unreliable_sym", "(FnId, SymId)"),
-    (
-        "result_use",
-        "(SiteKey, FnId, CalleeId, CalleeName, Line, Dropped)",
-    ),
-    (
-        "flow_call",
-        "(FnId, CallIdx, Ns, Identity, Selected, Op, Line)",
-    ),
-    ("flow_call_key", "(FnId, CallIdx, Key)"),
-    (
-        "flow_hop",
-        "(FnId, FromKind, FromIdx, ToKind, ToCallIdx, ToPos)",
-    ),
-    (
-        "flow_hop_elem",
-        "(FnId, FromKind, FromIdx, ToCallIdx, ToPos, ElemIdx)",
-    ),
-    ("flow_typed_param", "(FnId, Ns, ParamPos, TypeOp, Line)"),
-    ("flow_literal", "(FnId, CallIdx, ArgPos, Text)"),
-    ("flow_named", "(FnId, CallIdx, Param, Literal)"),
-    ("flow_list_lit", "(FnId, CallIdx, ArgPos, ElemIdx, Text)"),
-    ("flow_string_arg", "(FnId, CallIdx, ArgPos)"),
-    ("taint_source", "(Ns, Key)"),
-    ("taint_sanitizer", "(Ns, Key)"),
-    ("taint_input_param", "(Ns, TypeKey, WithKey)"),
-    ("taint_sink_any", "(Ns, Key, ArgPos, Risk, Cwe)"),
-    ("taint_sink_only", "(Ns, Key, ArgPos, SourceKey, Risk, Cwe)"),
-    (
-        "taint_sink_when",
-        "(Ns, Key, ArgPos, Param, Literal, Risk, Cwe)",
-    ),
-    ("taint_sink_argv", "(Ns, Key, ArgPos, Risk, Cwe)"),
-    ("taint_sink_shell", "(Ns, Key, NameAt, FlagAt, CodeAt)"),
-];
+pub use crate::emit::FLOW_SCHEMA;
 
 /// Emits embedded taint contract models directly from `rstyle-core` so Datalog rules stay in sync.
 pub(crate) fn emit_taint_contracts(emitter: &mut Emitter) {
@@ -76,14 +33,14 @@ fn emit_namespace_contracts(emitter: &mut Emitter, ns: &str, models: &Models) {
 
 fn emit_namespace_endpoints(emitter: &mut Emitter, ns: &str, models: &Models) {
     for src in &models.sources {
-        emitter.row("taint_source", &[Arg::Str(ns), Arg::Str(src)]);
+        emitter.row(Rel::TaintSource, &[Arg::Str(ns), Arg::Str(src)]);
     }
     for san in &models.sanitizers {
-        emitter.row("taint_sanitizer", &[Arg::Str(ns), Arg::Str(san)]);
+        emitter.row(Rel::TaintSanitizer, &[Arg::Str(ns), Arg::Str(san)]);
     }
     for param in &models.parameters {
         emitter.row(
-            "taint_input_param",
+            Rel::TaintInputParam,
             &[Arg::Str(ns), Arg::Str(&param.ty), Arg::Str(&param.with)],
         );
     }
@@ -103,7 +60,7 @@ fn emit_taint_sink_arg(emitter: &mut Emitter, ns: &str, callee: &str, (arg, sink
     if !sink.sources.is_empty() {
         for src in &sink.sources {
             emitter.row(
-                "taint_sink_only",
+                Rel::TaintSinkOnly,
                 &[
                     Arg::Str(ns),
                     Arg::Str(callee),
@@ -116,7 +73,7 @@ fn emit_taint_sink_arg(emitter: &mut Emitter, ns: &str, callee: &str, (arg, sink
         }
     } else if let Some(when) = &sink.when {
         emitter.row(
-            "taint_sink_when",
+            Rel::TaintSinkWhen,
             &[
                 Arg::Str(ns),
                 Arg::Str(callee),
@@ -129,9 +86,9 @@ fn emit_taint_sink_arg(emitter: &mut Emitter, ns: &str, callee: &str, (arg, sink
         );
     } else {
         let rel = if sink.argv {
-            "taint_sink_argv"
+            Rel::TaintSinkArgv
         } else {
-            "taint_sink_any"
+            Rel::TaintSinkAny
         };
         emitter.row(
             rel,
@@ -155,7 +112,7 @@ fn emit_taint_sink_shell(
     if let Some(shell) = &sink.shell {
         let name_at = shell.name_at.unwrap_or(arg) as i64;
         emitter.row(
-            "taint_sink_shell",
+            Rel::TaintSinkShell,
             &[
                 Arg::Str(ns),
                 Arg::Str(callee),
@@ -264,7 +221,7 @@ fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived, layers:
 fn emit_derived_flow_data(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for edge in flow.data.as_deref().unwrap_or_default() {
         emitter.row(
-            "flow_def_use",
+            Rel::FlowDefUse,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(&edge.source),
@@ -279,7 +236,7 @@ fn emit_derived_flow_data(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
 fn emit_derived_flow_ctrl(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for edge in &flow.control {
         emitter.row(
-            "flow_ctrl_dep",
+            Rel::FlowCtrlDep,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(&edge.source),
@@ -291,7 +248,7 @@ fn emit_derived_flow_ctrl(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
     for (head, members) in &flow.loops {
         for member in members {
             emitter.row(
-                "flow_loop",
+                Rel::FlowLoop,
                 &[Arg::Str(fn_id), Arg::Str(head), Arg::Str(member)],
             );
         }
@@ -302,7 +259,7 @@ fn emit_result_uses(emitter: &mut Emitter, fn_id: &str, path: &str, results: &[R
     for item in results {
         let site = format!("{path}:{}:{}", item.line, item.column);
         emitter.row(
-            "result_use",
+            Rel::ResultUse,
             &[
                 Arg::Str(&site),
                 Arg::Str(fn_id),
@@ -325,7 +282,7 @@ fn emit_value_flows(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
             &param.ty.identity,
         );
         emitter.row(
-            "flow_typed_param",
+            Rel::FlowTypedParam,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(&flows.namespace),
@@ -341,7 +298,7 @@ fn emit_flow_calls(emitter: &mut Emitter, fn_id: &str, ns: &str, calls: &[FlowCa
     for (idx, call) in calls.iter().enumerate() {
         let op = strip_ns(call.operation.as_deref(), &call.name, &call.identity);
         emitter.row(
-            "flow_call",
+            Rel::FlowCall,
             &[
                 Arg::Str(fn_id),
                 Arg::Int(idx as i64),
@@ -373,7 +330,7 @@ fn emit_call_keys(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &Flow
             seen[count] = key;
             count += 1;
             emitter.row(
-                "flow_call_key",
+                Rel::FlowCallKey,
                 &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Str(key)],
             );
         }
@@ -383,7 +340,7 @@ fn emit_call_keys(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &Flow
 fn emit_call_args_meta(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: &FlowCall) {
     for (pos, text) in &call.literals {
         emitter.row(
-            "flow_literal",
+            Rel::FlowLiteral,
             &[
                 Arg::Str(fn_id),
                 Arg::Int(call_idx),
@@ -394,7 +351,7 @@ fn emit_call_args_meta(emitter: &mut Emitter, fn_id: &str, call_idx: i64, call: 
     }
     for (param, lit) in &call.named {
         emitter.row(
-            "flow_named",
+            Rel::FlowNamed,
             &[
                 Arg::Str(fn_id),
                 Arg::Int(call_idx),
@@ -411,7 +368,7 @@ fn emit_call_lists_and_strings(emitter: &mut Emitter, fn_id: &str, call_idx: i64
         for (elem_idx, text) in elems.iter().enumerate() {
             if let Some(text) = text.as_deref() {
                 emitter.row(
-                    "flow_list_lit",
+                    Rel::FlowListLit,
                     &[
                         Arg::Str(fn_id),
                         Arg::Int(call_idx),
@@ -425,7 +382,7 @@ fn emit_call_lists_and_strings(emitter: &mut Emitter, fn_id: &str, call_idx: i64
     }
     for pos in &call.strings {
         emitter.row(
-            "flow_string_arg",
+            Rel::FlowStringArg,
             &[Arg::Str(fn_id), Arg::Int(call_idx), Arg::Int(*pos as i64)],
         );
     }
@@ -444,7 +401,7 @@ fn emit_flow_hops(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
         } = hop.to
         {
             emitter.row(
-                "flow_hop_elem",
+                Rel::FlowHopElem,
                 &[
                     Arg::Str(fn_id),
                     Arg::Str(from_kind),
@@ -462,7 +419,7 @@ fn emit_flow_hops(emitter: &mut Emitter, fn_id: &str, flows: &ValueFlows) {
             End::Returned => ("return", -1, -1),
         };
         emitter.row(
-            "flow_hop",
+            Rel::FlowHop,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(from_kind),

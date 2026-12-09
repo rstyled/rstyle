@@ -3,49 +3,40 @@
 //! Because datafox evaluates library relations on demand, relations in [`STDLIB_DL`]
 //! that a user query does not mention cost zero time.
 
-/// Documentation for derived stdlib relations.
-pub const STDLIB_SCHEMA: &[(&str, &str)] = &[
-    (
-        "calls_direct",
-        "(Caller, Callee) — direct workspace call or resolved higher-order callback",
-    ),
-    (
-        "reaches",
-        "(Caller, Callee) — transitive call + callback reachability",
-    ),
-    (
-        "reaches_effect",
-        "(Fn, Kind, OriginFn, Detail, Line) — direct or transitive reachability to an effect",
-    ),
-    (
-        "reaches_mutation",
-        "(Fn, OriginFn, Root, FieldPath, Line) — direct or transitive reachability to an escaping mutation",
-    ),
-    (
-        "pdg_data_reaches",
-        "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data dependence",
-    ),
-    (
-        "pdg_dep_reaches",
-        "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data + control dependence",
-    ),
-    (
-        "param_flows_to_call",
-        "(Fn, ParamIdx, Callee, CallLine) — parameter flows via PDG data edges into a call",
-    ),
-    (
-        "call_under_branch",
-        "(Fn, BranchLine, Callee, CallLine) — call is control-dependent on a branch/match/loop",
-    ),
-    (
-        "cfg_reaches",
-        "(Fn, FromNode, ToNode) — intra-procedural CFG reachability",
-    ),
-    (
-        "cfg_in_loop",
-        "(Fn, Node) — CFG node on a cycle (reachable from itself)",
-    ),
-];
+use crate::emit::EmitLayers;
+
+macro_rules! define_stdlib {
+    ( $( ($name:literal, $sig:literal, $layer:expr) ),* $(,)? ) => {
+        /// Documentation for derived stdlib relations.
+        pub const STDLIB_SCHEMA: &[(&str, &str)] = &[
+            $( ($name, $sig), )*
+        ];
+
+        const STDLIB_LAYERS: &[(&str, u16)] = &[
+            $( ($name, $layer), )*
+        ];
+
+        pub(crate) fn layer_of(name: &str) -> Option<u16> {
+            STDLIB_LAYERS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|&(_, mask)| mask)
+        }
+    };
+}
+
+define_stdlib! {
+    ("calls_direct", "(Caller, Callee) — direct workspace call or resolved higher-order callback", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("reaches", "(Caller, Callee) — transitive call + callback reachability", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("reaches_effect", "(Fn, Kind, OriginFn, Detail, Line) — direct or transitive reachability to an effect", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("reaches_mutation", "(Fn, OriginFn, Root, FieldPath, Line) — direct or transitive reachability to an escaping mutation", EmitLayers::FN_DETAILS | EmitLayers::CPG_CFG),
+    ("pdg_data_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data dependence", EmitLayers::PDG),
+    ("pdg_dep_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data + control dependence", EmitLayers::PDG),
+    ("param_flows_to_call", "(Fn, ParamIdx, Callee, CallLine) — parameter flows via PDG data edges into a call", EmitLayers::PDG),
+    ("call_under_branch", "(Fn, BranchLine, Callee, CallLine) — call is control-dependent on a branch/match/loop", EmitLayers::PDG),
+    ("cfg_reaches", "(Fn, FromNode, ToNode) — intra-procedural CFG reachability", EmitLayers::CPG_CFG),
+    ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CPG_CFG),
+}
 
 /// Standard derived Datalog rules over Rstyle CPG facts.
 pub const STDLIB_DL: &str = r#"

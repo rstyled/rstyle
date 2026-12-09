@@ -9,7 +9,7 @@ use rstyle_core::cpg::model::{
     Unit,
 };
 
-use crate::emit::{Arg, Emitter, LineTable};
+use crate::emit::{Arg, Emitter, LineTable, Rel};
 
 const TYPE_DEPTH: usize = 16;
 
@@ -133,7 +133,7 @@ fn emit_flow_writes(
             .unwrap_or("");
         let line = tables.lines.line_of(node.span.as_ref());
         emitter.row(
-            "flow_write",
+            Rel::FlowWrite,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(&access.node),
@@ -146,7 +146,7 @@ fn emit_flow_writes(
     if !written_syms.is_empty() {
         for sym in unreliable_symbols(function, &vertices, tables) {
             if written_syms.contains(sym) {
-                emitter.row("flow_unreliable_sym", &[Arg::Str(fn_id), Arg::Str(sym)]);
+                emitter.row(Rel::FlowUnreliableSym, &[Arg::Str(fn_id), Arg::Str(sym)]);
             }
         }
     }
