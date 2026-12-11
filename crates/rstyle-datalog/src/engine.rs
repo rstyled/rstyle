@@ -157,16 +157,17 @@ impl CpgEngine {
             ));
         }
         let (records, packs_loaded, demand) =
-            rstyle_core::cpg::store::facts::records_and_demand_in_manifest(store, manifest)?;
+            rstyle_core::cpg::store::facts::records_and_demand_in_manifest(
+                store,
+                manifest,
+                (!sources.is_empty()).then(|| layers.demand()),
+            )?;
         let available = EmitLayers::available_in_store(demand);
         let layers = if sources.is_empty() {
             available
         } else {
             layers
         };
-        if !available.contains(layers) {
-            return Err("store manifest does not guarantee all requested facts: query the CPG documents or rebuild the store with the required analyses".into());
-        }
         let emitted = emit_records_with_layers(&records, packs_loaded, layers);
         Self::from_emitted(started, emitted, layers, true)
     }

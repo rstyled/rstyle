@@ -459,11 +459,15 @@ fn text_at(texts: &[u8], [offset, length]: [u64; 2]) -> Option<&[u8]> {
 }
 
 /// Every record a facts pack holds, in order, in neutral wording.
-fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
+fn unpack_records(bytes: &[u8], requested: Option<Demand>) -> Result<Vec<Record>, String> {
     let (entries, texts) = unpacked(bytes)?;
     let record = |(_, place)| {
         let text = text_at(&texts, place).ok_or("an index entry lies outside its texts")?;
-        decoded(text, Wording::neutral())
+        let mut record = decoded(text, Wording::neutral())?;
+        if let Some(needed) = requested {
+            retain_requested(&mut record, needed);
+        }
+        Ok(record)
     };
     entries.into_iter().map(record).collect()
 }
@@ -473,14 +477,16 @@ fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
 /// whole has every function in its pack, so a pack that no document entry names is refused: it
 /// can lack the functions that are derived every time.
 pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
-    let (records, packs, _) = records_and_demand_in_manifest(root, name)?;
+    let (records, packs, _) = records_and_demand_in_manifest(root, name, None)?;
     Ok((records, packs))
 }
 
-/// Older manifests guarantee only the basic function facts.
+/// Check the requested analyses before opening any packs. With no request,
+/// keep all records intact, including those from manifests predating demand metadata.
 pub fn records_and_demand_in_manifest(
     root: &Path,
     name: &str,
+    requested: Option<Demand>,
 ) -> Result<(Vec<Record>, usize, Demand), String> {
     let objects = Objects::new(&root.join("objects"));
     let manifest: Value = serde_json::from_slice(&objects.get(name)?)
@@ -493,6 +499,11 @@ pub fn records_and_demand_in_manifest(
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| format!("{name} has invalid facts demand: {error}"))?,
     };
+    if let Some(needed) = requested
+        && !includes(demand, needed)
+    {
+        return Err("store manifest does not guarantee all requested facts: query the CPG documents or rebuild the store with the required analyses".into());
+    }
     let entries = manifest["maps"][DOCUMENTS].as_object();
     let whole: BTreeSet<&str> = entries
         .into_iter()
@@ -507,17 +518,47 @@ pub fn records_and_demand_in_manifest(
         ));
     }
     let packs: Vec<_> = whole.into_iter().collect();
-    let records = read_packs(&objects, &packs)?;
+    let records = read_packs(&objects, &packs, requested)?;
     Ok((records, packs.len(), demand))
+}
+
+fn includes(available: Demand, needed: Demand) -> bool {
+    (!needed.graphs || available.graphs)
+        && (!needed.bounds || available.bounds)
+        && (!needed.flow || available.flow)
+        && (!needed.defects || available.defects)
+}
+
+/// Release unused data on the decoding worker before collecting records across packs.
+fn retain_requested(record: &mut Record, needed: Demand) {
+    if !needed.flow {
+        record.flow = None;
+        record.failures = None;
+    }
+    if !needed.graphs {
+        record.graph = None;
+        record.signature_shapes = Vec::new();
+        record.known_values = Vec::new();
+    }
+    if !needed.bounds {
+        record.bounds = None;
+    }
+    if !needed.defects {
+        record.defects = None;
+    }
 }
 
 // Each reader holds a decompressed pack. Bound peak memory on large machines and
 // claim one pack at a time because their sizes vary. Keep digest order for errors too.
-fn read_packs(objects: &Objects, packs: &[&str]) -> Result<Vec<Record>, String> {
+fn read_packs(
+    objects: &Objects,
+    packs: &[&str],
+    requested: Option<Demand>,
+) -> Result<Vec<Record>, String> {
     let read = |pack: &&str| {
         objects
             .get(pack)
-            .and_then(|bytes| unpack_records(&bytes))
+            .and_then(|bytes| unpack_records(&bytes, requested))
             .map_err(|error| format!("facts pack {pack}: {error}"))
     };
     let batches = crate::parallel::mapped_individually(8, packs, read);

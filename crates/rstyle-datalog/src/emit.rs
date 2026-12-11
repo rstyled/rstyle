@@ -104,7 +104,7 @@ impl EmitLayers {
         Self(layers)
     }
 
-    fn demand(self) -> Demand {
+    pub(crate) fn demand(self) -> Demand {
         Demand {
             graphs: self.has(Self::PDG),
             bounds: false,
