@@ -1,18 +1,29 @@
 //! Prototype Datalog query engine over Rstyle `compat.cpg` documents.
 
 pub mod emit;
+pub mod emit_flow;
+mod emit_writes;
 pub mod engine;
+pub mod rules;
 pub mod stdlib;
 
 pub use emit::{BASE_SCHEMA, EmittedFacts, emit_documents};
+pub use emit_flow::FLOW_SCHEMA;
 pub use engine::{Cell, CpgEngine, QueryTable, RunReport};
+pub use rules::{DEAD_STORE_DL, IGNORED_RESULT_DL, TAINT_FLOW_DL, builtin_rule};
 pub use stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
     use std::path::PathBuf;
 
-    use crate::{Cell, CpgEngine};
+    use rstyle_core::config::Config;
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::defects_report;
+
+    use crate::{Cell, CpgEngine, DEAD_STORE_DL, IGNORED_RESULT_DL, TAINT_FLOW_DL};
 
     const REACHES_EFFECT_QUERY: &str = "reaches_effect(Fn, Kind, Origin, Detail, _)";
     const REACHES_MUTATION_QUERY: &str = "reaches_mutation(Fn, Origin, Root, FieldPath, _)";
@@ -47,6 +58,39 @@ mod tests {
     fn load_fixtures(names: &[&str]) -> CpgEngine {
         let paths: Vec<PathBuf> = names.iter().map(|name| fixture_path(name)).collect();
         CpgEngine::from_paths(&paths).unwrap()
+    }
+
+    fn rust_defect_sites(name: &str, rule: &str) -> BTreeSet<(String, i64)> {
+        let raw = fs::read_to_string(fixture_path(name)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let demand = Demand {
+            graphs: false,
+            bounds: false,
+            flow: true,
+            defects: true,
+        };
+        let mut records = rstyle_core::cpg::run_records(vec![value], demand).unwrap();
+        let report = defects_report::from_records(&mut records, &Config::default()).unwrap();
+        report
+            .defects
+            .into_iter()
+            .filter(|d| d.rule == rule)
+            .map(|d| (d.function, d.line as i64))
+            .collect()
+    }
+
+    fn extract_sites(rows: &[Vec<Cell>], line_col: usize) -> BTreeSet<(String, i64)> {
+        rows.iter()
+            .filter_map(|row| match (row.first(), row.get(line_col)) {
+                (Some(Cell::Str(fn_id)), Some(Cell::Int(line))) => Some((fn_id.clone(), *line)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn datalog_sites(name: &str, rule_dl: &str, line_col: usize) -> BTreeSet<(String, i64)> {
+        let report = load_fixtures(&[name]).run(rule_dl).unwrap();
+        extract_sites(&report.tables[0].rows, line_col)
     }
 
     fn has_callback_io(rows: &[Vec<Cell>]) -> bool {
@@ -135,5 +179,108 @@ mod tests {
         let shifted = engine.run(METHOD_PARAM_ALIGN_QUERY).unwrap();
         let bare_id = engine.run(BARE_ID_CALL_REF_QUERY).unwrap();
         assert!(!shifted.tables[0].rows.is_empty() && bare_id.tables[0].rows.is_empty());
+    }
+
+    #[test]
+    fn taint_cxx_datalog_matches_rust_defects_report() {
+        let rust = rust_defect_sites("taint-cxx.cpg.json", "taint_flow");
+        let dl = datalog_sites("taint-cxx.cpg.json", TAINT_FLOW_DL, 2);
+        assert_eq!(dl, rust);
+    }
+
+    #[test]
+    fn taint_http_go_datalog_matches_rust_defects_report() {
+        let rust = rust_defect_sites("taint-http-go.cpg.json", "taint_flow");
+        let dl = datalog_sites("taint-http-go.cpg.json", TAINT_FLOW_DL, 2);
+        assert_eq!(dl, rust);
+    }
+
+    #[test]
+    fn taint_go_datalog_matches_rust_defects_report() {
+        let rust = rust_defect_sites("taint-go.cpg.json", "taint_flow");
+        let dl = datalog_sites("taint-go.cpg.json", TAINT_FLOW_DL, 2);
+        assert_eq!(dl, rust);
+    }
+
+    #[test]
+    fn ignored_result_datalog_matches_statistical_rule() {
+        let program = format!(
+            "result_use(0, \"f\", \"c\", \"op\", 10, 0).\n\
+             result_use(1, \"f\", \"c\", \"op\", 11, 0).\n\
+             result_use(2, \"f\", \"c\", \"op\", 12, 0).\n\
+             result_use(3, \"f\", \"c\", \"op\", 13, 0).\n\
+             result_use(4, \"f\", \"c\", \"op\", 14, 0).\n\
+             result_use(5, \"f\", \"c\", \"op\", 15, 0).\n\
+             result_use(6, \"f\", \"c\", \"op\", 16, 0).\n\
+             result_use(7, \"f\", \"c\", \"op\", 17, 0).\n\
+             result_use(8, \"f\", \"c\", \"op\", 18, 0).\n\
+             result_use(9, \"f\", \"c\", \"op\", 19, 1).\n\
+             {IGNORED_RESULT_DL}"
+        );
+        let engine = CpgEngine::from_documents(&[]).unwrap();
+        let rows = &engine.run(&program).unwrap().tables[0].rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][3], Cell::Int(19));
+    }
+
+    #[test]
+    fn taint_py_datalog_matches_rust_defects_report() {
+        let rust = rust_defect_sites("taint-py.cpg.json", "taint_flow");
+        let dl = datalog_sites("taint-py.cpg.json", TAINT_FLOW_DL, 2);
+        assert_eq!(dl, rust);
+    }
+
+    fn all_fixture_names() -> Vec<String> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../rstyle-core/src/cpg/testdata");
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        let names = entries.filter_map(|e| e.file_name().into_string().ok());
+        names.filter(|n| n.ends_with(".cpg.json")).collect()
+    }
+
+    #[test]
+    fn dead_store_datalog_matches_rust_across_all_fixtures() {
+        let names = all_fixture_names();
+        let all_match = names.iter().all(|name| {
+            datalog_sites(name, DEAD_STORE_DL, 2) == rust_defect_sites(name, "dead_store")
+        });
+        assert!(names.len() >= 40 && all_match && extract_sites(&[vec![]], 0).is_empty());
+    }
+
+    #[test]
+    fn taint_return_passthrough_is_context_sensitive_and_handles_unplaced() {
+        let program = format!(
+            "fn_def(\"id\", \"id\", \"t.go\", 1, 2, 1, 1, 0).\n\
+             fn_def(\"a\", \"a\", \"t.go\", 5, 8, 1, 1, 0).\n\
+             fn_def(\"b\", \"b\", \"t.go\", 10, 12, 1, 1, 0).\n\
+             fn_def(\"u\", \"u\", \"t.go\", 15, 18, 1, 1, 0).\n\
+             flow_hop(\"id\", \"param\", 0, \"return\", -1, -1).\n\
+             flow_call(\"a\", 0, \"go\", \"os.Getenv\", \"os.Getenv\", \"os.Getenv\", 6).\n\
+             flow_call_key(\"a\", 0, \"os.Getenv\").\n\
+             flow_call(\"a\", 1, \"go\", \"id\", \"id\", \"id\", 6).\n\
+             flow_call_key(\"a\", 1, \"id\").\n\
+             flow_call(\"a\", 2, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 7).\n\
+             flow_call_key(\"a\", 2, \"os/exec.Command\").\n\
+             flow_hop(\"a\", \"result\", 0, \"arg\", 1, 0).\n\
+             flow_hop(\"a\", \"result\", 1, \"arg\", 2, 0).\n\
+             flow_call(\"b\", 0, \"go\", \"id\", \"id\", \"id\", 11).\n\
+             flow_call_key(\"b\", 0, \"id\").\n\
+             flow_call(\"b\", 1, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 11).\n\
+             flow_call_key(\"b\", 1, \"os/exec.Command\").\n\
+             flow_hop(\"b\", \"result\", 0, \"arg\", 1, 0).\n\
+             flow_call(\"u\", 0, \"go\", \"os.Getenv\", \"os.Getenv\", \"os.Getenv\", 16).\n\
+             flow_call_key(\"u\", 0, \"os.Getenv\").\n\
+             flow_call(\"u\", 1, \"go\", \"id\", \"id\", \"id\", 16).\n\
+             flow_call_key(\"u\", 1, \"id\").\n\
+             flow_call(\"u\", 2, \"go\", \"os/exec.Command\", \"os/exec.Command\", \"os/exec.Command\", 17).\n\
+             flow_call_key(\"u\", 2, \"os/exec.Command\").\n\
+             flow_hop(\"u\", \"result\", 0, \"unplaced\", 1, -1).\n\
+             flow_hop(\"u\", \"result\", 1, \"arg\", 2, 0).\n\
+             {TAINT_FLOW_DL}"
+        );
+        let engine = CpgEngine::from_documents(&[]).unwrap();
+        let sites = extract_sites(&engine.run(&program).unwrap().tables[0].rows, 2);
+        let expected: BTreeSet<(String, i64)> =
+            [("a".into(), 7), ("u".into(), 17)].into_iter().collect();
+        assert_eq!(sites, expected);
     }
 }

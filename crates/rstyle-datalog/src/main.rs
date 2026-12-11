@@ -11,12 +11,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rstyle_datalog::{CpgEngine, QueryTable, RunReport};
+use rstyle_datalog::{CpgEngine, QueryTable, RunReport, builtin_rule};
 
 struct Args {
     schema: bool,
     json: bool,
     limit: Option<usize>,
+    rule: Option<String>,
     query: Option<String>,
     query_file: Option<PathBuf>,
     cpg_files: Vec<PathBuf>,
@@ -28,6 +29,7 @@ fn parse_args() -> Result<Args, String> {
         schema: false,
         json: false,
         limit: None,
+        rule: None,
         query: None,
         query_file: None,
         cpg_files: Vec::new(),
@@ -44,10 +46,30 @@ fn parse_args() -> Result<Args, String> {
     Ok(out)
 }
 
-fn parse_limit(rest: &mut impl Iterator<Item = String>) -> Result<usize, String> {
-    let raw = rest.next().ok_or("missing value for --limit")?;
-    raw.parse::<usize>()
-        .map_err(|_| format!("invalid --limit value: {raw}"))
+fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> {
+    match arg {
+        "-l" | "--limit" => {
+            let n = value
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --limit value: {value}"))?;
+            Ok(Args {
+                limit: Some(n),
+                ..out
+            })
+        }
+        "-r" | "--rule" => Ok(Args {
+            rule: Some(value),
+            ..out
+        }),
+        "-q" | "--query" => Ok(Args {
+            query: Some(value),
+            ..out
+        }),
+        _ => Ok(Args {
+            query_file: Some(PathBuf::from(value)),
+            ..out
+        }),
+    }
 }
 
 fn apply_arg(
@@ -61,23 +83,11 @@ fn apply_arg(
             ..out
         }),
         "--json" => Ok(Args { json: true, ..out }),
-        "-l" | "--limit" => Ok(Args {
-            limit: Some(parse_limit(rest)?),
-            ..out
-        }),
-        "-q" | "--query" => {
-            let value = rest.next().ok_or("missing value for --query")?;
-            Ok(Args {
-                query: Some(value),
-                ..out
-            })
-        }
-        "-f" | "--file" => {
-            let value = rest.next().ok_or("missing value for --file")?;
-            Ok(Args {
-                query_file: Some(PathBuf::from(value)),
-                ..out
-            })
+        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" => {
+            let value = rest
+                .next()
+                .ok_or_else(|| format!("missing value for {arg}"))?;
+            apply_value_arg(out, arg, value)
         }
         "-h" | "--help" => Err(usage()),
         other if other.starts_with('-') => Err(format!("unknown flag: {other}\n\n{}", usage())),
@@ -95,6 +105,7 @@ fn usage() -> String {
         "",
         "Usage:",
         "  rstyle-datalog --schema <file-or-dir...>",
+        "  rstyle-datalog --rule <taint_flow|ignored_result|dead_store> [--limit <N>] [--json] <file-or-dir...>",
         "  rstyle-datalog -q '<query or program>' [--limit <N>] [--json] <file-or-dir...>",
         "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
         "",
@@ -184,6 +195,11 @@ fn format_report(report: &RunReport, totals: &[usize], json: bool) -> String {
 fn load_query_source(args: &Args) -> Result<Option<String>, String> {
     if args.schema {
         return Ok(None);
+    }
+    if let Some(name) = &args.rule {
+        return builtin_rule(name)
+            .map(|src| Some(src.to_owned()))
+            .ok_or_else(|| format!("unknown built-in rule `{name}`"));
     }
     match (&args.query, &args.query_file) {
         (Some(q), _) => Ok(Some(q.clone())),

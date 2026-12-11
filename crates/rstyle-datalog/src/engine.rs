@@ -13,6 +13,7 @@ use rstyle_core::cpg::model::Document;
 use serde::Serialize;
 
 use crate::emit::{BASE_SCHEMA, EmittedFacts, emit_documents};
+use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 /// Serializable value bound to a query variable.
@@ -127,6 +128,7 @@ impl CpgEngine {
         );
         let base_lines = BASE_SCHEMA
             .iter()
+            .chain(FLOW_SCHEMA.iter())
             .map(|(name, sig)| {
                 let count = self.counts.get(*name).copied().unwrap_or(0);
                 format!("  {name:<16} {count:>6} rows  {sig}")

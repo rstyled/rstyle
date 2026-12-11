@@ -70,6 +70,17 @@ fn cli_query_from_file() {
     assert!(ok && !run_cli(&["--file", "/nonexistent-rstyle-datalog-query.dl", &f]).0);
 }
 
+const BAD_CLI_CASES: &[&[&str]] = &[
+    &["--help"],
+    &["-h"],
+    &["--bogus"],
+    &["-q"],
+    &["-f"],
+    &["--rule"],
+    &["--limit"],
+    &[],
+];
+
 #[test]
 fn cli_limit_and_errors_and_help() {
     let f = fixture_str("callables-go.cpg.json");
@@ -89,16 +100,23 @@ fn cli_limit_and_errors_and_help() {
             .as_array()
             .is_some_and(|r| r.len() == 1)
     });
-    let cases: &[&[&str]] = &[
-        &["--help"],
-        &["-h"],
-        &["--bogus"],
-        &["-q"],
-        &["-f"],
-        &["--limit"],
-        &["--limit", "abc", &f],
-        &[],
-    ];
-    let all_failed = cases.iter().all(|args| !run_cli(args).0);
+    let all_failed =
+        BAD_CLI_CASES.iter().all(|args| !run_cli(args).0) && !run_cli(&["--limit", "abc", &f]).0;
     assert!(ok_lim && out_lim.contains("showing 1 of") && ok_short && json_len_one && all_failed);
+}
+
+#[test]
+fn cli_builtin_rules_and_unknown_rule() {
+    let f = fixture_str("taint-cxx.cpg.json");
+    let cases: &[(&[&str], bool, &str)] = &[
+        (&["--rule", "taint_flow", &f], true, "system"),
+        (&["--rule", "ignored_result", &f], true, "rows"),
+        (&["--rule", "dead_store", &f], true, "rows"),
+        (&["--rule", "unknown_rule", &f], false, ""),
+    ];
+    let ok = cases.iter().all(|(args, want_ok, needle)| {
+        let (success, stdout, _) = run_cli(args);
+        success == *want_ok && stdout.contains(needle)
+    });
+    assert!(ok);
 }

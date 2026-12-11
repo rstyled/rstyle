@@ -526,7 +526,7 @@ impl<'f> Reaching<'f> {
 }
 
 /// `x += 1` replaces what `x` held; other reads and writes at one node keep it.
-fn whole_updates(function: &Function) -> HashSet<&str> {
+pub fn whole_updates(function: &Function) -> HashSet<&str> {
     let kinds: HashMap<&str, NodeKind> = function
         .nodes
         .iter()
