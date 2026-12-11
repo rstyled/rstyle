@@ -92,6 +92,22 @@ fn a_second_run_reads_every_record_back() {
 }
 
 #[test]
+fn a_run_manifest_loads_its_rs_fact_packs() {
+    let store = tempfile::tempdir().unwrap();
+    let document = document(&example());
+    let expected = records::records(&document, ALL).unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", ALL, false);
+    facts.records(&document, None).unwrap();
+    let manifest = facts.finish().unwrap();
+
+    let (loaded, packs) = records_in_manifest(store.path(), &manifest.manifest).unwrap();
+    let expected_functions: Vec<_> = expected.iter().map(|record| &record.function).collect();
+    let loaded_functions: Vec<_> = loaded.iter().map(|record| &record.function).collect();
+    assert_eq!(packs, 1);
+    assert_eq!(loaded_functions, expected_functions);
+}
+
+#[test]
 fn another_build_or_demand_reads_none_of_them() {
     let store = tempfile::tempdir().unwrap();
     let document = document(&example());

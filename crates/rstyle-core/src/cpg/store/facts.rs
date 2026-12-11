@@ -453,6 +453,93 @@ fn text_at(texts: &[u8], [offset, length]: [u64; 2]) -> Option<&[u8]> {
     texts.get(offset..end)
 }
 
+/// Every record a facts pack holds, in order, decoded from its raw bytes.
+// rstyle-allow(side_effect_density): decoding boundary: decompresses and parses a facts pack
+pub fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
+    let (entries, texts) = unpacked(bytes)?;
+    entries
+        .into_iter()
+        .map(|(_, place)| {
+            let text = text_at(&texts, place).ok_or("a facts pack index is outside its texts")?;
+            decoded(text, Wording::neutral())
+        })
+        .collect()
+}
+
+/// Reads every facts pack named by a run manifest in `root`'s content-addressed object store.
+pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
+    let objects = Objects::new(&root.join("objects"));
+    let (manifest_path, bytes) = read_object(&objects, name, "facts manifest")?;
+    if sha256(&bytes) != name {
+        return Err(format!(
+            "facts manifest {} does not match its object name",
+            manifest_path.display()
+        ));
+    }
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "failed to parse facts manifest {}: {error}",
+            manifest_path.display()
+        )
+    })?;
+    if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
+        return Err(format!(
+            "{} is not a supported facts manifest",
+            manifest_path.display()
+        ));
+    }
+    let names = manifest["objects"]
+        .as_array()
+        .ok_or("facts manifest has no objects list")?;
+    records_from_manifest_objects(&objects, names)
+}
+
+// rstyle-allow(side_effect_density): object read boundary for facts manifests and packs
+fn read_object(objects: &Objects, name: &str, kind: &str) -> Result<(PathBuf, Vec<u8>), String> {
+    let path = objects.path(name)?;
+    let bytes = std::fs::read(&path)
+        .map_err(|error| format!("failed to read {kind} {}: {error}", path.display()))?;
+    Ok((path, bytes))
+}
+
+// rstyle-allow(side_effect_density): loads and decodes fact packs from the manifest object list
+fn records_from_manifest_objects(
+    objects: &Objects,
+    names: &[Value],
+) -> Result<(Vec<Record>, usize), String> {
+    let mut records = Vec::new();
+    let mut packs_loaded = 0;
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let name = name
+            .as_str()
+            .ok_or("facts manifest has an invalid object name")?;
+        if !seen.insert(name) {
+            return Err(format!("facts manifest lists object {name} more than once"));
+        }
+        let (path, bytes) = read_object(objects, name, "facts pack")?;
+        if sha256(&bytes) != name {
+            return Err(format!(
+                "facts pack {} does not match its object name",
+                path.display()
+            ));
+        }
+        if !bytes.starts_with(MAGIC) {
+            return Err(format!("{} is not an RSFACT pack", path.display()));
+        }
+        records.extend(
+            unpack_records(&bytes).map_err(|error| {
+                format!("failed to decode facts pack {}: {error}", path.display())
+            })?,
+        );
+        packs_loaded += 1;
+    }
+    if packs_loaded == 0 {
+        return Err("facts manifest has no facts packs".into());
+    }
+    Ok((records, packs_loaded))
+}
+
 /// A record from its kept text, in the unit's wording, which isn't kept.
 pub(crate) fn decoded(text: &[u8], wording: Wording) -> Result<Record, String> {
     let mut record: Record = serde_json::from_slice(text).map_err(|error| error.to_string())?;

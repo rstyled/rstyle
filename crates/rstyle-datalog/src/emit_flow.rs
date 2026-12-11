@@ -187,7 +187,7 @@ pub(crate) fn emit_document_flow(
     }
 }
 
-fn emit_record(emitter: &mut Emitter, record: &Record, layers: EmitLayers) {
+pub(crate) fn emit_record(emitter: &mut Emitter, record: &Record, layers: EmitLayers) {
     if layers.has(EmitLayers::FLOW_DATA | EmitLayers::FLOW_CTRL)
         && let Some(flow) = &record.flow
     {

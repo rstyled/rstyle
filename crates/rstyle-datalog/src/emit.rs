@@ -53,6 +53,10 @@ impl EmitLayers {
         (self.0 & mask) != 0
     }
 
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     pub fn add_predicate(&mut self, predicate: &str) {
         if let Some(mask) = Rel::layer_of(predicate).or_else(|| crate::stdlib::layer_of(predicate))
         {
@@ -323,6 +327,31 @@ pub fn emit_documents_with_layers(
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
+}
+
+/// Emits fact layers available directly from pre-derived `rstyle-core` [`Record`]s
+/// (such as unpacked `RSFACT` store packs), without reparsing raw `.cpg.json` documents.
+pub fn emit_records_with_layers(
+    records: &[Record],
+    packs_loaded: usize,
+    layers: EmitLayers,
+) -> EmittedFacts {
+    let mut emitter = Emitter::new();
+    if layers.has(EmitLayers::VALUE_FLOWS) {
+        crate::emit_flow::emit_taint_contracts(&mut emitter);
+    }
+    let functions_loaded = emit_record_facts(&mut emitter, records, layers);
+    if layers.has(
+        EmitLayers::FLOW_DATA
+            | EmitLayers::FLOW_CTRL
+            | EmitLayers::RESULTS
+            | EmitLayers::VALUE_FLOWS,
+    ) {
+        for record in records {
+            crate::emit_flow::emit_record(&mut emitter, record, layers);
+        }
+    }
+    emitter.finish(packs_loaded, functions_loaded)
 }
 
 fn emit_document(
