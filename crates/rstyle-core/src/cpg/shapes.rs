@@ -4,7 +4,7 @@ use super::model::{Callable, Function, Scope, Symbol, TargetKind, Type, TypeKind
 use super::source::Sources;
 use super::tree::{Body, Tables};
 use crate::facts::{ParamFacts, Receiver, Scalar, SigFacts, TyShape};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// What a function's receiver, parameters and result are, in that order, whatever anything spells
 /// them as: a spelling can hold ids local to one document. A type that can't be shaped has none.
@@ -150,6 +150,12 @@ pub fn param_list(
     sources: &Sources<'_>,
 ) -> Result<Vec<ParamFacts>, String> {
     let function = body.function;
+    let inline_closures: HashSet<&str> = function
+        .cfg
+        .closures
+        .iter()
+        .map(|c| c.node.as_str())
+        .collect();
     function
         .signature
         .parameters
@@ -159,15 +165,7 @@ pub fn param_list(
                 Some(span) => collapse_whitespace(sources.between(span, span)?),
                 None => String::new(),
             };
-            let uses = function
-                .refs
-                .iter()
-                .filter_map(|reference| reference.target.as_ref())
-                .filter(|target| {
-                    target.kind == TargetKind::Symbol
-                        && target.id.as_deref() == Some(parameter.symbol.as_str())
-                })
-                .count();
+            let uses = parameter_uses(function, &parameter.symbol, &inline_closures);
             Ok(ParamFacts {
                 name: body.symbol(&parameter.symbol)?.name.clone(),
                 ty,
@@ -176,6 +174,23 @@ pub fn param_list(
             })
         })
         .collect()
+}
+
+fn parameter_uses(function: &Function, symbol: &str, inline_closures: &HashSet<&str>) -> usize {
+    let ref_uses = function
+        .refs
+        .iter()
+        .filter_map(|reference| reference.target.as_ref())
+        .filter(|target| target.kind == TargetKind::Symbol && target.id.as_deref() == Some(symbol))
+        .count();
+    let capture_uses = function
+        .nodes
+        .iter()
+        .filter(|node| !inline_closures.contains(node.id.as_str()))
+        .flat_map(|node| node.captures.iter().flatten())
+        .filter(|capture| capture.symbol == symbol)
+        .count();
+    ref_uses + capture_uses
 }
 
 /// Text with each run of whitespace read as one space.
