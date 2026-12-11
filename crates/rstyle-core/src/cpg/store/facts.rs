@@ -453,6 +453,48 @@ fn text_at(texts: &[u8], [offset, length]: [u64; 2]) -> Option<&[u8]> {
     texts.get(offset..end)
 }
 
+/// Every record a facts pack holds, in order, in neutral wording.
+fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
+    let (entries, texts) = unpacked(bytes)?;
+    let record = |(_, place)| {
+        let text = text_at(&texts, place).ok_or("an index entry lies outside its texts")?;
+        decoded(text, Wording::neutral())
+    };
+    entries.into_iter().map(record).collect()
+}
+
+/// The records of every document a run's facts manifest names, and how many packs hold them,
+/// read from the store at `root` with each object checked against its name. Only a document kept
+/// whole has every function in its pack, so a pack that no document entry names is refused: it
+/// can lack the functions that are derived every time.
+pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
+    let objects = Objects::new(&root.join("objects"));
+    let manifest: Value = serde_json::from_slice(&objects.get(name)?)
+        .map_err(|error| format!("{name} is not a facts manifest: {error}"))?;
+    if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
+        return Err(format!("{name} is not a facts manifest this reads"));
+    }
+    let entries = manifest["maps"][DOCUMENTS].as_object();
+    let whole: BTreeSet<&str> = entries
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, entry)| entry["pack"].as_str())
+        .collect();
+    let mut listed = manifest["objects"].as_array().into_iter().flatten();
+    if let Some(pack) = listed.find(|pack| !pack.as_str().is_some_and(|pack| whole.contains(pack)))
+    {
+        return Err(format!(
+            "facts pack {pack} is not a whole document's: keep the run's facts from stored documents"
+        ));
+    }
+    let mut records = Vec::new();
+    for pack in &whole {
+        let read = objects.get(pack).and_then(|bytes| unpack_records(&bytes));
+        records.extend(read.map_err(|error| format!("facts pack {pack}: {error}"))?);
+    }
+    Ok((records, whole.len()))
+}
+
 /// A record from its kept text, in the unit's wording, which isn't kept.
 pub(crate) fn decoded(text: &[u8], wording: Wording) -> Result<Record, String> {
     let mut record: Record = serde_json::from_slice(text).map_err(|error| error.to_string())?;

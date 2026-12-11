@@ -40,6 +40,13 @@ impl EmitLayers {
     pub const CALLBACKS: u16 = 1 << 10;
     pub const CFG: u16 = 1 << 11;
     const ALL_BITS: u16 = (1 << 12) - 1;
+    const KEPT_BITS: u16 = Self::FN_DEF
+        | Self::FN_DETAILS
+        | Self::PDG
+        | Self::FLOW_DATA
+        | Self::FLOW_CTRL
+        | Self::RESULTS
+        | Self::VALUE_FLOWS;
 
     pub const fn all() -> Self {
         Self(Self::ALL_BITS)
@@ -51,6 +58,25 @@ impl EmitLayers {
 
     pub const fn has(self, mask: u16) -> bool {
         (self.0 & mask) != 0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The layers a store's records hold. The others are read from a document's unit.
+    pub const fn kept() -> Self {
+        Self(Self::KEPT_BITS)
+    }
+
+    /// The base relations in these layers that a store's records don't hold.
+    pub fn document_only(self) -> Vec<&'static str> {
+        let missing = self.0 & !Self::KEPT_BITS;
+        let relations = Rel::LAYERS.iter();
+        relations
+            .filter(|(_, mask)| mask & missing != 0)
+            .map(|&(name, _)| name)
+            .collect()
     }
 
     pub fn add_predicate(&mut self, predicate: &str) {
@@ -323,6 +349,24 @@ pub fn emit_documents_with_layers(
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
+}
+
+/// Emits the layers of `layers` that pre-derived `rstyle-core` [`Record`]s hold, as a store's
+/// `RSFACT` packs keep them, without a document. [`EmitLayers::document_only`] names the rest.
+pub fn emit_records_with_layers(
+    records: &[Record],
+    packs_loaded: usize,
+    layers: EmitLayers,
+) -> EmittedFacts {
+    let mut emitter = Emitter::new();
+    if layers.has(EmitLayers::VALUE_FLOWS) {
+        crate::emit_flow::emit_taint_contracts(&mut emitter);
+    }
+    let functions_loaded = emit_record_facts(&mut emitter, records, layers);
+    for record in records {
+        crate::emit_flow::emit_record(&mut emitter, record, layers);
+    }
+    emitter.finish(packs_loaded, functions_loaded)
 }
 
 fn emit_document(

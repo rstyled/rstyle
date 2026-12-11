@@ -2,9 +2,12 @@
 //!
 //! Usage:
 //!   rstyle-datalog --schema <file.cpg.json...>
+//!   rstyle-datalog --rule all <file-or-dir...>
+//!   rstyle-datalog --rule all --store <store-dir> --manifest <digest>
 //!   rstyle-datalog -q '<query or program>' [--json] <file.cpg.json...>
 //!   rstyle-datalog -f <rules.dl> [--json] <file.cpg.json...>
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -20,6 +23,8 @@ struct Args {
     rule: Option<String>,
     query: Option<String>,
     query_file: Option<PathBuf>,
+    store: Option<PathBuf>,
+    manifest: Option<String>,
     cpg_files: Vec<PathBuf>,
 }
 
@@ -32,16 +37,24 @@ fn parse_args() -> Result<Args, String> {
         rule: None,
         query: None,
         query_file: None,
+        store: None,
+        manifest: None,
         cpg_files: Vec::new(),
     };
     while let Some(arg) = args.next() {
         out = apply_arg(out, &arg, &mut args)?;
     }
-    if out.cpg_files.is_empty() {
+    if out.cpg_files.is_empty() && out.store.is_none() {
         return Err(format!(
-            "expected at least one .cpg.json file or directory\n\n{}",
+            "expected CPG documents or --store with --manifest\n\n{}",
             usage()
         ));
+    }
+    if out.store.is_some() != out.manifest.is_some() {
+        return Err("--store and --manifest must be used together".into());
+    }
+    if out.store.is_some() && !out.cpg_files.is_empty() {
+        return Err("use either CPG documents or --store, not both".into());
     }
     Ok(out)
 }
@@ -65,6 +78,14 @@ fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> 
             query: Some(value),
             ..out
         }),
+        "--store" => Ok(Args {
+            store: Some(PathBuf::from(value)),
+            ..out
+        }),
+        "--manifest" => Ok(Args {
+            manifest: Some(value),
+            ..out
+        }),
         _ => Ok(Args {
             query_file: Some(PathBuf::from(value)),
             ..out
@@ -83,7 +104,8 @@ fn apply_arg(
             ..out
         }),
         "--json" => Ok(Args { json: true, ..out }),
-        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" => {
+        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" | "--store"
+        | "--manifest" => {
             let value = rest
                 .next()
                 .ok_or_else(|| format!("missing value for {arg}"))?;
@@ -105,10 +127,14 @@ fn usage() -> String {
         "",
         "Usage:",
         "  rstyle-datalog --schema <file-or-dir...>",
-        "  rstyle-datalog --rule <taint_flow|ignored_result|dead_store> [--limit <N>] [--json] <file-or-dir...>",
+        "  rstyle-datalog --rule <name[,name...]|all> [--limit <N>] [--json] <file-or-dir...>",
+        "  rstyle-datalog --rule <name[,name...]|all> --store <store-dir> --manifest <digest> [--limit <N>] [--json]",
         "  rstyle-datalog -q '<query or program>' [--limit <N>] [--json] <file-or-dir...>",
         "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
         "",
+        "A store manifest holds each function's derived facts, kept by `rstyle --store` from stored documents.",
+        "A query that reads a relation of the document itself is refused with --store: `unit`, `cpg_node`,",
+        "`cfg_edge`, `callback_edge` and `flow_write`, so `dead_store` and `all` too. Run those on CPG documents.",
         "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
     ]
     .join("\n")
@@ -192,45 +218,132 @@ fn format_report(report: &RunReport, totals: &[usize], json: bool) -> String {
     format!("{rendered}\n")
 }
 
-fn load_query_source(args: &Args) -> Result<Option<String>, String> {
+fn format_reports(reports: &[(String, RunReport, Vec<usize>)], json: bool) -> String {
+    if reports.len() == 1 {
+        let (_, report, totals) = &reports[0];
+        return format_report(report, totals, json);
+    }
+    if json {
+        let named: Vec<_> = reports
+            .iter()
+            .map(|(name, report, _)| serde_json::json!({ "rule": name, "report": report }))
+            .collect();
+        return serde_json::to_string_pretty(&named).expect("run reports are serializable");
+    }
+    reports
+        .iter()
+        .map(|(name, report, totals)| {
+            format!("== {name} ==\n{}", format_report(report, totals, false))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn load_query_sources(args: &Args) -> Result<Option<Vec<(String, String)>>, String> {
     if args.schema {
         return Ok(None);
     }
     if let Some(name) = &args.rule {
-        return builtin_rule(name)
-            .map(|src| Some(src.to_owned()))
-            .ok_or_else(|| format!("unknown built-in rule `{name}`"));
+        return resolve_rules(name).map(Some);
     }
     match (&args.query, &args.query_file) {
-        (Some(q), _) => Ok(Some(q.clone())),
+        (Some(q), _) => Ok(Some(vec![("query".into(), q.clone())])),
         (None, Some(path)) => fs::read_to_string(path)
-            .map(Some)
+            .map(|source| Some(vec![("query".into(), source)]))
             .map_err(|e| format!("failed to read {}: {e}", path.display())),
         (None, None) => Ok(None),
     }
 }
 
+fn resolve_rules(input: &str) -> Result<Vec<(String, String)>, String> {
+    let names: Vec<_> = input.split(',').map(str::trim).collect();
+    let names = if names.as_slice() == ["all"] {
+        vec!["taint_flow", "ignored_result", "dead_store"]
+    } else {
+        names
+    };
+    let mut seen = BTreeSet::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let canonical = match name {
+                "taint" | "taint_flow" => "taint_flow",
+                "ignored_result" => "ignored_result",
+                "dead_store" => "dead_store",
+                _ => return Err(format!("unknown built-in rule `{name}`")),
+            };
+            if !seen.insert(canonical) {
+                return Err(format!(
+                    "built-in rule `{canonical}` is listed more than once"
+                ));
+            }
+            let source = builtin_rule(canonical).expect("canonical rule has a source");
+            Ok((canonical.to_owned(), source.to_owned()))
+        })
+        .collect()
+}
+
 // rstyle-allow(side_effect_density): CLI orchestration boundary: loads query/CPG inputs and formats output
 fn execute() -> Result<(Option<String>, String), String> {
     let args = parse_args()?;
-    let Some(source) = load_query_source(&args)? else {
-        let engine = CpgEngine::from_paths(&args.cpg_files)?;
+    let sources = load_query_sources(&args)?;
+    let source_texts: Vec<&str> = sources
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .map(|(_, source)| source.as_str())
+        .collect();
+    let engine = load_engine(&args, &source_texts)?;
+    let Some(sources) = sources else {
         return Ok((None, engine.format_schema()));
     };
-    let engine = CpgEngine::from_paths_for_query(&args.cpg_files, &source)?;
-    let (report, totals) = apply_limit(engine.run(&source)?, args.limit);
-    let body = format_report(&report, &totals, args.json);
+    let reports = run_sources(&engine, sources, args.limit)?;
+    let body = format_reports(&reports, args.json);
+    let eval_ms: f64 = reports
+        .iter()
+        .map(|(_, report, _)| report.total_eval_ms)
+        .sum();
+    let loaded = loaded_description(&engine);
     let summary = (!args.json).then(|| {
         format!(
-            "[loaded {} doc(s), {} fn(s), {} facts in {:.2}ms; evaluated in {:.2}ms]",
-            engine.documents_loaded(),
+            "[loaded {loaded}, {} fn(s), {} facts in {:.2}ms; evaluated in {:.2}ms]",
             engine.functions_loaded(),
             engine.total_facts(),
             engine.load_elapsed().as_secs_f64() * 1000.0,
-            report.total_eval_ms
+            eval_ms
         )
     });
     Ok((summary, body))
+}
+
+fn load_engine(args: &Args, sources: &[&str]) -> Result<CpgEngine, String> {
+    match (&args.store, &args.manifest) {
+        (Some(store), Some(manifest)) => {
+            CpgEngine::from_store_manifest_for_queries(store, manifest, sources)
+        }
+        _ if !sources.is_empty() => CpgEngine::from_paths_for_queries(&args.cpg_files, sources),
+        _ => CpgEngine::from_paths(&args.cpg_files),
+    }
+}
+
+fn run_sources(
+    engine: &CpgEngine,
+    sources: Vec<(String, String)>,
+    limit: Option<usize>,
+) -> Result<Vec<(String, RunReport, Vec<usize>)>, String> {
+    let run = |(name, source): (String, String)| {
+        let (report, totals) = apply_limit(engine.run(&source)?, limit);
+        Ok((name, report, totals))
+    };
+    sources.into_iter().map(run).collect()
+}
+
+fn loaded_description(engine: &CpgEngine) -> String {
+    if engine.packs_loaded() > 0 {
+        format!("{} fact pack(s)", engine.packs_loaded())
+    } else {
+        format!("{} doc(s)", engine.documents_loaded())
+    }
 }
 
 fn write_to(out: &mut impl Write, text: &str) -> Result<(), String> {
@@ -317,5 +430,24 @@ mod tests {
             && !fail_err.is_empty();
         let flushed = FailWriter(io::ErrorKind::Other).flush().is_ok();
         assert!(ok && pipe && other && flushed);
+    }
+
+    #[test]
+    fn rule_list_expands_all_and_rejects_duplicates_or_empty_names() {
+        let all: Vec<_> = resolve_rules("all")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let selected: Vec<_> = resolve_rules("dead_store, ignored_result")
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(all, ["taint_flow", "ignored_result", "dead_store"]);
+        assert_eq!(selected, ["dead_store", "ignored_result"]);
+        assert!(resolve_rules("dead_store,").is_err());
+        assert!(resolve_rules("all,dead_store").is_err());
+        assert!(resolve_rules("taint,taint_flow").is_err());
     }
 }

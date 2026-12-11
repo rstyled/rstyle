@@ -12,7 +12,9 @@ use datafox::{
 use rstyle_core::cpg::model::Document;
 use serde::Serialize;
 
-use crate::emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents_with_layers};
+use crate::emit::{
+    BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents_with_layers, emit_records_with_layers,
+};
 use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
@@ -56,6 +58,7 @@ pub struct CpgEngine {
     counts: BTreeMap<String, usize>,
     total_facts: usize,
     documents_loaded: usize,
+    packs_loaded: usize,
     functions_loaded: usize,
     load_elapsed: Duration,
     stdlib: Program,
@@ -76,6 +79,14 @@ impl CpgEngine {
     ) -> Result<Self, String> {
         let started = Instant::now();
         let emitted: EmittedFacts = emit_documents_with_layers(documents, layers)?;
+        Self::from_emitted(started, emitted, false)
+    }
+
+    fn from_emitted(
+        started: Instant,
+        emitted: EmittedFacts,
+        from_store: bool,
+    ) -> Result<Self, String> {
         let storage = InMemoryStorage::from_numbered(emitted.numbered);
         let stdlib = datafox::parse_program(STDLIB_DL).expect("built-in stdlib parses");
         let stdlib_relations: BTreeSet<String> = stdlib
@@ -87,7 +98,16 @@ impl CpgEngine {
             storage,
             counts: emitted.counts,
             total_facts: emitted.total_facts,
-            documents_loaded: emitted.documents_loaded,
+            documents_loaded: if from_store {
+                0
+            } else {
+                emitted.documents_loaded
+            },
+            packs_loaded: if from_store {
+                emitted.documents_loaded
+            } else {
+                0
+            },
             functions_loaded: emitted.functions_loaded,
             load_elapsed: started.elapsed(),
             stdlib,
@@ -103,8 +123,43 @@ impl CpgEngine {
 
     /// Loads CPG documents from `paths`, deriving and emitting only the layers needed by `source`.
     pub fn from_paths_for_query<P: AsRef<Path>>(paths: &[P], source: &str) -> Result<Self, String> {
-        let layers = layers_for_query(source)?;
+        Self::from_paths_for_queries(paths, &[source])
+    }
+
+    /// Loads CPG documents once, emitting every layer referenced by the query sources.
+    pub fn from_paths_for_queries<P: AsRef<Path>>(
+        paths: &[P],
+        sources: &[&str],
+    ) -> Result<Self, String> {
+        let layers = layers_for_queries(sources)?;
         Self::from_paths_with_layers(paths, layers)
+    }
+
+    /// Loads pre-derived records from one `rstyle --store` facts manifest. A source that reads a
+    /// relation the records don't hold is refused, never answered from an empty relation. Without
+    /// sources, every layer the records hold is emitted.
+    // rstyle-allow(side_effect_density): store input boundary: reads cached records and builds the engine
+    pub fn from_store_manifest_for_queries(
+        store: &Path,
+        manifest: &str,
+        sources: &[&str],
+    ) -> Result<Self, String> {
+        let started = Instant::now();
+        let layers = match sources {
+            [] => EmitLayers::kept(),
+            _ => layers_for_queries(sources)?,
+        };
+        let missing = layers.document_only();
+        if !missing.is_empty() {
+            return Err(format!(
+                "a store manifest holds no {} facts: read them from CPG documents",
+                missing.join(", ")
+            ));
+        }
+        let (records, packs_loaded) =
+            rstyle_core::cpg::store::facts::records_in_manifest(store, manifest)?;
+        let emitted = emit_records_with_layers(&records, packs_loaded, layers);
+        Self::from_emitted(started, emitted, true)
     }
 
     // rstyle-allow(side_effect_density): IO boundary: loads CPG JSON/zstd documents from files and directories
@@ -132,6 +187,10 @@ impl CpgEngine {
         self.documents_loaded
     }
 
+    pub fn packs_loaded(&self) -> usize {
+        self.packs_loaded
+    }
+
     pub fn functions_loaded(&self) -> usize {
         self.functions_loaded
     }
@@ -142,9 +201,13 @@ impl CpgEngine {
 
     /// Formats base + stdlib schema with current row counts.
     pub fn format_schema(&self) -> String {
+        let input = if self.packs_loaded > 0 {
+            format!("{} fact pack(s)", self.packs_loaded)
+        } else {
+            format!("{} document(s)", self.documents_loaded)
+        };
         let header = format!(
-            "Loaded {} document(s), {} function(s), {} total facts in {:.2}ms\n",
-            self.documents_loaded,
+            "Loaded {input}, {} function(s), {} total facts in {:.2}ms\n",
             self.functions_loaded,
             self.total_facts(),
             self.load_elapsed.as_secs_f64() * 1000.0
@@ -245,6 +308,14 @@ fn layers_for_query(source: &str) -> Result<EmitLayers, String> {
         }
     }
     Ok(layers)
+}
+
+fn layers_for_queries(sources: &[&str]) -> Result<EmitLayers, String> {
+    sources
+        .iter()
+        .try_fold(EmitLayers::empty(), |layers, source| {
+            Ok(layers.union(layers_for_query(source)?))
+        })
 }
 
 fn add_clause_layer(clause: &Clause, layers: &mut EmitLayers) {
@@ -575,5 +646,75 @@ mod tests {
                     == full.run(crate::TAINT_FLOW_DL).unwrap().tables[0].rows
                 && bad
         );
+    }
+
+    #[test]
+    fn a_store_manifest_answers_as_cpg_documents_do_or_refuses() {
+        use rstyle_core::cpg::records::Demand;
+        use rstyle_core::cpg::store::facts::FunctionFacts;
+
+        let path = fixture("taint-go.cpg.json");
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let document = rstyle_core::cpg::layout::bundle(vec![value]).unwrap();
+        let store =
+            std::env::temp_dir().join(format!("rstyle-datalog-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&store);
+        fs::create_dir_all(&store).unwrap();
+        let demand = Demand {
+            graphs: true,
+            bounds: false,
+            flow: true,
+            defects: true,
+        };
+        let facts = FunctionFacts::new(&store, "test-build", demand, false);
+        facts.records(&document, Some("sha256:taint-go")).unwrap();
+        let manifest = facts.finish().unwrap().manifest;
+        let kept = [crate::TAINT_FLOW_DL, crate::IGNORED_RESULT_DL];
+
+        let cached = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &kept).unwrap();
+        let direct = CpgEngine::from_paths_for_queries(&[path], &kept).unwrap();
+        let rows =
+            |engine: &CpgEngine, rule: &str| engine.run(rule).unwrap().tables[0].rows.clone();
+        let schema = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[]).unwrap();
+        let functions = ["fn_def(Fn, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)"];
+        let (store_path, paths) = (store.as_path(), [fixture("taint-go.cpg.json")]);
+        let cached_fns =
+            CpgEngine::from_store_manifest_for_queries(store_path, &manifest, &functions).unwrap();
+        let direct_fns = CpgEngine::from_paths_for_queries(&paths, &functions).unwrap();
+        let refused =
+            CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[crate::DEAD_STORE_DL])
+                .err();
+        fs::remove_dir_all(store).unwrap();
+
+        assert_eq!(rows(&cached, kept[0]), rows(&direct, kept[0]));
+        assert_eq!(rows(&cached, kept[1]), rows(&direct, kept[1]));
+        assert_eq!(rows(&cached, kept[0]).len(), 5);
+        assert_eq!(
+            rows(&cached_fns, functions[0]),
+            rows(&direct_fns, functions[0])
+        );
+        assert_eq!((cached.packs_loaded(), cached.documents_loaded()), (1, 0));
+        assert!(schema.format_schema().starts_with("Loaded 1 fact pack(s)"));
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "a store manifest holds no flow_write, flow_unreliable_sym facts: read them from CPG documents"
+            )
+        );
+    }
+
+    #[test]
+    fn query_sources_union_demanded_fact_layers() {
+        let path = fixture("taint-go.cpg.json");
+        let engine = CpgEngine::from_paths_for_queries(
+            &[&path],
+            &[crate::IGNORED_RESULT_DL, crate::DEAD_STORE_DL],
+        )
+        .unwrap();
+        assert!(engine.counts().contains_key("result_use"));
+        assert!(engine.counts().contains_key("flow_write"));
+        assert!(engine.run(crate::IGNORED_RESULT_DL).is_ok());
+        assert!(engine.run(crate::DEAD_STORE_DL).is_ok());
     }
 }

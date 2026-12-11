@@ -120,3 +120,71 @@ fn cli_builtin_rules_and_unknown_rule() {
     });
     assert!(ok);
 }
+
+#[test]
+fn cli_runs_multiple_builtin_rules_on_one_input() {
+    let file = fixture_str("taint-go.cpg.json");
+    let (success, stdout, _) = run_cli(&["--rule", "all", "--json", &file]);
+    let parsed = serde_json::from_str::<serde_json::Value>(&stdout).ok();
+    let names: Vec<_> = parsed
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|report| report["rule"].as_str())
+        .collect();
+    assert!(success);
+    assert_eq!(names, ["taint_flow", "ignored_result", "dead_store"]);
+}
+
+#[test]
+fn cli_runs_the_rules_a_store_manifest_holds_and_refuses_the_rest() {
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::cpg::store::facts::FunctionFacts;
+
+    let file = fixture_str("taint-go.cpg.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let document = rstyle_core::cpg::layout::bundle(vec![value]).unwrap();
+    let store =
+        std::env::temp_dir().join(format!("rstyle-datalog-cli-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&store).unwrap();
+    let demand = Demand {
+        graphs: true,
+        bounds: false,
+        flow: true,
+        defects: true,
+    };
+    let facts = FunctionFacts::new(&store, "cli-test-build", demand, false);
+    facts.records(&document, Some("sha256:taint-go")).unwrap();
+    let manifest = facts.finish().unwrap().manifest;
+    let store = store.to_string_lossy().into_owned();
+    let from_store = ["--store", &store, "--manifest", &manifest];
+    let run = |rule: &str, input: &[&str]| run_cli(&[&["--rule", rule], input].concat());
+
+    let kept = "taint_flow,ignored_result";
+    let (cached_ok, cached_out, cached_err) = run(kept, &from_store);
+    let (direct_ok, direct_out, _) = run(kept, &[&file]);
+    let (all_ok, _, all_err) = run("all", &from_store);
+    let (schema_ok, schema_out, _) = run_cli(&[&["--schema"], &from_store[..]].concat());
+    let misused: [&[&str]; 2] = [&["--store", &store], &[&from_store[..], &[&file]].concat()];
+    let misused_fail = misused.iter().all(|args| !run_cli(args).0);
+    std::fs::remove_dir_all(&store).unwrap();
+
+    let timing = |text: &str| -> String {
+        let lines = text.lines().filter(|line| !line.starts_with('('));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    assert!(cached_ok && direct_ok && schema_ok && !all_ok && misused_fail);
+    assert!(
+        cached_out.starts_with("== taint_flow ==") && cached_out.contains("== ignored_result ==")
+    );
+    assert_eq!(timing(&cached_out), timing(&direct_out));
+    assert!(cached_err.contains("loaded 1 fact pack(s)"), "{cached_err}");
+    assert!(
+        schema_out.starts_with("Loaded 1 fact pack(s)"),
+        "{schema_out}"
+    );
+    assert!(all_err.contains("holds no flow_write"), "{all_err}");
+}
