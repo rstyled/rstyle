@@ -737,3 +737,27 @@ fn a_run_s_facts_manifest_names_only_what_it_read_or_wrote() {
         }
     }
 }
+
+#[test]
+fn parallel_pack_reads_keep_record_and_error_order() {
+    let store = tempfile::tempdir().unwrap();
+    let objects = Objects::new(store.path());
+    let mut record = records::records(&document(&example()), ALL)
+        .unwrap()
+        .remove(0);
+    let mut put = |name: &str| {
+        record.name = name.into();
+        let bytes = pack("unit:t", vec![(None, encoded(&record).unwrap())]).unwrap();
+        objects.put(&bytes).unwrap()
+    };
+    let first = put("first");
+    let second = put("second");
+    let rows = read_packs(&objects, &[&second, &first]).unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["second", "first"]);
+
+    let bad = objects.put(b"invalid").unwrap();
+    let other = objects.put(b"also invalid").unwrap();
+    let error = read_packs(&objects, &[&first, &bad, &other]).unwrap_err();
+    assert!(error.contains(&bad), "{error}");
+}

@@ -506,12 +506,26 @@ pub fn records_and_demand_in_manifest(
             "facts pack {pack} is not a whole document's: keep the run's facts from stored documents"
         ));
     }
+    let packs: Vec<_> = whole.into_iter().collect();
+    let records = read_packs(&objects, &packs)?;
+    Ok((records, packs.len(), demand))
+}
+
+// Each reader holds a decompressed pack. Bound peak memory on large machines and
+// claim one pack at a time because their sizes vary. Keep digest order for errors too.
+fn read_packs(objects: &Objects, packs: &[&str]) -> Result<Vec<Record>, String> {
+    let read = |pack: &&str| {
+        objects
+            .get(pack)
+            .and_then(|bytes| unpack_records(&bytes))
+            .map_err(|error| format!("facts pack {pack}: {error}"))
+    };
+    let batches = crate::parallel::mapped_individually(8, packs, read);
     let mut records = Vec::new();
-    for pack in &whole {
-        let read = objects.get(pack).and_then(|bytes| unpack_records(&bytes));
-        records.extend(read.map_err(|error| format!("facts pack {pack}: {error}"))?);
+    for batch in batches {
+        records.extend(batch?);
     }
-    Ok((records, whole.len(), demand))
+    Ok(records)
 }
 
 /// A record from its kept text, in the unit's wording, which isn't kept.
