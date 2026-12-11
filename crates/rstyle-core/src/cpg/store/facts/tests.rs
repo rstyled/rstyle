@@ -113,6 +113,12 @@ fn a_run_manifest_reads_whole_documents_and_refuses_anything_else() {
     facts.records(&document, None).unwrap();
     let partial = facts.finish().unwrap().manifest;
     let objects = Objects::new(&store.path().join("objects"));
+    let mut legacy: Value = serde_json::from_slice(&objects.get(&whole).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("demand");
+    let old = objects.put(legacy.to_string().as_bytes()).unwrap();
+    let (basic, _, demand) = records_and_demand_in_manifest(store.path(), &old).unwrap();
+    assert_eq!(demand, Demand::default());
+    assert_eq!(functions(&basic), functions(&derived));
     let text = objects.put(b"RSFACT").unwrap();
     let other = objects.put(br#"{"schema": "other"}"#).unwrap();
     let unread = json!({

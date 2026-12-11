@@ -414,7 +414,7 @@ impl FunctionFacts {
             units.insert(self.entry_key(&unit), entry);
         }
         let documents = std::mem::take(&mut *self.documents.lock().expect("no panic"));
-        let manifest = self.objects.put(&manifest(units, documents))?;
+        let manifest = self.objects.put(&manifest(units, documents, self.demand))?;
         let Counts { reused, derived } = self.counts();
         Ok(Kept {
             reused,
@@ -426,7 +426,11 @@ impl FunctionFacts {
 
 /// A run's facts manifest: each map entry it read or wrote, by map and key, and each pack they
 /// name, so a store that copies these holds this run's facts.
-fn manifest(units: serde_json::Map<String, Value>, documents: BTreeMap<String, Value>) -> Vec<u8> {
+fn manifest(
+    units: serde_json::Map<String, Value>,
+    documents: BTreeMap<String, Value>,
+    demand: Demand,
+) -> Vec<u8> {
     let packs = units
         .values()
         .flat_map(|entry| entry["packs"].as_array().into_iter().flatten());
@@ -434,6 +438,7 @@ fn manifest(units: serde_json::Map<String, Value>, documents: BTreeMap<String, V
     let objects: BTreeSet<&str> = packs.chain(pack).filter_map(Value::as_str).collect();
     let manifest = json!({
         "schema": FACTS_MANIFEST_SCHEMA,
+        "demand": demand,
         "maps": {MAP: units, DOCUMENTS: documents},
         "objects": objects,
     });
@@ -468,12 +473,26 @@ fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
 /// whole has every function in its pack, so a pack that no document entry names is refused: it
 /// can lack the functions that are derived every time.
 pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
+    let (records, packs, _) = records_and_demand_in_manifest(root, name)?;
+    Ok((records, packs))
+}
+
+/// Older manifests guarantee only the basic function facts.
+pub fn records_and_demand_in_manifest(
+    root: &Path,
+    name: &str,
+) -> Result<(Vec<Record>, usize, Demand), String> {
     let objects = Objects::new(&root.join("objects"));
     let manifest: Value = serde_json::from_slice(&objects.get(name)?)
         .map_err(|error| format!("{name} is not a facts manifest: {error}"))?;
     if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
         return Err(format!("{name} is not a facts manifest this reads"));
     }
+    let demand = match manifest.get("demand") {
+        None => Demand::default(),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| format!("{name} has invalid facts demand: {error}"))?,
+    };
     let entries = manifest["maps"][DOCUMENTS].as_object();
     let whole: BTreeSet<&str> = entries
         .into_iter()
@@ -492,7 +511,7 @@ pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usiz
         let read = objects.get(pack).and_then(|bytes| unpack_records(&bytes));
         records.extend(read.map_err(|error| format!("facts pack {pack}: {error}"))?);
     }
-    Ok((records, whole.len()))
+    Ok((records, whole.len(), demand))
 }
 
 /// A record from its kept text, in the unit's wording, which isn't kept.

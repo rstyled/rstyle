@@ -60,6 +60,10 @@ impl EmitLayers {
         (self.0 & mask) != 0
     }
 
+    pub(crate) const fn contains(self, required: Self) -> bool {
+        self.0 & required.0 == required.0
+    }
+
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -84,6 +88,20 @@ impl EmitLayers {
         {
             self.0 |= mask;
         }
+    }
+
+    pub(crate) fn available_in_store(demand: Demand) -> Self {
+        let mut layers = Self::FN_DEF | Self::FN_DETAILS;
+        if demand.graphs {
+            layers |= Self::PDG;
+        }
+        if demand.flow {
+            layers |= Self::FLOW_DATA | Self::FLOW_CTRL;
+        }
+        if demand.defects {
+            layers |= Self::RESULTS | Self::VALUE_FLOWS;
+        }
+        Self(layers)
     }
 
     fn demand(self) -> Demand {

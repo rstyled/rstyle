@@ -133,6 +133,7 @@ fn usage() -> String {
         "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
         "",
         "A store manifest holds each function's derived facts, kept by `rstyle --store` from stored documents.",
+        "Older manifests support basic function facts only. Query CPG documents for missing analyses.",
         "A query that reads a relation of the document itself is refused with --store: `unit`, `cpg_node`,",
         "`cfg_edge`, `callback_edge` and `flow_write`, so `dead_store` and `all` too. Run those on CPG documents.",
         "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
