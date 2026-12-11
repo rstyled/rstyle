@@ -10,6 +10,7 @@ use datafox::{
     Layered, Program, Query, Term, Value,
 };
 use rstyle_core::cpg::model::Document;
+use rstyle_core::cpg::store::{self, MANIFEST_SCHEMA, Objects};
 use serde::Serialize;
 
 use crate::emit::{
@@ -135,16 +136,31 @@ impl CpgEngine {
         Self::from_paths_with_layers(paths, layers)
     }
 
-    /// Loads pre-derived records from one `rstyle --store` facts manifest. A source that reads a
-    /// relation the records don't hold is refused, never answered from an empty relation. Without
-    /// sources, every layer the records hold is emitted.
-    // rstyle-allow(side_effect_density): store input boundary: reads cached records and builds the engine
+    /// Loads a run kept by `rstyle --store`, named by either manifest it prints. A run's manifest
+    /// gives its CPG documents, which answer every query. A facts manifest gives each function's
+    /// derived facts, which load faster: a source that reads a relation of the document itself is
+    /// refused, never answered from an empty relation. Without sources, every layer the input
+    /// holds is emitted.
+    // rstyle-allow(side_effect_density): store input boundary: reads a manifest and builds the engine
     pub fn from_store_manifest_for_queries(
         store: &Path,
         manifest: &str,
         sources: &[&str],
     ) -> Result<Self, String> {
         let started = Instant::now();
+        let objects = Objects::new(&store.join("objects"));
+        let named: serde_json::Value = serde_json::from_slice(&objects.get(manifest)?)
+            .map_err(|error| format!("{manifest} is not a manifest: {error}"))?;
+        if named["schema"] == MANIFEST_SCHEMA {
+            let documents = run_documents(&objects, &named)?;
+            let layers = match sources {
+                [] => EmitLayers::all(),
+                _ => layers_for_queries(sources)?,
+            };
+            let mut engine = Self::from_documents_with_layers(&documents, layers)?;
+            engine.load_elapsed = started.elapsed();
+            return Ok(engine);
+        }
         let layers = match sources {
             [] => EmitLayers::kept(),
             _ => layers_for_queries(sources)?,
@@ -152,7 +168,7 @@ impl CpgEngine {
         let missing = layers.document_only();
         if !missing.is_empty() {
             return Err(format!(
-                "a store manifest holds no {} facts: read them from CPG documents",
+                "a facts manifest holds no {} facts: pass the run's manifest to read its documents",
                 missing.join(", ")
             ));
         }
@@ -308,6 +324,20 @@ fn layers_for_query(source: &str) -> Result<EmitLayers, String> {
         }
     }
     Ok(layers)
+}
+
+/// Each unit document a run's manifest names, read from the store's packs.
+fn run_documents(objects: &Objects, run: &serde_json::Value) -> Result<Vec<Document>, String> {
+    let units = run["units"]
+        .as_array()
+        .ok_or("a run manifest lists its units")?;
+    let document = |unit: &serde_json::Value| {
+        let pack = unit["pack"]
+            .as_str()
+            .ok_or("a run manifest's unit names its pack")?;
+        rstyle_core::cpg::layout::bundle(vec![store::unpack(&objects.get(pack)?)?])
+    };
+    units.iter().map(document).collect()
 }
 
 fn layers_for_queries(sources: &[&str]) -> Result<EmitLayers, String> {
@@ -699,9 +729,59 @@ mod tests {
         assert_eq!(
             refused.as_deref(),
             Some(
-                "a store manifest holds no flow_write, flow_unreliable_sym facts: read them from CPG documents"
+                "a facts manifest holds no flow_write, flow_unreliable_sym facts: pass the run's manifest to read its documents"
             )
         );
+    }
+
+    #[test]
+    fn a_run_manifest_answers_every_rule_as_its_cpg_documents_do() {
+        use rstyle_core::cpg::store::{self, MANIFEST_SCHEMA, Objects};
+
+        let path = fixture("taint-go.cpg.json");
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let bundled = serde_json::to_value(rstyle_core::cpg::layout::bundle(vec![value]).unwrap());
+        let store = std::env::temp_dir().join(format!("rstyle-datalog-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&store);
+        let objects = Objects::new(&store.join("objects"));
+        let pack = objects
+            .put(&store::pack(&bundled.unwrap(), 3).unwrap().bytes)
+            .unwrap();
+        let manifest = |units: serde_json::Value| {
+            let manifest = serde_json::json!({"schema": MANIFEST_SCHEMA, "units": units});
+            objects.put(manifest.to_string().as_bytes()).unwrap()
+        };
+        let run = manifest(serde_json::json!([{ "pack": pack }]));
+        let rules = [
+            crate::TAINT_FLOW_DL,
+            crate::IGNORED_RESULT_DL,
+            crate::DEAD_STORE_DL,
+        ];
+
+        let stored = CpgEngine::from_store_manifest_for_queries(&store, &run, &rules).unwrap();
+        let direct = CpgEngine::from_paths_for_queries(&[path], &rules).unwrap();
+        let rows =
+            |engine: &CpgEngine, rule: &str| engine.run(rule).unwrap().tables[0].rows.clone();
+        for rule in rules {
+            assert_eq!(rows(&stored, rule), rows(&direct, rule));
+        }
+        assert_eq!(rows(&stored, crate::DEAD_STORE_DL).len(), 1);
+        assert_eq!(stored.documents_loaded(), 1);
+        let schema = CpgEngine::from_store_manifest_for_queries(&store, &run, &[]).unwrap();
+        assert!(schema.format_schema().starts_with("Loaded 1 document(s)"));
+
+        let unread = objects.put(b"RSPACK").unwrap();
+        for (manifest, reason) in [
+            (unread.clone(), "is not a manifest:"),
+            (manifest(serde_json::json!(null)), "lists its units"),
+            (manifest(serde_json::json!([{}])), "names its pack"),
+        ] {
+            let refused = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[]);
+            let error = refused.err().unwrap_or_default();
+            assert!(error.contains(reason), "{error}");
+        }
+        fs::remove_dir_all(store).unwrap();
     }
 
     #[test]

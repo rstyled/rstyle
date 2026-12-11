@@ -186,5 +186,5 @@ fn cli_runs_the_rules_a_store_manifest_holds_and_refuses_the_rest() {
         schema_out.starts_with("Loaded 1 fact pack(s)"),
         "{schema_out}"
     );
-    assert!(all_err.contains("holds no flow_write"), "{all_err}");
+    assert!(all_err.contains("pass the run's manifest"), "{all_err}");
 }
