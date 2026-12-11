@@ -141,6 +141,7 @@ fn format_table(table: &QueryTable, total_rows: usize) -> String {
     format!("{header}\n{sep}\n{body}\n{footer}")
 }
 
+// rstyle-allow(algorithmic_complexity): a column is as wide as its widest cell, so every cell is read once
 fn column_widths(table: &QueryTable) -> Vec<usize> {
     (0..table.columns.len())
         .map(|i| {
