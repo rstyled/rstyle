@@ -132,7 +132,9 @@ fn usage() -> String {
         "  rstyle-datalog -q '<query or program>' [--limit <N>] [--json] <file-or-dir...>",
         "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
         "",
-        "Store manifests load pre-derived function facts. Raw CPG relations such as `unit`, `cpg_node`, and `cfg_edge` need CPG documents.",
+        "A store manifest holds each function's derived facts, kept by `rstyle --store` from stored documents.",
+        "A query that reads a relation of the document itself is refused with --store: `unit`, `cpg_node`,",
+        "`cfg_edge`, `callback_edge` and `flow_write`, so `dead_store` and `all` too. Run those on CPG documents.",
         "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
     ]
     .join("\n")
@@ -329,18 +331,11 @@ fn run_sources(
     sources: Vec<(String, String)>,
     limit: Option<usize>,
 ) -> Result<Vec<(String, RunReport, Vec<usize>)>, String> {
-    let reports: Vec<_> = sources
-        .into_iter()
-        .map(|(name, source)| {
-            engine
-                .run(&source)
-                .map(|report| (name, apply_limit(report, limit)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(reports
-        .into_iter()
-        .map(|(name, (report, totals))| (name, report, totals))
-        .collect())
+    let run = |(name, source): (String, String)| {
+        let (report, totals) = apply_limit(engine.run(&source)?, limit);
+        Ok((name, report, totals))
+    };
+    sources.into_iter().map(run).collect()
 }
 
 fn loaded_description(engine: &CpgEngine) -> String {

@@ -135,7 +135,9 @@ impl CpgEngine {
         Self::from_paths_with_layers(paths, layers)
     }
 
-    /// Loads pre-derived records from one `rstyle --store` facts manifest.
+    /// Loads pre-derived records from one `rstyle --store` facts manifest. A source that reads a
+    /// relation the records don't hold is refused, never answered from an empty relation. Without
+    /// sources, every layer the records hold is emitted.
     // rstyle-allow(side_effect_density): store input boundary: reads cached records and builds the engine
     pub fn from_store_manifest_for_queries(
         store: &Path,
@@ -143,9 +145,19 @@ impl CpgEngine {
         sources: &[&str],
     ) -> Result<Self, String> {
         let started = Instant::now();
+        let layers = match sources {
+            [] => EmitLayers::kept(),
+            _ => layers_for_queries(sources)?,
+        };
+        let missing = layers.document_only();
+        if !missing.is_empty() {
+            return Err(format!(
+                "a store manifest holds no {} facts: read them from CPG documents",
+                missing.join(", ")
+            ));
+        }
         let (records, packs_loaded) =
             rstyle_core::cpg::store::facts::records_in_manifest(store, manifest)?;
-        let layers = layers_for_queries(sources)?;
         let emitted = emit_records_with_layers(&records, packs_loaded, layers);
         Self::from_emitted(started, emitted, true)
     }
@@ -299,9 +311,6 @@ fn layers_for_query(source: &str) -> Result<EmitLayers, String> {
 }
 
 fn layers_for_queries(sources: &[&str]) -> Result<EmitLayers, String> {
-    if sources.is_empty() {
-        return Ok(EmitLayers::all());
-    }
     sources
         .iter()
         .try_fold(EmitLayers::empty(), |layers, source| {
@@ -640,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn from_store_manifest_emits_the_same_taint_facts_as_cpg_documents() {
+    fn a_store_manifest_answers_as_cpg_documents_do_or_refuses() {
         use rstyle_core::cpg::records::Demand;
         use rstyle_core::cpg::store::facts::FunctionFacts;
 
@@ -652,33 +661,47 @@ mod tests {
             std::env::temp_dir().join(format!("rstyle-datalog-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&store);
         fs::create_dir_all(&store).unwrap();
-        let facts = FunctionFacts::new(
-            &store,
-            "test-build",
-            Demand {
-                flow: true,
-                defects: true,
-                ..Demand::default()
-            },
-            false,
-        );
-        facts.records(&document, None).unwrap();
+        let demand = Demand {
+            graphs: true,
+            bounds: false,
+            flow: true,
+            defects: true,
+        };
+        let facts = FunctionFacts::new(&store, "test-build", demand, false);
+        facts.records(&document, Some("sha256:taint-go")).unwrap();
         let manifest = facts.finish().unwrap().manifest;
+        let kept = [crate::TAINT_FLOW_DL, crate::IGNORED_RESULT_DL];
 
-        let cached =
-            CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[crate::TAINT_FLOW_DL])
-                .unwrap();
-        let direct = CpgEngine::from_paths_for_query(&[path], crate::TAINT_FLOW_DL).unwrap();
-        let cached_rows = cached.run(crate::TAINT_FLOW_DL).unwrap().tables[0]
-            .rows
-            .clone();
-        let direct_rows = direct.run(crate::TAINT_FLOW_DL).unwrap().tables[0]
-            .rows
-            .clone();
-        assert_eq!(cached_rows, direct_rows);
-        assert_eq!(cached.packs_loaded(), 1);
-        assert_eq!(cached.documents_loaded(), 0);
+        let cached = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &kept).unwrap();
+        let direct = CpgEngine::from_paths_for_queries(&[path], &kept).unwrap();
+        let rows =
+            |engine: &CpgEngine, rule: &str| engine.run(rule).unwrap().tables[0].rows.clone();
+        let schema = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[]).unwrap();
+        let functions = ["fn_def(Fn, Name, File, Line, Params, Statements, Cyclomatic, Cognitive)"];
+        let (store_path, paths) = (store.as_path(), [fixture("taint-go.cpg.json")]);
+        let cached_fns =
+            CpgEngine::from_store_manifest_for_queries(store_path, &manifest, &functions).unwrap();
+        let direct_fns = CpgEngine::from_paths_for_queries(&paths, &functions).unwrap();
+        let refused =
+            CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[crate::DEAD_STORE_DL])
+                .err();
         fs::remove_dir_all(store).unwrap();
+
+        assert_eq!(rows(&cached, kept[0]), rows(&direct, kept[0]));
+        assert_eq!(rows(&cached, kept[1]), rows(&direct, kept[1]));
+        assert_eq!(rows(&cached, kept[0]).len(), 5);
+        assert_eq!(
+            rows(&cached_fns, functions[0]),
+            rows(&direct_fns, functions[0])
+        );
+        assert_eq!((cached.packs_loaded(), cached.documents_loaded()), (1, 0));
+        assert!(schema.format_schema().starts_with("Loaded 1 fact pack(s)"));
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "a store manifest holds no flow_write, flow_unreliable_sym facts: read them from CPG documents"
+            )
+        );
     }
 
     #[test]

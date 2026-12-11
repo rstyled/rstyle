@@ -92,19 +92,44 @@ fn a_second_run_reads_every_record_back() {
 }
 
 #[test]
-fn a_run_manifest_loads_its_rs_fact_packs() {
+fn a_run_manifest_reads_whole_documents_and_refuses_anything_else() {
     let store = tempfile::tempdir().unwrap();
-    let document = document(&example());
-    let expected = records::records(&document, ALL).unwrap();
+    let document = document(&with_a_twin());
+    let derived = records::records(&document, ALL).unwrap();
+    let functions = |records: &[Record]| -> Vec<String> {
+        records
+            .iter()
+            .map(|record| record.function.clone())
+            .collect()
+    };
     let facts = FunctionFacts::new(store.path(), "build", ALL, false);
-    facts.records(&document, None).unwrap();
-    let manifest = facts.finish().unwrap();
+    facts.records(&document, Some("sha256:a")).unwrap();
+    let whole = facts.finish().unwrap().manifest;
+    let (records, packs) = records_in_manifest(store.path(), &whole).unwrap();
+    assert_eq!((functions(&records), packs), (functions(&derived), 1));
 
-    let (loaded, packs) = records_in_manifest(store.path(), &manifest.manifest).unwrap();
-    let expected_functions: Vec<_> = expected.iter().map(|record| &record.function).collect();
-    let loaded_functions: Vec<_> = loaded.iter().map(|record| &record.function).collect();
-    assert_eq!(packs, 1);
-    assert_eq!(loaded_functions, expected_functions);
+    // Without its stored bytes a document isn't kept whole: its pack lacks the twins.
+    let facts = FunctionFacts::new(store.path(), "another", ALL, false);
+    facts.records(&document, None).unwrap();
+    let partial = facts.finish().unwrap().manifest;
+    let objects = Objects::new(&store.path().join("objects"));
+    let text = objects.put(b"RSFACT").unwrap();
+    let other = objects.put(br#"{"schema": "other"}"#).unwrap();
+    let unread = json!({
+        "schema": FACTS_MANIFEST_SCHEMA,
+        "maps": {DOCUMENTS: {"key": {"pack": text}}},
+        "objects": [text],
+    });
+    let unread = objects.put(unread.to_string().as_bytes()).unwrap();
+    for (manifest, reason) in [
+        (&partial, "is not a whole document's"),
+        (&text, "is not a facts manifest:"),
+        (&other, "is not a facts manifest this reads"),
+        (&unread, "facts pack"),
+    ] {
+        let error = records_in_manifest(store.path(), manifest).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]
