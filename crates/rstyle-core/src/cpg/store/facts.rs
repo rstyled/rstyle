@@ -463,11 +463,11 @@ fn unpack_records(bytes: &[u8], requested: Option<Demand>) -> Result<Vec<Record>
     let (entries, texts) = unpacked(bytes)?;
     let record = |(_, place)| {
         let text = text_at(&texts, place).ok_or("an index entry lies outside its texts")?;
-        let mut record = decoded(text, Wording::neutral())?;
-        if let Some(needed) = requested {
-            retain_requested(&mut record, needed);
-        }
-        Ok(record)
+        let record = decoded(text, Wording::neutral())?;
+        Ok(match requested {
+            Some(needed) => retain_requested(record, needed),
+            None => record,
+        })
     };
     entries.into_iter().map(record).collect()
 }
@@ -530,22 +530,21 @@ fn includes(available: Demand, needed: Demand) -> bool {
 }
 
 /// Release unused data on the decoding worker before collecting records across packs.
-fn retain_requested(record: &mut Record, needed: Demand) {
-    if !needed.flow {
-        record.flow = None;
-        record.failures = None;
+fn retain_requested(record: Record, needed: Demand) -> Record {
+    Record {
+        flow: keep_if(needed.flow, record.flow),
+        failures: keep_if(needed.flow, record.failures),
+        graph: keep_if(needed.graphs, record.graph),
+        signature_shapes: keep_if(needed.graphs, record.signature_shapes),
+        known_values: keep_if(needed.graphs, record.known_values),
+        bounds: keep_if(needed.bounds, record.bounds),
+        defects: keep_if(needed.defects, record.defects),
+        ..record
     }
-    if !needed.graphs {
-        record.graph = None;
-        record.signature_shapes = Vec::new();
-        record.known_values = Vec::new();
-    }
-    if !needed.bounds {
-        record.bounds = None;
-    }
-    if !needed.defects {
-        record.defects = None;
-    }
+}
+
+fn keep_if<T: Default>(needed: bool, value: T) -> T {
+    if needed { value } else { T::default() }
 }
 
 // Each reader holds a decompressed pack. Bound peak memory on large machines and
