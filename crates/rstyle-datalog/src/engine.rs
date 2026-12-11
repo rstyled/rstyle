@@ -1,0 +1,435 @@
+//! Datafox evaluation engine over emitted Rstyle CPG facts + demand-driven stdlib.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use datafox::{
+    Clause, DatafoxClient, DatafoxConfig, DatafoxEnvironment, Derived, FactStore, InMemoryStorage,
+    Layered, Program, Query, Term, Value,
+};
+use rstyle_core::cpg::model::Document;
+use serde::Serialize;
+
+use crate::emit::{BASE_SCHEMA, EmittedFacts, emit_documents};
+use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
+
+/// Serializable value bound to a query variable.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(untagged)]
+pub enum Cell {
+    Str(String),
+    Int(i64),
+}
+
+impl std::fmt::Display for Cell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Str(s) => f.write_str(s),
+            Self::Int(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+/// Answer table for one Datalog query.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryTable {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Cell>>,
+    pub elapsed_ms: f64,
+}
+
+/// Result of running a Datalog program (one or more queries) over a CPG store.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunReport {
+    pub tables: Vec<QueryTable>,
+    pub total_eval_ms: f64,
+}
+
+/// Loaded CPG fact store with pre-parsed stdlib and shared datafox planning cache.
+pub struct CpgEngine {
+    storage: InMemoryStorage,
+    counts: BTreeMap<String, usize>,
+    total_facts: usize,
+    documents_loaded: usize,
+    functions_loaded: usize,
+    load_elapsed: Duration,
+    stdlib: Program,
+    stdlib_relations: BTreeSet<String>,
+    env: DatafoxEnvironment,
+}
+
+impl CpgEngine {
+    /// Builds a query engine from already-parsed CPG documents.
+    pub fn from_documents(documents: &[Document]) -> Result<Self, String> {
+        let started = Instant::now();
+        let emitted: EmittedFacts = emit_documents(documents)?;
+        let storage = InMemoryStorage::from_numbered(emitted.numbered);
+        let stdlib = datafox::parse_program(STDLIB_DL).expect("built-in stdlib parses");
+        let stdlib_relations: BTreeSet<String> = stdlib
+            .defined()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        Ok(Self {
+            storage,
+            counts: emitted.counts,
+            total_facts: emitted.total_facts,
+            documents_loaded: emitted.documents_loaded,
+            functions_loaded: emitted.functions_loaded,
+            load_elapsed: started.elapsed(),
+            stdlib,
+            stdlib_relations,
+            env: DatafoxEnvironment::new(),
+        })
+    }
+
+    // rstyle-allow(side_effect_density): IO boundary: loads CPG JSON documents from files and directories
+    /// Loads one or more `.cpg.json` files (or directories containing them) from disk.
+    pub fn from_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Self, String> {
+        let started = Instant::now();
+        let files = expand_paths(paths)?;
+        let docs = read_documents(&files)?;
+        let mut engine = Self::from_documents(&docs)?;
+        engine.load_elapsed = started.elapsed();
+        Ok(engine)
+    }
+
+    pub fn counts(&self) -> &BTreeMap<String, usize> {
+        &self.counts
+    }
+
+    pub fn total_facts(&self) -> usize {
+        self.total_facts
+    }
+
+    pub fn documents_loaded(&self) -> usize {
+        self.documents_loaded
+    }
+
+    pub fn functions_loaded(&self) -> usize {
+        self.functions_loaded
+    }
+
+    pub fn load_elapsed(&self) -> Duration {
+        self.load_elapsed
+    }
+
+    /// Formats base + stdlib schema with current row counts.
+    pub fn format_schema(&self) -> String {
+        let header = format!(
+            "Loaded {} document(s), {} function(s), {} total facts in {:.2}ms\n",
+            self.documents_loaded,
+            self.functions_loaded,
+            self.total_facts(),
+            self.load_elapsed.as_secs_f64() * 1000.0
+        );
+        let base_lines = BASE_SCHEMA
+            .iter()
+            .map(|(name, sig)| {
+                let count = self.counts.get(*name).copied().unwrap_or(0);
+                format!("  {name:<16} {count:>6} rows  {sig}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stdlib_lines = STDLIB_SCHEMA
+            .iter()
+            .map(|(name, sig)| format!("  {name:<20} {sig}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "{header}\nBase relations (from compat.cpg + rstyle-core):\n{base_lines}\n\nDerived stdlib relations (evaluated lazily on demand):\n{stdlib_lines}\n"
+        )
+    }
+
+    /// Runs a Datalog program (optional facts/rules ending with `.`, followed by one or
+    /// more `;`-separated queries without a trailing `.`).
+    pub fn run(&self, input: &str) -> Result<RunReport, String> {
+        let started = Instant::now();
+        let program = datafox::parse_program(input.trim())
+            .map_err(|e| format!("Datalog parse error: {e}"))?;
+
+        if program.queries.is_empty() {
+            return Err(
+                "Datalog input has no query (write a trailing query clause without a period)"
+                    .to_owned(),
+            );
+        }
+
+        let needed_stdlib = self.referenced_stdlib_relations(&program);
+        let stdlib_derived = if needed_stdlib.is_empty() {
+            Derived::default()
+        } else {
+            let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
+            datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
+                .expect("built-in stdlib evaluates")
+        };
+
+        let below = Layered::new(&self.storage, &stdlib_derived);
+        let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
+            Derived::default()
+        } else {
+            datafox::evaluate_in(&self.env, &program, &below, None)
+                .map_err(|e| format!("rule evaluation error: {e}"))?
+        };
+        let store = Layered::new(&below, &user_derived);
+
+        let mut tables = Vec::with_capacity(program.queries.len());
+        for query in &program.queries {
+            tables.push(eval_one_query(&self.env, &store, query)?);
+        }
+
+        Ok(RunReport {
+            tables,
+            total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    fn referenced_stdlib_relations(&self, program: &Program) -> BTreeSet<String> {
+        let mut refs = BTreeSet::new();
+        for rule in &program.rules {
+            for clause in &rule.body {
+                collect_clause_predicates(clause, &self.stdlib_relations, &mut refs);
+            }
+        }
+        for query in &program.queries {
+            for clause in query.clauses() {
+                collect_clause_predicates(&clause, &self.stdlib_relations, &mut refs);
+            }
+        }
+        refs
+    }
+}
+
+fn collect_clause_predicates(
+    clause: &Clause,
+    stdlib_relations: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match clause {
+        Clause::Atom(atom) | Clause::Negated(atom) => {
+            if stdlib_relations.contains(&atom.predicate) {
+                out.insert(atom.predicate.clone());
+            }
+        }
+        Clause::Builtin { .. } => {}
+    }
+}
+
+fn eval_one_query<S: FactStore + Sync>(
+    env: &DatafoxEnvironment,
+    store: &S,
+    query: &Query,
+) -> Result<QueryTable, String> {
+    let started = Instant::now();
+    let columns = query_variables(query);
+    let config = DatafoxConfig::new(store).with_environment(env.clone());
+    let client = DatafoxClient::new(config).expect("valid datafox config");
+
+    let mut seen: BTreeSet<Vec<Cell>> = BTreeSet::new();
+    for answer in client
+        .eval(query)
+        .map_err(|e| format!("query eval error: {e}"))?
+    {
+        let row = columns
+            .iter()
+            .map(
+                |col| match answer.lookup(col).expect("query variable bound") {
+                    Value::Integer(n) => Cell::Int(*n),
+                    Value::String(s) => Cell::Str(s.to_string()),
+                },
+            )
+            .collect();
+        seen.insert(row);
+    }
+
+    Ok(QueryTable {
+        columns,
+        rows: seen.into_iter().collect(),
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+fn query_variables(query: &Query) -> Vec<String> {
+    let mut cols = Vec::new();
+    for clause in query.clauses() {
+        let terms: &[Term] = match &clause {
+            Clause::Atom(atom) | Clause::Negated(atom) => &atom.args,
+            Clause::Builtin { args, .. } => args,
+        };
+        collect_term_vars(terms, &mut cols);
+    }
+    cols
+}
+
+fn collect_term_vars(terms: &[Term], cols: &mut Vec<String>) {
+    for term in terms {
+        match term {
+            Term::Var(name) => {
+                if !name.starts_with('_') && !cols.contains(name) {
+                    cols.push(name.clone());
+                }
+            }
+            Term::Call { args, .. } => collect_term_vars(args, cols),
+            Term::Const(_) | Term::Wildcard => {}
+        }
+    }
+}
+
+// rstyle-allow(side_effect_density): file read and JSON parse boundary for one CPG document
+fn read_document(path: &Path) -> Result<Document, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("failed to parse {}: {e}", path.display()))
+}
+
+fn read_documents(files: &[PathBuf]) -> Result<Vec<Document>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(files.len().max(1));
+    let chunk_size = files.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(chunk_size)
+            .map(|chunk| scope.spawn(move || chunk.iter().map(|p| read_document(p)).collect()))
+            .collect();
+        let mut docs = Vec::with_capacity(files.len());
+        for handle in handles {
+            let parsed: Result<Vec<Document>, String> = handle.join().expect("reader thread");
+            docs.extend(parsed?);
+        }
+        Ok(docs)
+    })
+}
+
+fn expand_paths<P: AsRef<Path>>(paths: &[P]) -> Result<Vec<PathBuf>, String> {
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        if path.is_dir() {
+            let mut found = Vec::new();
+            collect_dir_cpgs(path, &mut found)?;
+            if found.is_empty() {
+                return Err(format!("no .cpg.json files found in {}", path.display()));
+            }
+            found.sort();
+            expanded.extend(found);
+        } else {
+            expanded.push(path.to_path_buf());
+        }
+    }
+    Ok(expanded)
+}
+
+fn is_cpg_json(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".cpg.json"))
+}
+
+// rstyle-allow(side_effect_density): directory walker boundary for recursive .cpg.json discovery
+fn collect_dir_cpgs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_type = entry.file_type().ok();
+        if file_type.is_some_and(|ft| ft.is_dir()) {
+            collect_dir_cpgs(&path, out)?;
+        } else if file_type.is_some_and(|ft| ft.is_file()) && is_cpg_json(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../rstyle-core/src/cpg/testdata")
+            .join(name)
+    }
+
+    #[test]
+    fn accessors_display_and_schema_work() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        assert_eq!(engine.documents_loaded(), 1);
+        assert!(engine.functions_loaded() > 0);
+        assert!(engine.counts().contains_key("fn_def"));
+        assert!(engine.load_elapsed().as_nanos() > 0);
+        assert!(engine.format_schema().contains("fn_def"));
+        assert_eq!(Cell::Str("hi".into()).to_string(), "hi");
+        assert_eq!(Cell::Int(42).to_string(), "42");
+    }
+
+    #[test]
+    fn from_paths_reports_missing_and_invalid_files() {
+        let missing = CpgEngine::from_paths(&["/nonexistent-cpg.json"]).is_err();
+        let bad =
+            std::env::temp_dir().join(format!("rstyle-datalog-bad-{}.json", std::process::id()));
+        let wrote = fs::write(&bad, "not-json").is_ok();
+        let invalid = CpgEngine::from_paths(&[&bad]).is_err();
+        let _ = fs::remove_file(&bad);
+        assert!(missing && wrote && invalid);
+    }
+
+    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("rstyle-datalog-dir-{}", std::process::id()));
+        let (nested, empty) = (root.join("sub"), root.join("empty"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = (fs::create_dir_all(&nested), fs::create_dir_all(&empty));
+        let _ = fs::copy(fixture("callables-go.cpg.json"), nested.join("a.cpg.json"));
+        let _ = fs::write(nested.join("ignore.txt"), "x");
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink("..", nested.join("up"));
+        (root, empty)
+    }
+
+    #[test]
+    fn from_paths_recursively_expands_directories_and_rejects_empty() {
+        let (root, empty) = stage_dir_fixture();
+        let loaded = CpgEngine::from_paths(&[&root]).map(|e| e.documents_loaded());
+        let empty_err = CpgEngine::from_paths(&[&empty]).is_err();
+        let missing_dir = collect_dir_cpgs(Path::new("/nonexistent-rstyle-dir"), &mut Vec::new());
+        let _ = fs::remove_dir_all(&root);
+        assert!(loaded == Ok(1) && empty_err && missing_dir.is_err());
+    }
+
+    const BAD_QUERIES: &[&str] = &[
+        "bad :-",
+        "only_fact(1).",
+        "bad(X) :- !bad(X).\nbad(X)",
+        "unit(U, _, _, _), X > 0",
+    ];
+
+    #[test]
+    fn run_reports_parse_empty_rule_and_eval_errors() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        let all_err = BAD_QUERIES.iter().all(|q| engine.run(q).is_err());
+        assert!(all_err);
+    }
+
+    #[test]
+    fn builtins_and_call_terms_collect_variables() {
+        let engine = CpgEngine::from_paths(&[fixture("callables-go.cpg.json")]).unwrap();
+        let query =
+            "r(Fn, Cyc) :- fn_def(Fn, _, _, _, _, _, Cyc, _), Cyc > 0.\nr(Fn, Cyc), Cyc > 0";
+        let report = engine.run(query);
+        let rows = report.map(|r| r.tables[0].rows.len()).unwrap_or(0);
+        let name = "f".to_owned();
+        let var = Term::Var("X".to_owned());
+        let call = Term::Call {
+            name,
+            args: vec![var, Term::Wildcard],
+        };
+        let mut cols = Vec::new();
+        collect_term_vars(&[call], &mut cols);
+        let ok = rows > 0 && cols == ["X"];
+        assert!(ok);
+    }
+}
