@@ -210,12 +210,14 @@ fn load_query_source(args: &Args) -> Result<Option<String>, String> {
     }
 }
 
+// rstyle-allow(side_effect_density): CLI orchestration boundary: loads query/CPG inputs and formats output
 fn execute() -> Result<(Option<String>, String), String> {
     let args = parse_args()?;
-    let engine = CpgEngine::from_paths(&args.cpg_files)?;
     let Some(source) = load_query_source(&args)? else {
+        let engine = CpgEngine::from_paths(&args.cpg_files)?;
         return Ok((None, engine.format_schema()));
     };
+    let engine = CpgEngine::from_paths_for_query(&args.cpg_files, &source)?;
     let (report, totals) = apply_limit(engine.run(&source)?, args.limit);
     let body = format_report(&report, &totals, args.json);
     let summary = (!args.json).then(|| {

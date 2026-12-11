@@ -9,29 +9,24 @@ use rstyle_core::cpg::model::{
     Unit,
 };
 
-use crate::emit::{Arg, Emitter, LineTable};
+use crate::emit::{Arg, Emitter, LineTable, Rel};
 
 const TYPE_DEPTH: usize = 16;
 
 struct UnitTables<'a> {
-    defs: HashMap<&'a str, &'a Definition>,
+    defs: &'a HashMap<&'a str, &'a Definition>,
     types: HashMap<&'a str, &'a Type>,
-    lines: LineTable<'a>,
+    lines: &'a LineTable<'a>,
 }
 
 impl<'a> UnitTables<'a> {
-    fn new(unit: &'a Unit) -> Self {
-        let defs = unit
-            .definitions
-            .iter()
-            .map(|d| (d.id.as_str(), d))
-            .collect();
+    fn new(
+        unit: &'a Unit,
+        defs: &'a HashMap<&'a str, &'a Definition>,
+        lines: &'a LineTable<'a>,
+    ) -> Self {
         let types = unit.types.iter().map(|t| (t.id.as_str(), t)).collect();
-        Self {
-            defs,
-            types,
-            lines: LineTable::new(unit),
-        }
+        Self { defs, types, lines }
     }
 
     fn type_does_more(&self, id: &str, depth: usize) -> bool {
@@ -58,8 +53,9 @@ pub(crate) fn emit_unit_writes(
     emitter: &mut Emitter,
     unit: &Unit,
     flows_by_fn: &HashMap<&str, &Derived>,
+    (defs, lines): (&HashMap<&str, &Definition>, &LineTable<'_>),
 ) {
-    let tables = UnitTables::new(unit);
+    let tables = UnitTables::new(unit, defs, lines);
     for function in unit.functions.as_deref().unwrap_or_default() {
         let fn_id = tables
             .defs
@@ -72,37 +68,72 @@ pub(crate) fn emit_unit_writes(
     }
 }
 
+struct FnLookup<'a> {
+    nodes: HashMap<&'a str, &'a Node>,
+    parents: HashMap<&'a str, &'a Node>,
+    symbols: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> FnLookup<'a> {
+    fn new(function: &'a Function) -> Self {
+        Self {
+            nodes: function.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+            parents: parent_map(function),
+            symbols: function
+                .symbols
+                .iter()
+                .map(|s| (s.id.as_str(), s.name.as_str()))
+                .collect(),
+        }
+    }
+}
+
 fn emit_function_writes(
     emitter: &mut Emitter,
     fn_id: &str,
     (function, flow): (&Function, &Derived),
     tables: &UnitTables<'_>,
 ) {
-    let vertices: HashSet<&str> = flow.dominators.keys().map(String::as_str).collect();
-    for sym in unreliable_symbols(function, &vertices, tables) {
-        emitter.row("flow_unreliable_sym", &[Arg::Str(fn_id), Arg::Str(sym)]);
-    }
-    let nodes: HashMap<&str, &Node> = function.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let parents = parent_map(function);
-    let symbols: HashMap<&str, &str> = function
-        .symbols
+    if !function
+        .accesses
         .iter()
-        .map(|s| (s.id.as_str(), s.name.as_str()))
-        .collect();
+        .any(|a| a.mode == AccessMode::Write)
+    {
+        return;
+    }
+    let lookup = FnLookup::new(function);
+    emit_flow_writes(emitter, fn_id, (function, flow), (&lookup, tables));
+}
+
+fn emit_flow_writes(
+    emitter: &mut Emitter,
+    fn_id: &str,
+    (function, flow): (&Function, &Derived),
+    (lookup, tables): (&FnLookup<'_>, &UnitTables<'_>),
+) {
+    let vertices: HashSet<&str> = flow.dominators.keys().map(String::as_str).collect();
+    let mut written_syms: HashSet<&str> = HashSet::new();
     for access in &function.accesses {
         if access.mode != AccessMode::Write || !vertices.contains(access.node.as_str()) {
             continue;
         }
-        let Some(&node) = nodes.get(access.node.as_str()) else {
+        let Some(&node) = lookup.nodes.get(access.node.as_str()) else {
             continue;
         };
-        if node.provenance.origin != Origin::Source || !stores_a_value(node, &parents, &nodes) {
+        if node.provenance.origin != Origin::Source
+            || !stores_a_value(node, &lookup.parents, &lookup.nodes)
+        {
             continue;
         }
-        let sym_name = symbols.get(access.symbol.as_str()).copied().unwrap_or("");
+        written_syms.insert(access.symbol.as_str());
+        let sym_name = lookup
+            .symbols
+            .get(access.symbol.as_str())
+            .copied()
+            .unwrap_or("");
         let line = tables.lines.line_of(node.span.as_ref());
         emitter.row(
-            "flow_write",
+            Rel::FlowWrite,
             &[
                 Arg::Str(fn_id),
                 Arg::Str(&access.node),
@@ -111,6 +142,16 @@ fn emit_function_writes(
                 Arg::Int(line),
             ],
         );
+    }
+    if !written_syms.is_empty() {
+        for sym in unreliable_symbols(function, &vertices, tables) {
+            if written_syms.contains(sym) {
+                emitter.row(Rel::FlowUnreliableSym, &[Arg::Str(fn_id), Arg::Str(sym)]);
+            }
+        }
+    }
+    for closure in flow.closures.values() {
+        emit_flow_writes(emitter, fn_id, (function, closure), (lookup, tables));
     }
 }
 
@@ -247,11 +288,17 @@ mod tests {
     fn unit_writes_and_helpers_handle_missing_entries() {
         let doc = parse_fixture("errors-go.cpg.json");
         let unit = doc.unit.as_ref().unwrap();
-        let tables = UnitTables::new(unit);
+        let defs: HashMap<&str, &Definition> = unit
+            .definitions
+            .iter()
+            .map(|d| (d.id.as_str(), d))
+            .collect();
+        let lines = LineTable::new(unit);
+        let tables = UnitTables::new(unit, &defs, &lines);
         let missing_ty = tables.type_does_more("missing-type-id", 2);
 
         let mut emitter = Emitter::new();
-        emit_unit_writes(&mut emitter, unit, &HashMap::new());
+        emit_unit_writes(&mut emitter, unit, &HashMap::new(), (&defs, &lines));
 
         let mut func = unit.functions.as_ref().unwrap()[0].clone();
         func.accesses.push(Access {
