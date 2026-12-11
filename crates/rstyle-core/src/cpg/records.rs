@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 pub const UNMEASURED: &str = "Existing compiler collector has no original function source";
 
 /// What a consumer asks of a document beyond each function's rule facts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Demand {
     pub graphs: bool,
     pub bounds: bool,

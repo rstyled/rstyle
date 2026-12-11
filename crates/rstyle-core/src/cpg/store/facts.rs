@@ -414,7 +414,7 @@ impl FunctionFacts {
             units.insert(self.entry_key(&unit), entry);
         }
         let documents = std::mem::take(&mut *self.documents.lock().expect("no panic"));
-        let manifest = self.objects.put(&manifest(units, documents))?;
+        let manifest = self.objects.put(&manifest(units, documents, self.demand))?;
         let Counts { reused, derived } = self.counts();
         Ok(Kept {
             reused,
@@ -426,7 +426,11 @@ impl FunctionFacts {
 
 /// A run's facts manifest: each map entry it read or wrote, by map and key, and each pack they
 /// name, so a store that copies these holds this run's facts.
-fn manifest(units: serde_json::Map<String, Value>, documents: BTreeMap<String, Value>) -> Vec<u8> {
+fn manifest(
+    units: serde_json::Map<String, Value>,
+    documents: BTreeMap<String, Value>,
+    demand: Demand,
+) -> Vec<u8> {
     let packs = units
         .values()
         .flat_map(|entry| entry["packs"].as_array().into_iter().flatten());
@@ -434,6 +438,7 @@ fn manifest(units: serde_json::Map<String, Value>, documents: BTreeMap<String, V
     let objects: BTreeSet<&str> = packs.chain(pack).filter_map(Value::as_str).collect();
     let manifest = json!({
         "schema": FACTS_MANIFEST_SCHEMA,
+        "demand": demand,
         "maps": {MAP: units, DOCUMENTS: documents},
         "objects": objects,
     });
@@ -454,11 +459,15 @@ fn text_at(texts: &[u8], [offset, length]: [u64; 2]) -> Option<&[u8]> {
 }
 
 /// Every record a facts pack holds, in order, in neutral wording.
-fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
+fn unpack_records(bytes: &[u8], requested: Option<Demand>) -> Result<Vec<Record>, String> {
     let (entries, texts) = unpacked(bytes)?;
     let record = |(_, place)| {
         let text = text_at(&texts, place).ok_or("an index entry lies outside its texts")?;
-        decoded(text, Wording::neutral())
+        let record = decoded(text, Wording::neutral())?;
+        Ok(match requested {
+            Some(needed) => retain_requested(record, needed),
+            None => record,
+        })
     };
     entries.into_iter().map(record).collect()
 }
@@ -468,11 +477,32 @@ fn unpack_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
 /// whole has every function in its pack, so a pack that no document entry names is refused: it
 /// can lack the functions that are derived every time.
 pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
+    let (records, packs, _) = records_and_demand_in_manifest(root, name, None)?;
+    Ok((records, packs))
+}
+
+/// Check the requested analyses before opening any packs. With no request,
+/// keep all records intact, including those from manifests predating demand metadata.
+pub fn records_and_demand_in_manifest(
+    root: &Path,
+    name: &str,
+    requested: Option<Demand>,
+) -> Result<(Vec<Record>, usize, Demand), String> {
     let objects = Objects::new(&root.join("objects"));
     let manifest: Value = serde_json::from_slice(&objects.get(name)?)
         .map_err(|error| format!("{name} is not a facts manifest: {error}"))?;
     if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
         return Err(format!("{name} is not a facts manifest this reads"));
+    }
+    let demand = match manifest.get("demand") {
+        None => Demand::default(),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| format!("{name} has invalid facts demand: {error}"))?,
+    };
+    if let Some(needed) = requested
+        && !includes(demand, needed)
+    {
+        return Err("store manifest does not guarantee all requested facts: query the CPG documents or rebuild the store with the required analyses".into());
     }
     let entries = manifest["maps"][DOCUMENTS].as_object();
     let whole: BTreeSet<&str> = entries
@@ -487,12 +517,55 @@ pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usiz
             "facts pack {pack} is not a whole document's: keep the run's facts from stored documents"
         ));
     }
-    let mut records = Vec::new();
-    for pack in &whole {
-        let read = objects.get(pack).and_then(|bytes| unpack_records(&bytes));
-        records.extend(read.map_err(|error| format!("facts pack {pack}: {error}"))?);
+    let packs: Vec<_> = whole.into_iter().collect();
+    let records = read_packs(&objects, &packs, requested)?;
+    Ok((records, packs.len(), demand))
+}
+
+fn includes(available: Demand, needed: Demand) -> bool {
+    (!needed.graphs || available.graphs)
+        && (!needed.bounds || available.bounds)
+        && (!needed.flow || available.flow)
+        && (!needed.defects || available.defects)
+}
+
+/// Release unused data on the decoding worker before collecting records across packs.
+fn retain_requested(record: Record, needed: Demand) -> Record {
+    Record {
+        flow: keep_if(needed.flow, record.flow),
+        failures: keep_if(needed.flow, record.failures),
+        graph: keep_if(needed.graphs, record.graph),
+        signature_shapes: keep_if(needed.graphs, record.signature_shapes),
+        known_values: keep_if(needed.graphs, record.known_values),
+        bounds: keep_if(needed.bounds, record.bounds),
+        defects: keep_if(needed.defects, record.defects),
+        ..record
     }
-    Ok((records, whole.len()))
+}
+
+fn keep_if<T: Default>(needed: bool, value: T) -> T {
+    if needed { value } else { T::default() }
+}
+
+// Each reader holds a decompressed pack. Bound peak memory on large machines and
+// claim one pack at a time because their sizes vary. Keep digest order for errors too.
+fn read_packs(
+    objects: &Objects,
+    packs: &[&str],
+    requested: Option<Demand>,
+) -> Result<Vec<Record>, String> {
+    let read = |pack: &&str| {
+        objects
+            .get(pack)
+            .and_then(|bytes| unpack_records(&bytes, requested))
+            .map_err(|error| format!("facts pack {pack}: {error}"))
+    };
+    let batches = crate::parallel::mapped_individually(8, packs, read);
+    let mut records = Vec::new();
+    for batch in batches {
+        records.extend(batch?);
+    }
+    Ok(records)
 }
 
 /// A record from its kept text, in the unit's wording, which isn't kept.

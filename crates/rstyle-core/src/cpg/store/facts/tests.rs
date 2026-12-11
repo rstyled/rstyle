@@ -113,6 +113,12 @@ fn a_run_manifest_reads_whole_documents_and_refuses_anything_else() {
     facts.records(&document, None).unwrap();
     let partial = facts.finish().unwrap().manifest;
     let objects = Objects::new(&store.path().join("objects"));
+    let mut legacy: Value = serde_json::from_slice(&objects.get(&whole).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("demand");
+    let old = objects.put(legacy.to_string().as_bytes()).unwrap();
+    let (basic, _, demand) = records_and_demand_in_manifest(store.path(), &old, None).unwrap();
+    assert_eq!(demand, Demand::default());
+    assert_eq!(functions(&basic), functions(&derived));
     let text = objects.put(b"RSFACT").unwrap();
     let other = objects.put(br#"{"schema": "other"}"#).unwrap();
     let unread = json!({
@@ -130,6 +136,16 @@ fn a_run_manifest_reads_whole_documents_and_refuses_anything_else() {
         let error = records_in_manifest(store.path(), manifest).unwrap_err();
         assert!(error.contains(reason), "{error}");
     }
+}
+
+#[test]
+fn a_manifest_with_invalid_demand_is_rejected() {
+    let store = tempfile::tempdir().unwrap();
+    let objects = Objects::new(&store.path().join("objects"));
+    let invalid = json!({"schema": FACTS_MANIFEST_SCHEMA, "demand": {"flow": "yes"}});
+    let name = objects.put(invalid.to_string().as_bytes()).unwrap();
+    let error = records_in_manifest(store.path(), &name).unwrap_err();
+    assert!(error.contains("invalid facts demand"), "{error}");
 }
 
 #[test]
@@ -729,5 +745,72 @@ fn a_run_s_facts_manifest_names_only_what_it_read_or_wrote() {
             let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(&kept, entry, "{map}/{key}");
         }
+    }
+}
+
+#[test]
+fn parallel_pack_reads_keep_record_and_error_order() {
+    let store = tempfile::tempdir().unwrap();
+    let objects = Objects::new(store.path());
+    let mut record = records::records(&document(&example()), ALL)
+        .unwrap()
+        .remove(0);
+    let mut put = |name: &str| {
+        record.name = name.into();
+        let bytes = pack("unit:t", vec![(None, encoded(&record).unwrap())]).unwrap();
+        objects.put(&bytes).unwrap()
+    };
+    let first = put("first");
+    let second = put("second");
+    let rows = read_packs(&objects, &[&second, &first], None).unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["second", "first"]);
+
+    let bad = objects.put(b"invalid").unwrap();
+    let other = objects.put(b"also invalid").unwrap();
+    let error = read_packs(&objects, &[&first, &bad, &other], None).unwrap_err();
+    assert!(error.contains(&bad), "{error}");
+}
+
+#[test]
+fn a_missing_analysis_is_rejected_before_reading_packs() {
+    let store = tempfile::tempdir().unwrap();
+    let objects = Objects::new(&store.path().join("objects"));
+    let manifest = json!({
+        "schema": FACTS_MANIFEST_SCHEMA,
+        "maps": {DOCUMENTS: {"key": {"pack": "absent"}}},
+        "objects": ["absent"],
+    });
+    let name = objects.put(manifest.to_string().as_bytes()).unwrap();
+    let error = records_and_demand_in_manifest(store.path(), &name, Some(ALL)).unwrap_err();
+    assert!(error.contains("does not guarantee"), "{error}");
+    let error = records_in_manifest(store.path(), &name).unwrap_err();
+    assert!(error.contains("facts pack absent"), "{error}");
+}
+
+#[test]
+fn a_basic_query_releases_optional_analyses_without_changing_function_facts() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", ALL, false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let name = facts.finish().unwrap().manifest;
+    let read = |wanted| {
+        records_and_demand_in_manifest(store.path(), &name, wanted)
+            .unwrap()
+            .0
+    };
+    let full = read(None);
+    assert_eq!(texts(&full), texts(&read(Some(ALL))));
+    assert!(full.iter().any(|record| record.flow.is_some()));
+    let basic = read(Some(Demand::default()));
+    assert_eq!(basic.len(), full.len());
+    for (record, original) in basic.iter().zip(full) {
+        assert_eq!(record.identity, original.identity);
+        assert!(record.flow.is_none() && record.failures.is_none());
+        assert!(record.bounds.is_none() && record.defects.is_none());
+        assert!(record.graph.is_none() && record.known_values.is_empty());
+        assert!(record.signature_shapes.is_empty());
     }
 }
