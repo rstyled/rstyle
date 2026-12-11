@@ -139,6 +139,16 @@ fn a_run_manifest_reads_whole_documents_and_refuses_anything_else() {
 }
 
 #[test]
+fn a_manifest_with_invalid_demand_is_rejected() {
+    let store = tempfile::tempdir().unwrap();
+    let objects = Objects::new(&store.path().join("objects"));
+    let invalid = json!({"schema": FACTS_MANIFEST_SCHEMA, "demand": {"flow": "yes"}});
+    let name = objects.put(invalid.to_string().as_bytes()).unwrap();
+    let error = records_in_manifest(store.path(), &name).unwrap_err();
+    assert!(error.contains("invalid facts demand"), "{error}");
+}
+
+#[test]
 fn another_build_or_demand_reads_none_of_them() {
     let store = tempfile::tempdir().unwrap();
     let document = document(&example());
