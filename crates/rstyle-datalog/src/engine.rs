@@ -667,28 +667,65 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_store_manifest_answers_as_cpg_documents_do_or_refuses() {
-        use rstyle_core::cpg::records::Demand;
+    fn taint_store(label: &str, demand: rstyle_core::cpg::records::Demand) -> (PathBuf, String) {
         use rstyle_core::cpg::store::facts::FunctionFacts;
 
         let path = fixture("taint-go.cpg.json");
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let document = rstyle_core::cpg::layout::bundle(vec![value]).unwrap();
-        let store =
-            std::env::temp_dir().join(format!("rstyle-datalog-store-{}", std::process::id()));
+        let store = std::env::temp_dir().join(format!(
+            "rstyle-datalog-store-{label}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&store);
         fs::create_dir_all(&store).unwrap();
+        let facts = FunctionFacts::new(&store, "test-build", demand, false);
+        facts.records(&document, Some("sha256:taint-go")).unwrap();
+        let manifest = facts.finish().unwrap().manifest;
+        (store, manifest)
+    }
+
+    #[test]
+    fn basic_store_rejects_optional_analyses() {
+        let (store, lean_manifest) = taint_store("basic", Default::default());
+        let functions = ["fn_def(F, _, _, _, _, _, _, _)"];
+        let direct_fns =
+            CpgEngine::from_paths_for_queries(&[fixture("taint-go.cpg.json")], &functions).unwrap();
+        let rows =
+            |engine: &CpgEngine, rule: &str| engine.run(rule).unwrap().tables[0].rows.clone();
+        for query in [
+            crate::TAINT_FLOW_DL,
+            crate::IGNORED_RESULT_DL,
+            "pdg_node(F, N, K, _, _, _)",
+            "flow_ctrl_dep(F, A, B, C)",
+        ] {
+            let error =
+                CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[query])
+                    .err()
+                    .unwrap();
+            assert!(error.contains("does not guarantee"), "{error}");
+        }
+        let lean_schema =
+            CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[]).unwrap();
+        assert!(lean_schema.run(crate::TAINT_FLOW_DL).is_err());
+        let basic =
+            CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &functions).unwrap();
+        fs::remove_dir_all(store).unwrap();
+        assert_eq!(rows(&basic, functions[0]), rows(&direct_fns, functions[0]));
+    }
+
+    #[test]
+    fn a_store_manifest_answers_as_cpg_documents_do_or_refuses() {
+        use rstyle_core::cpg::records::Demand;
+        let path = fixture("taint-go.cpg.json");
         let demand = Demand {
             graphs: true,
             bounds: false,
             flow: true,
             defects: true,
         };
-        let facts = FunctionFacts::new(&store, "test-build", demand, false);
-        facts.records(&document, Some("sha256:taint-go")).unwrap();
-        let manifest = facts.finish().unwrap().manifest;
+        let (store, manifest) = taint_store("full", demand);
         let kept = [crate::TAINT_FLOW_DL, crate::IGNORED_RESULT_DL];
 
         let cached = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &kept).unwrap();
@@ -704,29 +741,7 @@ mod tests {
         let refused =
             CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[crate::DEAD_STORE_DL])
                 .err();
-        let lean = FunctionFacts::new(&store, "test-build", Demand::default(), false);
-        lean.records(&document, Some("sha256:taint-go")).unwrap();
-        let lean_manifest = lean.finish().unwrap().manifest;
-        for query in [
-            kept[0],
-            kept[1],
-            "pdg_node(F, N, K, _, _, _)",
-            "flow_ctrl_dep(F, A, B, C)",
-        ] {
-            let error =
-                CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[query])
-                    .err()
-                    .unwrap();
-            assert!(error.contains("does not guarantee"), "{error}");
-        }
-        let lean_schema =
-            CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[]).unwrap();
-        assert!(lean_schema.run(kept[0]).is_err());
-        let basic =
-            CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &functions).unwrap();
         fs::remove_dir_all(store).unwrap();
-        assert_eq!(rows(&basic, functions[0]), rows(&direct_fns, functions[0]));
-
         assert_eq!(rows(&cached, kept[0]), rows(&direct, kept[0]));
         assert_eq!(rows(&cached, kept[1]), rows(&direct, kept[1]));
         assert_eq!(rows(&cached, kept[0]).len(), 5);
