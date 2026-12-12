@@ -5,6 +5,8 @@ use super::source::Sources;
 use super::tree::{self, Body};
 use crate::complexity::{Kind, Node as Construct};
 use crate::facts::GuardClause;
+use std::cell::LazyCell;
+use std::collections::HashSet;
 
 /// Generated code counts once, at its outermost node.
 pub fn statements(body: &Body<'_>) -> Result<usize, String> {
@@ -57,26 +59,41 @@ pub fn top_statements(body: &Body<'_>) -> Result<usize, String> {
 /// holds something to bring out. How much is enough is a project's to say. An `else if` is left
 /// alone, since it can't return early without restructuring the chain it's in.
 pub fn guard_clauses(body: &Body<'_>, sources: &Sources<'_>) -> Result<Vec<GuardClause>, String> {
-    let function = body.function;
+    let branches = body
+        .function
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::If);
+    let alternatives = LazyCell::new(|| {
+        branches
+            .clone()
+            .filter_map(|parent| parent.children.get(2))
+            .collect::<HashSet<_>>()
+    });
     let is_else_if = |node: &Node| {
-        let otherwise = |parent: &Node| parent.children.get(2) == Some(&node.id);
-        let ifs = function.nodes.iter().filter(|n| n.kind == NodeKind::If);
-        ifs.into_iter().any(otherwise)
+        // A bounded scan avoids allocating a set for small functions.
+        if body.function.nodes.len() <= 32 {
+            return branches
+                .clone()
+                .any(|p| p.children.get(2) == Some(&node.id));
+        }
+        alternatives.contains(&node.id)
     };
-
     let mut found = Vec::new();
-    for node in function.nodes.iter().filter(|n| n.kind == NodeKind::If) {
-        let [_, nested, otherwise] = body.children(node)?[..] else {
+    for node in branches.clone() {
+        let [_, nested, otherwise] = node.children.as_slice() else {
             continue;
         };
+        let nested = body.node(nested)?;
+        let otherwise = body.node(otherwise)?;
         let written = [node, nested, otherwise]
             .iter()
             .all(|n| !tree::generated(n));
         if written
-            && !is_else_if(node)
             && !nested.children.is_empty()
             && only_returns(body, otherwise)?
             && !only_returns(body, nested)?
+            && !is_else_if(node)
         {
             found.push(GuardClause {
                 line: tree::line(sources, node)?,

@@ -227,8 +227,9 @@ fn restore(capture: &Capture, cargo: &[u8], previous: Option<&Index>) -> Result<
     let artifacts = super::cargo_artifacts(cargo)?;
     let mut units = Vec::new();
 
+    let index = super::ArtifactIndex::new(&capture.plan);
     for artifact in &artifacts {
-        let Some(target) = super::selected_artifact(capture, artifact) else {
+        let Some(target) = index.selected(artifact) else {
             continue;
         };
         if artifact["fresh"] != true {
@@ -241,7 +242,7 @@ fn restore(capture: &Capture, cargo: &[u8], previous: Option<&Index>) -> Result<
     }
 
     for unit in units {
-        materialize(capture, unit)?;
+        materialize(capture, unit, &index)?;
     }
     Ok(true)
 }
@@ -258,10 +259,16 @@ fn previous_entry<'a>(
         .find(|entry| entry.unit.target == *target && same_artifact(&entry.artifact, artifact))
 }
 
-fn materialize(capture: &Capture, original: &Unit) -> Result<Unit, String> {
+// rstyle-allow(side_effect_density): IO boundary copies the saved snapshot and publishes its ledger.
+fn materialize(
+    capture: &Capture,
+    original: &Unit,
+    index: &super::ArtifactIndex<'_>,
+) -> Result<Unit, String> {
     let unit = reused_unit(capture, original)?;
     copy_snapshot(original, &unit)?;
-    super::publish_ledger(&capture.plan, &capture.directory, &unit)?;
+    let path = super::ledger::indexed_path(index, &capture.directory, &unit.target, unit.test)?;
+    super::write_ledger(&path, &unit)?;
     Ok(unit)
 }
 
@@ -351,14 +358,17 @@ fn finished(
     previous: Option<&Index>,
 ) -> Result<Option<Vec<Entry>>, String> {
     let mut entries = Vec::new();
+    let index = super::ArtifactIndex::new(&capture.plan);
     for artifact in super::reported_artifacts(cargo) {
-        let Some(target) = super::selected_artifact(capture, &artifact) else {
+        let Some(target) = index.selected(&artifact) else {
             continue;
         };
-        let unit = match super::ledger_unit(capture, &artifact, target) {
+        let unit = match super::ledger_unit(capture, &artifact, target, &index) {
             Ok(unit) => unit,
             Err(_) => match previous_entry(previous, target, &artifact) {
-                Some(entry) if artifact["fresh"] == true => materialize(capture, &entry.unit)?,
+                Some(entry) if artifact["fresh"] == true => {
+                    materialize(capture, &entry.unit, &index)?
+                }
                 _ => return Ok(None),
             },
         };
@@ -380,8 +390,9 @@ fn persist_index(path: PathBuf, index: &Index) -> Result<(), String> {
 
 fn entries(capture: &Capture, cargo: &[u8]) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
+    let index = super::ArtifactIndex::new(&capture.plan);
     for artifact in super::cargo_artifacts(cargo)? {
-        let Some(target) = super::selected_artifact(capture, &artifact) else {
+        let Some(target) = index.selected(&artifact) else {
             continue;
         };
         let unit = capture

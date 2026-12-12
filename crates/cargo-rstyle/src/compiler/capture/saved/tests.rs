@@ -244,3 +244,52 @@ fn runtime_bound_capture_capability_must_match_the_saved_unit() {
     fixture.plan.compiler_runtime_bounds = false;
     assert!(fixture.load().is_err());
 }
+
+#[test]
+fn indexed_artifacts_distinguish_sources_and_keep_the_first_target() {
+    let mut fixture = Fixture::new();
+    let original = fixture.plan.targets[0].clone();
+    let other = Target {
+        source: "/sample/other.rs".into(),
+        ..original.clone()
+    };
+    fixture.plan.targets.insert(0, other);
+    fixture.plan.targets.push(Target {
+        test: false,
+        ..original.clone()
+    });
+    let index = ArtifactIndex::new(&fixture.plan);
+    let artifact = &fixture.cargo[0];
+    let selected = index.selected(artifact).unwrap();
+    assert!(std::ptr::eq(selected, &fixture.plan.targets[1]));
+    let root = fixture.directory.path();
+    assert_eq!(
+        ledger::indexed_path(&index, root, selected, false),
+        ledger::path(&fixture.plan, root, selected, false)
+    );
+    let mut changed = artifact.clone();
+    changed["features"] = json!(["extra"]);
+    assert!(index.selected(&changed).is_none());
+    changed["target"]["src_path"] = json!("/sample/other.rs");
+    assert!(index.selected(&changed).is_none());
+    assert!(index.target(&fixture.cargo[1]).is_none());
+}
+
+#[test]
+fn indexed_ledgers_reject_duplicate_descriptors_and_wrong_schema() {
+    let mut fixture = Fixture::new();
+    let target = fixture.plan.targets[0].clone();
+    let root = fixture.directory.path();
+    fixture.plan.targets.push(target.clone());
+    let indexed =
+        |plan: &Plan| ledger::indexed_path(&ArtifactIndex::new(plan), root, &target, true);
+    assert_eq!(
+        indexed(&fixture.plan).unwrap_err(),
+        ledger::path(&fixture.plan, root, &target, true).unwrap_err()
+    );
+    fixture.plan.ledger_schema.clear();
+    assert_eq!(
+        indexed(&fixture.plan).unwrap_err(),
+        ledger::path(&fixture.plan, root, &target, true).unwrap_err()
+    );
+}

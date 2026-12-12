@@ -157,13 +157,16 @@ fn an_if_a_lowering_wrote_has_no_author_to_tell() {
 
 #[test]
 fn an_else_if_can_not_return_early_on_its_own() {
-    let found = with_root(|nodes| {
-        let inner = nodes.if_node("inner", &If::default());
-        let condition = nodes.add("outer.c", "literal", &[]);
-        let nested = nodes.block("outer.then", &["call", "call"]);
-        nodes.add("outer", "if", &[condition, nested, inner])
-    });
-    assert!(found.is_empty(), "{found:?}");
+    // Exercise both the small-body scan and the index with the child first.
+    for statements in [2, 32] {
+        let found = with_root(|nodes| {
+            let inner = nodes.if_node("inner", &If::default());
+            let condition = nodes.add("outer.c", "literal", &[]);
+            let nested = nodes.block("outer.then", &vec!["call"; statements]);
+            nodes.add("outer", "if", &[condition, nested, inner])
+        });
+        assert!(found.is_empty(), "{found:?}");
+    }
 }
 
 #[test]

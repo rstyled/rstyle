@@ -130,15 +130,12 @@ fn target_agrees(target: &Target, unit: &Value) -> bool {
 }
 
 fn check_artifacts(plan: &Plan, records: &[Value]) -> Result<(), String> {
+    let index = ArtifactIndex::new(plan);
     for record in records {
-        if !plan
-            .targets
-            .iter()
-            .any(|target| matches_artifact(record, target))
-        {
+        let Some(target) = index.target(record) else {
             continue;
-        }
-        if !plan.planned_units().any(|unit| {
+        };
+        if !index.planned(target).iter().any(|unit| {
             unit["pkg_id"] == record["package_id"] && unit["target"] == record["target"]
         }) {
             return Err("Saved Cargo artifact target disagrees with selected roots".into());

@@ -8,15 +8,19 @@ pub(super) const SCHEMA: &str = "rstyle.capture-ledger/2";
 struct TargetId(u32);
 
 fn target_id(plan: &Plan, target: &Target) -> Result<TargetId, String> {
+    lookup(plan, target, plan.targets.iter().enumerate())
+}
+
+fn lookup<'a>(
+    plan: &Plan,
+    target: &Target,
+    candidates: impl Iterator<Item = (usize, &'a Target)>,
+) -> Result<TargetId, String> {
     if plan.ledger_schema != SCHEMA {
         return Err("Unsupported capture ledger schema".into());
     }
 
-    let mut matches = plan
-        .targets
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| *entry == target);
+    let mut matches = candidates.filter(|(_, entry)| *entry == target);
     let (index, _) = matches
         .next()
         .ok_or("Capture target is absent from frozen plan")?;
@@ -35,9 +39,23 @@ pub(in crate::compiler) fn path(
     target: &Target,
     test: bool,
 ) -> Result<PathBuf, String> {
-    let id = target_id(plan, target)?;
+    Ok(filename(root, target_id(plan, target)?, test))
+}
+
+pub(super) fn indexed_path(
+    index: &super::ArtifactIndex<'_>,
+    root: &Path,
+    target: &Target,
+    test: bool,
+) -> Result<PathBuf, String> {
+    let candidates = index.candidates(&target.package, &target.name);
+    let id = lookup(index.plan, target, candidates)?;
+    Ok(filename(root, id, test))
+}
+
+fn filename(root: &Path, id: TargetId, test: bool) -> PathBuf {
     let mode = if test { "test" } else { "check" };
-    Ok(root.join(format!("unit-t{}-{mode}.json", id.0)))
+    root.join(format!("unit-t{}-{mode}.json", id.0))
 }
 
 #[cfg(test)]

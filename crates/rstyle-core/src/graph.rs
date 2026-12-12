@@ -21,7 +21,7 @@ use crate::suppress;
 use crate::wording::{Message, Wording};
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 /// Source-independent owner facts read by graph construction and propagation.
@@ -98,17 +98,36 @@ impl Graph {
     /// caller's own events already account for it.
     pub fn add_open_calls(&self, direct: &mut [Vec<Effect>]) {
         for (effects, open) in direct.iter_mut().zip(&self.open) {
+            if open.len() > 8 {
+                add_many_open_calls(effects, open);
+                continue;
+            }
             for call in open {
                 if effects.iter().all(|effect| effect.label != call.callee) {
-                    effects.push(Effect {
-                        kind: EffectKind::Unknown,
-                        label: call.callee.clone(),
-                        line: call.line,
-                        via: None,
-                    });
+                    effects.push(unknown_call(call));
                 }
             }
         }
+    }
+}
+
+/// Index labels only for longer lists. Keep the first call line and encounter order.
+fn add_many_open_calls(effects: &mut Vec<Effect>, open: &[OpenCall]) {
+    let mut seen = HashSet::with_capacity(effects.len() + open.len());
+    seen.extend(effects.iter().map(|effect| effect.label.as_str()));
+    let missing: Vec<_> = open
+        .iter()
+        .filter(|call| seen.insert(call.callee.as_str()))
+        .collect();
+    effects.extend(missing.into_iter().map(unknown_call));
+}
+
+fn unknown_call(call: &OpenCall) -> Effect {
+    Effect {
+        kind: EffectKind::Unknown,
+        label: call.callee.clone(),
+        line: call.line,
+        via: None,
     }
 }
 
@@ -422,6 +441,31 @@ mod tests {
         graph.add_open_calls(&mut direct);
 
         assert_eq!(direct, [vec![unknown("krate::Read::read")]]);
+    }
+
+    #[test]
+    fn many_open_calls_keep_the_first_line_and_existing_effects() {
+        let calls = ["z", "a", "a", "b", "z", "c", "b", "a", "d", "c"];
+        let open = calls
+            .iter()
+            .enumerate()
+            .map(|(line, label)| OpenCall {
+                line,
+                callee: (*label).into(),
+            })
+            .collect();
+        let graph = Graph {
+            open: vec![open],
+            ..Graph::default()
+        };
+        let mut direct = [vec![unknown("b")]];
+        graph.add_open_calls(&mut direct);
+        graph.add_open_calls(&mut direct);
+        let actual: Vec<_> = direct[0]
+            .iter()
+            .map(|e| (e.label.as_str(), e.line))
+            .collect();
+        assert_eq!(actual, [("b", 5), ("z", 0), ("a", 1), ("c", 5), ("d", 8)]);
     }
 
     #[test]

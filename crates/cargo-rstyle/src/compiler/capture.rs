@@ -1,5 +1,7 @@
 //! Isolated Cargo compilation and an explicit compiler-unit ledger.
+mod artifacts;
 pub(super) mod associations;
+use artifacts::ArtifactIndex;
 mod build_lane;
 pub(super) mod ledger;
 mod owner_reuse;
@@ -633,24 +635,30 @@ fn save_logs(capture: &Capture, output: &std::process::Output) -> Result<(), Str
 // rstyle-allow(side_effect_density): IO boundary: reads each unit's ledger
 fn reconcile(capture: &mut Capture, cargo: &[u8]) -> Result<(), String> {
     let artifacts = cargo_artifacts(cargo)?;
+    let index = ArtifactIndex::new(&capture.plan);
     for artifact in &artifacts {
-        let Some(target) = selected_artifact(capture, artifact) else {
+        let Some(target) = index.selected(artifact) else {
             continue;
         };
-        let unit = ledger_unit(capture, artifact, target)?;
+        let unit = ledger_unit(capture, artifact, target, &index)?;
         capture.units.push(unit);
     }
-    check_expected(capture);
+    check_expected(&index, &capture.units, &mut capture.failures);
     Ok(())
 }
 
 /// The unit Cargo reports as `artifact`, as its ledger in this run records it.
-fn ledger_unit(capture: &Capture, artifact: &Value, target: &Target) -> Result<Unit, String> {
-    verify_planned_context(capture, artifact, target)?;
+fn ledger_unit(
+    capture: &Capture,
+    artifact: &Value,
+    target: &Target,
+    index: &ArtifactIndex<'_>,
+) -> Result<Unit, String> {
+    verify_planned_context(index, artifact, target)?;
     let test = artifact["profile"]["test"]
         .as_bool()
         .ok_or("missing artifact test context")?;
-    let unit_path = ledger::path(&capture.plan, &capture.directory, target, test)?;
+    let unit_path = ledger::indexed_path(index, &capture.directory, target, test)?;
     let unit: Unit = read_json(&unit_path)?;
     if &unit.target != target
         || unit.compiler_runtime_bounds != capture.plan.compiler_runtime_bounds
@@ -685,25 +693,13 @@ fn cargo_artifacts(cargo: &[u8]) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn selected_artifact<'a>(capture: &'a Capture, artifact: &Value) -> Option<&'a Target> {
-    capture
-        .plan
-        .targets
-        .iter()
-        .find(|t| matches_artifact(artifact, t))
-        .filter(|target| intended_artifact(capture, artifact, target))
-}
-
 fn verify_planned_context(
-    capture: &Capture,
+    index: &ArtifactIndex<'_>,
     artifact: &Value,
     target: &Target,
 ) -> Result<(), String> {
-    let agrees = capture.plan.planned_units().any(|unit| {
-        unit["pkg_id"] == target.package
-            && unit["target"]["src_path"] == target.source.to_string_lossy().as_ref()
-            && unit["target"]["name"] == target.name
-            && unit["features"] == artifact["features"]
+    let agrees = index.planned(target).iter().any(|unit| {
+        unit["features"] == artifact["features"]
             && [
                 "opt_level",
                 "debuginfo",
@@ -720,37 +716,25 @@ fn verify_planned_context(
     Ok(())
 }
 
-fn matches_artifact(artifact: &Value, target: &Target) -> bool {
-    artifact["reason"] == "compiler-artifact"
-        && artifact["package_id"] == target.package
-        && artifact["target"]["src_path"] == target.source.to_string_lossy().as_ref()
-        && artifact["target"]["name"] == target.name
-}
-
-pub(in crate::compiler) fn check_expected(capture: &mut Capture) {
-    for target in &capture.plan.targets {
-        let expected = capture
-            .plan
-            .planned_units()
-            .filter(|u| {
-                u["pkg_id"] == target.package
-                    && u["target"]["src_path"] == target.source.to_string_lossy().as_ref()
-                    && u["target"]["name"] == target.name
-            })
-            .count();
-        let observed = capture
-            .units
-            .iter()
-            .filter(|u| u.target.package == target.package && u.target.source == target.source)
-            .count();
+fn check_expected(index: &ArtifactIndex<'_>, units: &[Unit], failures: &mut Vec<String>) {
+    let mut counts = std::collections::HashMap::new();
+    for unit in units {
+        *counts
+            .entry((&unit.target.package, &unit.target.source))
+            .or_insert(0usize) += 1;
+    }
+    for target in &index.plan.targets {
+        let expected = index.planned(target).len();
+        let observed = counts
+            .get(&(&target.package, &target.source))
+            .copied()
+            .unwrap_or_default();
         if expected != observed {
-            capture.failures.push(format!("compilation-unit inventory mismatch {}:{}: expected {expected}, observed {observed}", target.package, target.name));
+            failures.push(format!("compilation-unit inventory mismatch {}:{}: expected {expected}, observed {observed}", target.package, target.name));
         }
     }
-    if capture.units.is_empty() {
-        capture
-            .failures
-            .push("selection produced no captured Rust compilation units".into());
+    if units.is_empty() {
+        failures.push("selection produced no captured Rust compilation units".into());
     }
 }
 
@@ -926,8 +910,11 @@ fn stored_files(unit: &Unit) -> Result<Vec<String>, String> {
 
 fn publish_ledger(plan: &Plan, root: &Path, unit: &Unit) -> Result<(), String> {
     let path = ledger::path(plan, root, &unit.target, unit.test)?;
+    write_ledger(&path, unit)
+}
 
-    let file = reserve_ledger(&path)?;
+fn write_ledger(path: &Path, unit: &Unit) -> Result<(), String> {
+    let file = reserve_ledger(path)?;
     serde_json::to_writer(file, unit).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -948,36 +935,25 @@ fn read_artifact(directory: &Path, file: String) -> Result<Artifact, String> {
     })
 }
 
-fn intended_artifact(capture: &Capture, artifact: &Value, target: &Target) -> bool {
-    let linked = artifact["filenames"].as_array().is_some_and(|files| {
-        files.iter().any(|file| {
-            file.as_str()
-                .is_some_and(|name| Path::new(name).extension().is_none_or(|ext| ext != "rmeta"))
-        })
-    });
-
-    let features = artifact["features"].as_array().cloned().unwrap_or_default();
-    intended_mode(&capture.plan, target, linked, &features)
-}
-
 fn intended_invocation(plan: &Plan, target: &Target, invocation: &[String]) -> bool {
     let linked = flag_value(invocation, "--emit")
         .is_some_and(|emit| emit.split(',').any(|kind| kind == "link"));
 
     let features = invocation_features(invocation);
-    intended_mode(plan, target, linked, &features)
-}
 
-fn intended_mode(plan: &Plan, target: &Target, linked: bool, features: &[Value]) -> bool {
     plan.planned_units().any(|unit| {
         unit["pkg_id"] == target.package
             && unit["target"]["src_path"] == target.source.to_string_lossy().as_ref()
             && unit["target"]["name"] == target.name
-            && unit["features"]
-                .as_array()
-                .is_some_and(|expected| expected == features)
-            && ((unit["mode"] == "check" && !linked) || (unit["mode"] == "build" && linked))
+            && intended_mode(unit, linked, &features)
     })
+}
+
+fn intended_mode(unit: &Value, linked: bool, features: &[Value]) -> bool {
+    unit["features"]
+        .as_array()
+        .is_some_and(|expected| expected == features)
+        && ((unit["mode"] == "check" && !linked) || (unit["mode"] == "build" && linked))
 }
 
 pub(in crate::compiler) fn invocation_features(invocation: &[String]) -> Vec<Value> {
