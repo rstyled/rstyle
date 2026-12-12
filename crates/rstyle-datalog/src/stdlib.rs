@@ -28,6 +28,7 @@ macro_rules! define_stdlib {
 define_stdlib! {
     ("calls_direct", "(Caller, Callee) — direct workspace call or resolved higher-order callback", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
     ("reaches", "(Caller, Callee) — transitive call + callback reachability", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
+    ("reaches_ext", "(Fn, ExtCallee) — transitive reachability to an external library call", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
     ("reaches_effect", "(Fn, Kind, OriginFn, Detail, Line) — direct or transitive reachability to an effect", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
     ("reaches_mutation", "(Fn, OriginFn, Root, FieldPath, Line) — direct or transitive reachability to an escaping mutation", EmitLayers::FN_DETAILS | EmitLayers::CALLBACKS),
     ("pdg_data_reaches", "(Fn, FromIdx, ToIdx) — transitive intra-procedural PDG data dependence", EmitLayers::PDG),
@@ -47,6 +48,13 @@ calls_direct(Caller, Callee) :- callback_edge(Caller, _, Callee, _).
 % Transitive call + callback closure.
 reaches(A, B) :- calls_direct(A, B).
 reaches(A, C) :- calls_direct(A, B), reaches(B, C).
+
+% Direct or transitive reachability to an external library call.
+reaches_ext(Fn, ExtCallee) :-
+    ext_call(Fn, ExtCallee, _, _, _).
+reaches_ext(Caller, ExtCallee) :-
+    reaches(Caller, Fn),
+    ext_call(Fn, ExtCallee, _, _, _).
 
 % Direct or transitive reachability to any compiler/library-classified effect.
 reaches_effect(Fn, Kind, Fn, Detail, Line) :-

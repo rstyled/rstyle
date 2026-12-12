@@ -123,6 +123,22 @@ mod tests {
     }
 
     #[test]
+    fn go_reaches_ext_finds_direct_and_transitive_external_calls() {
+        let engine = load_fixtures(&["taint-http-go.cpg.json"]);
+        let report = engine.run("reaches_ext(Fn, ExtCallee)").unwrap();
+        let rows = &report.tables[0].rows;
+        let has_direct = rows.iter().any(|r| {
+            matches!(r.as_slice(),
+                [Cell::Str(f), Cell::Str(x)] if f == "go::fx.parameterized" && x == "(*database/sql.DB).Exec")
+        });
+        let has_transitive = rows.iter().any(|r| {
+            matches!(r.as_slice(),
+                [Cell::Str(f), Cell::Str(x)] if f == "go::fx.handler" && x == "io.ReadAll")
+        });
+        assert!(has_direct && has_transitive);
+    }
+
+    #[test]
     fn go_pdg_data_and_control_dependence_queries() {
         let engine = load_fixtures(&["errors-go.cpg.json"]);
         let data = engine.run(PARAM_FLOW_QUERY).unwrap();
