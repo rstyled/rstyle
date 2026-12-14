@@ -207,6 +207,8 @@ fn cli_batches_multiple_queries_in_one_load() {
         &dl_str,
         "-q",
         "unit(U, L, _, _)",
+        "-q",
+        "fn_def(_, Name, File, _, _, _, _, _)",
         "--json",
         &f,
     ]);
@@ -214,10 +216,11 @@ fn cli_batches_multiple_queries_in_one_load() {
     assert!(ok, "batch failed: {stdout}");
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let arr = parsed.as_array().expect("multi-source JSON array");
-    assert_eq!(arr.len(), 3);
+    assert_eq!(arr.len(), 4);
     assert_eq!(arr[0]["rule"], "taint_flow");
     assert_eq!(arr[1]["rule"], dl_str);
-    assert_eq!(arr[2]["rule"], "query");
+    assert_eq!(arr[2]["rule"], "query#1");
+    assert_eq!(arr[3]["rule"], "query#2");
 }
 
 #[test]
@@ -226,6 +229,16 @@ fn cli_filters_only_file_before_limit() {
     let (ok_match, out_match, _) = run_cli(&[
         "--rule",
         "taint_flow",
+        "--only-file",
+        "sub/a.go",
+        "--limit",
+        "10",
+        "--json",
+        &f,
+    ]);
+    let (ok_file_col, out_file_col, _) = run_cli(&[
+        "-q",
+        "fn_def(_, Name, File, _, _, _, _, _)",
         "--only-file",
         "a.go",
         "--limit",
@@ -243,9 +256,11 @@ fn cli_filters_only_file_before_limit() {
         "--json",
         &f,
     ]);
-    assert!(ok_match && ok_miss);
+    assert!(ok_match && ok_file_col && ok_miss);
     let matched: serde_json::Value = serde_json::from_str(&out_match).unwrap();
+    let file_col: serde_json::Value = serde_json::from_str(&out_file_col).unwrap();
     let missed: serde_json::Value = serde_json::from_str(&out_miss).unwrap();
     assert!(!matched["tables"][0]["rows"].as_array().unwrap().is_empty());
+    assert!(!file_col["tables"][0]["rows"].as_array().unwrap().is_empty());
     assert!(missed["tables"][0]["rows"].as_array().unwrap().is_empty());
 }

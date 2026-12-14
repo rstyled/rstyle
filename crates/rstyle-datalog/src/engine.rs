@@ -858,6 +858,9 @@ mod tests {
         }
         assert_eq!(rows(&stored, crate::DEAD_STORE_DL).len(), 1);
         assert_eq!(stored.documents_loaded(), 1);
+        let empty = manifest(serde_json::json!([]));
+        let empty_engine = CpgEngine::from_store_manifest_for_queries(&store, &empty, &[]).unwrap();
+        assert_eq!(empty_engine.documents_loaded(), 0);
         let schema = CpgEngine::from_store_manifest_for_queries(&store, &run, &[]).unwrap();
         assert!(schema.format_schema().starts_with("Loaded 1 document(s)"));
 

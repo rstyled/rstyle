@@ -605,9 +605,14 @@ version = "0.1.0"
 dependencies = [
  "datafox",
  "rstyle-core",
+ "rstyle-datalog-defs",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "rstyle-datalog-defs"
+version = "0.1.0"
 
 [[package]]
 name = "rstyle-driver"

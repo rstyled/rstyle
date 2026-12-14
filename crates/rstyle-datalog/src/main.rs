@@ -532,4 +532,14 @@ mod tests {
         assert!(resolve_rules("all,dead_store").is_err());
         assert!(resolve_rules("taint,taint_flow").is_err());
     }
+
+    #[test]
+    fn path_matches_filter_handles_exact_and_either_side_suffix() {
+        let f = vec!["src/a.go".to_owned()];
+        assert!(path_matches_filter("./src/a.go", &f));
+        assert!(path_matches_filter("pkg/src/a.go", &f));
+        assert!(path_matches_filter("a.go", &f));
+        assert!(!path_matches_filter("other/b.go", &f));
+        assert!(!path_matches_filter("extra_a.go", &f));
+    }
 }
