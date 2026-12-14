@@ -250,17 +250,29 @@ fn cli_filters_only_file_before_limit() {
         "--rule",
         "taint_flow",
         "--only-file",
+        "./",
+        "--only-file",
         "does-not-exist.go",
         "--limit",
         "10",
         "--json",
         &f,
     ]);
-    assert!(ok_match && ok_file_col && ok_miss);
+    let (ok_unscoped, out_unscoped, _) = run_cli(&[
+        "-q",
+        "unit(U, L, _, _)",
+        "--only-file",
+        "does-not-exist.go",
+        "--json",
+        &f,
+    ]);
+    assert!(ok_match && ok_file_col && ok_miss && ok_unscoped);
     let matched: serde_json::Value = serde_json::from_str(&out_match).unwrap();
     let file_col: serde_json::Value = serde_json::from_str(&out_file_col).unwrap();
     let missed: serde_json::Value = serde_json::from_str(&out_miss).unwrap();
+    let unscoped: serde_json::Value = serde_json::from_str(&out_unscoped).unwrap();
     assert!(!matched["tables"][0]["rows"].as_array().unwrap().is_empty());
     assert!(!file_col["tables"][0]["rows"].as_array().unwrap().is_empty());
     assert!(missed["tables"][0]["rows"].as_array().unwrap().is_empty());
+    assert!(!unscoped["tables"][0]["rows"].as_array().unwrap().is_empty());
 }

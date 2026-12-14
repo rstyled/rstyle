@@ -865,10 +865,12 @@ mod tests {
         assert!(schema.format_schema().starts_with("Loaded 1 document(s)"));
 
         let unread = objects.put(b"RSPACK").unwrap();
+        let bad_pack = objects.put(b"not-a-pack").unwrap();
         for (manifest, reason) in [
             (unread.clone(), "is not a manifest:"),
             (manifest(serde_json::json!(null)), "lists its units"),
             (manifest(serde_json::json!([{}])), "names its pack"),
+            (manifest(serde_json::json!([{"pack": bad_pack}])), "pack"),
         ] {
             let refused = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[]);
             let error = refused.err().unwrap_or_default();
