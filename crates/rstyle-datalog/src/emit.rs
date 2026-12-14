@@ -219,6 +219,7 @@ define_relations! {
 pub struct EmittedFacts {
     pub numbered: NumberedFacts,
     pub counts: BTreeMap<String, usize>,
+    pub fn_files: HashMap<String, String>,
     pub total_facts: usize,
     pub documents_loaded: usize,
     pub functions_loaded: usize,
@@ -234,6 +235,7 @@ pub(crate) enum Arg<'a> {
 pub(crate) struct Emitter {
     builder: NumberedFactsBuilder,
     counts: BTreeMap<&'static str, usize>,
+    fn_files: HashMap<String, String>,
     scratch: Vec<FactId>,
 }
 
@@ -242,8 +244,13 @@ impl Emitter {
         Self {
             builder: NumberedFactsBuilder::new(),
             counts: BTreeMap::new(),
+            fn_files: HashMap::new(),
             scratch: Vec::with_capacity(8),
         }
+    }
+
+    pub(crate) fn record_fn_file(&mut self, fn_id: &str, path: &str) {
+        self.fn_files.insert(fn_id.to_owned(), path.to_owned());
     }
 
     pub(crate) fn row(&mut self, relation: Rel, args: &[Arg<'_>]) {
@@ -262,6 +269,7 @@ impl Emitter {
         EmittedFacts {
             numbered: self.builder.finish(),
             counts,
+            fn_files: self.fn_files,
             total_facts,
             documents_loaded,
             functions_loaded,
@@ -613,6 +621,7 @@ fn emit_fn_details(emitter: &mut Emitter, facts: &FnFacts) {
 fn emit_fn_def(emitter: &mut Emitter, facts: &FnFacts) {
     let cyc = facts.complexity.as_ref().map_or(0, |m| m.cyclomatic as i64);
     let cog = facts.complexity.as_ref().map_or(0, |m| m.cognitive as i64);
+    emitter.record_fn_file(&facts.id, &facts.path);
     emitter.row(
         Rel::FnDef,
         &[

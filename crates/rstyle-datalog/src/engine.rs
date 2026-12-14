@@ -1,6 +1,6 @@
 //! Datafox evaluation engine over emitted Rstyle CPG facts + demand-driven stdlib.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use datafox::{
     Layered, Program, Query, Term, Value,
 };
 use rstyle_core::cpg::model::Document;
+use rstyle_core::cpg::store::{self, MANIFEST_SCHEMA, Objects};
 use serde::Serialize;
 
 use crate::emit::{
@@ -57,6 +58,7 @@ pub struct CpgEngine {
     layers: EmitLayers,
     storage: InMemoryStorage,
     counts: BTreeMap<String, usize>,
+    fn_files: HashMap<String, String>,
     total_facts: usize,
     documents_loaded: usize,
     packs_loaded: usize,
@@ -100,6 +102,7 @@ impl CpgEngine {
             layers,
             storage,
             counts: emitted.counts,
+            fn_files: emitted.fn_files,
             total_facts: emitted.total_facts,
             documents_loaded: if from_store {
                 0
@@ -138,21 +141,36 @@ impl CpgEngine {
         Self::from_paths_with_layers(paths, layers)
     }
 
-    /// Loads pre-derived records from one `rstyle --store` facts manifest. A source that reads a
-    /// relation the records don't hold is refused, never answered from an empty relation. Without
-    /// sources, every layer the records hold is emitted.
-    // rstyle-allow(side_effect_density): store input boundary: reads cached records and builds the engine
+    /// Loads a run kept by `rstyle --store`, named by either manifest it prints. A run's manifest
+    /// gives its CPG documents, which answer every query. A facts manifest gives each function's
+    /// derived facts, which load faster: a source that reads a relation of the document itself is
+    /// refused, never answered from an empty relation. Without sources, every layer the input
+    /// holds is emitted.
+    // rstyle-allow(side_effect_density): store input boundary: reads a manifest and builds the engine
     pub fn from_store_manifest_for_queries(
         store: &Path,
         manifest: &str,
         sources: &[&str],
     ) -> Result<Self, String> {
         let started = Instant::now();
+        let objects = Objects::new(&store.join("objects"));
+        let named: serde_json::Value = serde_json::from_slice(&objects.get(manifest)?)
+            .map_err(|error| format!("{manifest} is not a manifest: {error}"))?;
+        if named["schema"] == MANIFEST_SCHEMA {
+            let layers = match sources {
+                [] => EmitLayers::all(),
+                _ => layers_for_queries(sources)?,
+            };
+            let documents = run_documents(&objects, &named)?;
+            let mut engine = Self::from_documents_with_layers(&documents, layers)?;
+            engine.load_elapsed = started.elapsed();
+            return Ok(engine);
+        }
         let layers = layers_for_queries(sources)?;
         let missing = layers.document_only();
         if !missing.is_empty() {
             return Err(format!(
-                "a store manifest holds no {} facts: read them from CPG documents",
+                "a facts manifest holds no {} facts: pass the run's manifest to read its documents",
                 missing.join(", ")
             ));
         }
@@ -187,6 +205,10 @@ impl CpgEngine {
 
     pub fn counts(&self) -> &BTreeMap<String, usize> {
         &self.counts
+    }
+
+    pub fn fn_file(&self, fn_id: &str) -> Option<&str> {
+        self.fn_files.get(fn_id).map(String::as_str)
     }
 
     pub fn total_facts(&self) -> usize {
@@ -328,6 +350,50 @@ fn program_layers(program: &Program) -> EmitLayers {
         }
     }
     layers
+}
+
+/// Each unit document a run's manifest names, unpacked in parallel from the store's packs.
+fn run_documents(objects: &Objects, run: &serde_json::Value) -> Result<Vec<Document>, String> {
+    let units = run["units"]
+        .as_array()
+        .ok_or("a run manifest lists its units")?;
+    let packs: Vec<&str> = units
+        .iter()
+        .map(|unit| {
+            unit["pack"]
+                .as_str()
+                .ok_or_else(|| "a run manifest's unit names its pack".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    if packs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(packs.len());
+    let chunk_size = packs.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = packs
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|pack| {
+                            rstyle_core::cpg::layout::bundle(vec![store::unpack(
+                                &objects.get(pack)?,
+                            )?])
+                        })
+                        .collect::<Result<Vec<_>, String>>()
+                })
+            })
+            .collect();
+        let mut docs = Vec::with_capacity(packs.len());
+        for handle in handles {
+            docs.extend(handle.join().expect("unpack worker")?);
+        }
+        Ok(docs)
+    })
 }
 
 fn layers_for_queries(sources: &[&str]) -> Result<EmitLayers, String> {
@@ -755,9 +821,62 @@ mod tests {
         assert_eq!(
             refused.as_deref(),
             Some(
-                "a store manifest holds no flow_write, flow_unreliable_sym facts: read them from CPG documents"
+                "a facts manifest holds no flow_write, flow_unreliable_sym facts: pass the run's manifest to read its documents"
             )
         );
+    }
+
+    #[test]
+    fn a_run_manifest_answers_every_rule_as_its_cpg_documents_do() {
+        let path = fixture("taint-go.cpg.json");
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let bundled = serde_json::to_value(rstyle_core::cpg::layout::bundle(vec![value]).unwrap());
+        let store = std::env::temp_dir().join(format!("rstyle-datalog-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&store);
+        let objects = Objects::new(&store.join("objects"));
+        let pack = objects
+            .put(&store::pack(&bundled.unwrap(), 3).unwrap().bytes)
+            .unwrap();
+        let manifest = |units: serde_json::Value| {
+            let manifest = serde_json::json!({"schema": MANIFEST_SCHEMA, "units": units});
+            objects.put(manifest.to_string().as_bytes()).unwrap()
+        };
+        let run = manifest(serde_json::json!([{ "pack": pack }]));
+        let rules = [
+            crate::TAINT_FLOW_DL,
+            crate::IGNORED_RESULT_DL,
+            crate::DEAD_STORE_DL,
+        ];
+
+        let stored = CpgEngine::from_store_manifest_for_queries(&store, &run, &rules).unwrap();
+        let direct = CpgEngine::from_paths_for_queries(&[path], &rules).unwrap();
+        let rows =
+            |engine: &CpgEngine, rule: &str| engine.run(rule).unwrap().tables[0].rows.clone();
+        for rule in rules {
+            assert_eq!(rows(&stored, rule), rows(&direct, rule));
+        }
+        assert_eq!(rows(&stored, crate::DEAD_STORE_DL).len(), 1);
+        assert_eq!(stored.documents_loaded(), 1);
+        let empty = manifest(serde_json::json!([]));
+        let empty_engine = CpgEngine::from_store_manifest_for_queries(&store, &empty, &[]).unwrap();
+        assert_eq!(empty_engine.documents_loaded(), 0);
+        let schema = CpgEngine::from_store_manifest_for_queries(&store, &run, &[]).unwrap();
+        assert!(schema.format_schema().starts_with("Loaded 1 document(s)"));
+
+        let unread = objects.put(b"RSPACK").unwrap();
+        let bad_pack = objects.put(b"not-a-pack").unwrap();
+        for (manifest, reason) in [
+            (unread.clone(), "is not a manifest:"),
+            (manifest(serde_json::json!(null)), "lists its units"),
+            (manifest(serde_json::json!([{}])), "names its pack"),
+            (manifest(serde_json::json!([{"pack": bad_pack}])), "pack"),
+        ] {
+            let refused = CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[]);
+            let error = refused.err().unwrap_or_default();
+            assert!(error.contains(reason), "{error}");
+        }
+        fs::remove_dir_all(store).unwrap();
     }
 
     #[test]

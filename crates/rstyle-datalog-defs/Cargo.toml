@@ -1,0 +1,8 @@
+[package]
+name = "rstyle-datalog-defs"
+version.workspace = true
+edition.workspace = true
+description = "Zero-dependency Datalog stdlib, built-in rule definitions, and Rust effect path table shared by rstyle-datalog CLI and Worker."
+
+[lints]
+workspace = true

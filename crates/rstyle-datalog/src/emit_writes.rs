@@ -247,9 +247,13 @@ fn stores_a_value(
     while let Some(&parent) = parents.get(at.id.as_str()) {
         match parent.kind {
             NodeKind::Assignment | NodeKind::DestructuringAssignment => {
-                return parent.children.first() == Some(&at.id);
+                return parent.provenance.origin == Origin::Source
+                    && parent.children.first() == Some(&at.id);
             }
-            NodeKind::LocalDeclaration => return computed_initializer(parent, nodes),
+            NodeKind::LocalDeclaration => {
+                return parent.provenance.origin == Origin::Source
+                    && computed_initializer(parent, nodes);
+            }
             NodeKind::Tuple
             | NodeKind::Array
             | NodeKind::RecordConstruction
@@ -319,6 +323,24 @@ mod tests {
 
         flow.dominators.clear();
         let root_not_store = !stores_a_value(&func.nodes[0], &HashMap::new(), &HashMap::new());
-        assert!(missing_ty && root_not_store);
+        let desugared_decl: Node = serde_json::from_value(serde_json::json!({
+            "id": "decl", "kind": "local_declaration", "original_kind": "stmt_let",
+            "children": ["pat", "init"], "provenance": { "origin": "desugaring" }
+        }))
+        .unwrap();
+        let pat: Node = serde_json::from_value(serde_json::json!({
+            "id": "pat", "kind": "pattern_binding", "original_kind": "pat_binding",
+            "children": [], "provenance": { "origin": "source" }
+        }))
+        .unwrap();
+        let init: Node = serde_json::from_value(serde_json::json!({
+            "id": "init", "kind": "identifier", "original_kind": "expr_path",
+            "children": [], "provenance": { "origin": "source" }
+        }))
+        .unwrap();
+        let nodes_map = HashMap::from([("decl", &desugared_decl), ("pat", &pat), ("init", &init)]);
+        let parents_map = HashMap::from([("pat", &desugared_decl)]);
+        let desugared_not_store = !stores_a_value(&pat, &parents_map, &nodes_map);
+        assert!(missing_ty && root_not_store && desugared_not_store);
     }
 }

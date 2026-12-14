@@ -186,5 +186,93 @@ fn cli_runs_the_rules_a_store_manifest_holds_and_refuses_the_rest() {
         schema_out.starts_with("Loaded 1 fact pack(s)"),
         "{schema_out}"
     );
-    assert!(all_err.contains("holds no flow_write"), "{all_err}");
+    assert!(all_err.contains("pass the run's manifest"), "{all_err}");
+}
+
+#[test]
+fn cli_batches_multiple_queries_in_one_load() {
+    let f = fixture_str("taint-go.cpg.json");
+    let dl = std::env::temp_dir().join(format!("rstyle-datalog-batch-{}.dl", std::process::id()));
+    std::fs::write(
+        &dl,
+        "f(Fn, File) :- fn_def(Fn, _, File, _, _, _, _, _).\nf(Fn, File)",
+    )
+    .unwrap();
+    let dl_str = dl.to_string_lossy().into_owned();
+
+    let (ok, stdout, _) = run_cli(&[
+        "--rule",
+        "taint_flow",
+        "-f",
+        &dl_str,
+        "-q",
+        "unit(U, L, _, _)",
+        "-q",
+        "fn_def(_, Name, File, _, _, _, _, _)",
+        "--json",
+        &f,
+    ]);
+    let _ = std::fs::remove_file(&dl);
+    assert!(ok, "batch failed: {stdout}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let arr = parsed.as_array().expect("multi-source JSON array");
+    assert_eq!(arr.len(), 4);
+    assert_eq!(arr[0]["rule"], "taint_flow");
+    assert_eq!(arr[1]["rule"], dl_str);
+    assert_eq!(arr[2]["rule"], "query#1");
+    assert_eq!(arr[3]["rule"], "query#2");
+}
+
+#[test]
+fn cli_filters_only_file_before_limit() {
+    let f = fixture_str("taint-go.cpg.json");
+    let (ok_match, out_match, _) = run_cli(&[
+        "--rule",
+        "taint_flow",
+        "--only-file",
+        "sub/a.go",
+        "--limit",
+        "10",
+        "--json",
+        &f,
+    ]);
+    let (ok_file_col, out_file_col, _) = run_cli(&[
+        "-q",
+        "fn_def(_, Name, File, _, _, _, _, _)",
+        "--only-file",
+        "a.go",
+        "--limit",
+        "10",
+        "--json",
+        &f,
+    ]);
+    let (ok_miss, out_miss, _) = run_cli(&[
+        "--rule",
+        "taint_flow",
+        "--only-file",
+        "./",
+        "--only-file",
+        "does-not-exist.go",
+        "--limit",
+        "10",
+        "--json",
+        &f,
+    ]);
+    let (ok_unscoped, out_unscoped, _) = run_cli(&[
+        "-q",
+        "unit(U, L, _, _)",
+        "--only-file",
+        "does-not-exist.go",
+        "--json",
+        &f,
+    ]);
+    assert!(ok_match && ok_file_col && ok_miss && ok_unscoped);
+    let matched: serde_json::Value = serde_json::from_str(&out_match).unwrap();
+    let file_col: serde_json::Value = serde_json::from_str(&out_file_col).unwrap();
+    let missed: serde_json::Value = serde_json::from_str(&out_miss).unwrap();
+    let unscoped: serde_json::Value = serde_json::from_str(&out_unscoped).unwrap();
+    assert!(!matched["tables"][0]["rows"].as_array().unwrap().is_empty());
+    assert!(!file_col["tables"][0]["rows"].as_array().unwrap().is_empty());
+    assert!(missed["tables"][0]["rows"].as_array().unwrap().is_empty());
+    assert!(!unscoped["tables"][0]["rows"].as_array().unwrap().is_empty());
 }

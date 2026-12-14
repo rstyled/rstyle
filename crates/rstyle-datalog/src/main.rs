@@ -14,15 +14,20 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rstyle_datalog::{CpgEngine, QueryTable, RunReport, builtin_rule};
+use rstyle_datalog::{Cell, CpgEngine, QueryTable, RunReport, builtin_rule};
+
+enum SourceSpec {
+    Rule(String),
+    Query(String),
+    File(PathBuf),
+}
 
 struct Args {
     schema: bool,
     json: bool,
     limit: Option<usize>,
-    rule: Option<String>,
-    query: Option<String>,
-    query_file: Option<PathBuf>,
+    sources: Vec<SourceSpec>,
+    only_files: Vec<String>,
     store: Option<PathBuf>,
     manifest: Option<String>,
     cpg_files: Vec<PathBuf>,
@@ -34,9 +39,8 @@ fn parse_args() -> Result<Args, String> {
         schema: false,
         json: false,
         limit: None,
-        rule: None,
-        query: None,
-        query_file: None,
+        sources: Vec::new(),
+        only_files: Vec::new(),
         store: None,
         manifest: None,
         cpg_files: Vec::new(),
@@ -70,27 +74,32 @@ fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> 
                 ..out
             })
         }
-        "-r" | "--rule" => Ok(Args {
-            rule: Some(value),
-            ..out
-        }),
-        "-q" | "--query" => Ok(Args {
-            query: Some(value),
-            ..out
-        }),
+        "-r" | "--rule" => Ok(with_source(out, SourceSpec::Rule(value))),
+        "-q" | "--query" => Ok(with_source(out, SourceSpec::Query(value))),
+        "-f" | "--file" => Ok(with_source(out, SourceSpec::File(PathBuf::from(value)))),
+        "--only-file" => Ok(with_only_file(out, &value)),
         "--store" => Ok(Args {
             store: Some(PathBuf::from(value)),
             ..out
         }),
-        "--manifest" => Ok(Args {
+        _ => Ok(Args {
             manifest: Some(value),
             ..out
         }),
-        _ => Ok(Args {
-            query_file: Some(PathBuf::from(value)),
-            ..out
-        }),
     }
+}
+
+fn with_source(mut out: Args, spec: SourceSpec) -> Args {
+    out.sources.push(spec);
+    out
+}
+
+fn with_only_file(mut out: Args, value: &str) -> Args {
+    let norm = normalize_rel_path(value);
+    if !norm.is_empty() {
+        out.only_files.push(norm);
+    }
+    out
 }
 
 fn apply_arg(
@@ -104,8 +113,8 @@ fn apply_arg(
             ..out
         }),
         "--json" => Ok(Args { json: true, ..out }),
-        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" | "--store"
-        | "--manifest" => {
+        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" | "--only-file"
+        | "--store" | "--manifest" => {
             let value = rest
                 .next()
                 .ok_or_else(|| format!("missing value for {arg}"))?;
@@ -123,19 +132,19 @@ fn apply_arg(
 
 fn usage() -> String {
     [
-        "rstyle-datalog — Datalog query prototype over Rstyle compat.cpg documents",
+        "rstyle-datalog — Datalog query engine over Rstyle compat.cpg documents",
         "",
         "Usage:",
         "  rstyle-datalog --schema <file-or-dir...>",
-        "  rstyle-datalog --rule <name[,name...]|all> [--limit <N>] [--json] <file-or-dir...>",
-        "  rstyle-datalog --rule <name[,name...]|all> --store <store-dir> --manifest <digest> [--limit <N>] [--json]",
-        "  rstyle-datalog -q '<query or program>' [--limit <N>] [--json] <file-or-dir...>",
-        "  rstyle-datalog -f <rules.dl> [--limit <N>] [--json] <file-or-dir...>",
+        "  rstyle-datalog --rule <name[,name...]|all> [--only-file <path>...] [--limit <N>] [--json] <file-or-dir...>",
+        "  rstyle-datalog --rule <name[,name...]|all> --store <store-dir> --manifest <digest> [--only-file <path>...] [--limit <N>] [--json]",
+        "  rstyle-datalog -q '<query or program>'... [-f <rules.dl>...] [--only-file <path>...] [--limit <N>] [--json] <file-or-dir...>",
         "",
-        "A store manifest holds each function's derived facts, kept by `rstyle --store` from stored documents.",
-        "Older manifests support basic function facts only. Query CPG documents for missing analyses.",
-        "A query that reads a relation of the document itself is refused with --store: `unit`, `cpg_node`,",
-        "`cfg_edge`, `callback_edge` and `flow_write`, so `dead_store` and `all` too. Run those on CPG documents.",
+        "Multiple --rule, -q, and -f flags can be combined to run in a single CPG load.",
+        "--only-file filters output rows to matching files (by File/TargetFile/Path or Fn) before --limit applies.",
+        "--manifest takes either digest `rstyle --store` prints. The run's (\"run kept in\") reads its CPG",
+        "documents and answers every query. The facts' (\"facts kept in\") loads faster but holds no relation of",
+        "the document itself (`unit`, `cpg_node`, `cfg_edge`, `callback_edge`, `flow_write`): it refuses `dead_store` and `all`.",
         "Note: matchesRegex/notMatchesRegex strings use single backslashes (e.g. `\\.`, not `\\\\.`).",
     ]
     .join("\n")
@@ -195,7 +204,57 @@ fn column_widths(table: &QueryTable) -> Vec<usize> {
         .collect()
 }
 
-fn apply_limit(mut report: RunReport, limit: Option<usize>) -> (RunReport, Vec<usize>) {
+fn normalize_rel_path(path: &str) -> String {
+    let slash = path.replace('\\', "/");
+    let trimmed = slash.trim_start_matches("./").trim_end_matches('/');
+    trimmed.to_owned()
+}
+
+fn path_matches_filter(candidate: &str, filters: &[String]) -> bool {
+    let clean = normalize_rel_path(candidate);
+    filters.iter().any(|target| {
+        clean == *target
+            || clean
+                .strip_suffix(target.as_str())
+                .is_some_and(|p| p.ends_with('/'))
+            || target
+                .strip_suffix(clean.as_str())
+                .is_some_and(|p| p.ends_with('/'))
+    })
+}
+
+fn filter_table_rows(table: &mut QueryTable, engine: &CpgEngine, filters: &[String]) {
+    if filters.is_empty() {
+        return;
+    }
+    let file_col = table
+        .columns
+        .iter()
+        .position(|c| matches!(c.as_str(), "TargetFile" | "File" | "Path"));
+    let fn_col = table
+        .columns
+        .iter()
+        .position(|c| matches!(c.as_str(), "Fn" | "FnId" | "Function"));
+    if let Some(col) = file_col {
+        table.rows.retain(|row| {
+            matches!(row.get(col), Some(Cell::Str(path)) if path_matches_filter(path, filters))
+        });
+    } else if let Some(col) = fn_col {
+        table.rows.retain(|row| {
+            matches!(row.get(col), Some(Cell::Str(fn_id)) if engine.fn_file(fn_id).is_some_and(|p| path_matches_filter(p, filters)))
+        });
+    }
+}
+
+fn apply_filter_and_limit(
+    mut report: RunReport,
+    engine: &CpgEngine,
+    filters: &[String],
+    limit: Option<usize>,
+) -> (RunReport, Vec<usize>) {
+    for table in &mut report.tables {
+        filter_table_rows(table, engine, filters);
+    }
     let totals: Vec<usize> = report.tables.iter().map(|t| t.rows.len()).collect();
     if let Some(max_rows) = limit {
         for table in &mut report.tables {
@@ -241,19 +300,36 @@ fn format_reports(reports: &[(String, RunReport, Vec<usize>)], json: bool) -> St
 }
 
 fn load_query_sources(args: &Args) -> Result<Option<Vec<(String, String)>>, String> {
-    if args.schema {
+    if args.schema || args.sources.is_empty() {
         return Ok(None);
     }
-    if let Some(name) = &args.rule {
-        return resolve_rules(name).map(Some);
+    let mut out = Vec::new();
+    let mut query_idx = 0usize;
+    let query_total = args
+        .sources
+        .iter()
+        .filter(|s| matches!(s, SourceSpec::Query(_)))
+        .count();
+    for spec in &args.sources {
+        match spec {
+            SourceSpec::Rule(name) => out.extend(resolve_rules(name)?),
+            SourceSpec::Query(q) => {
+                query_idx += 1;
+                let label = if query_total == 1 {
+                    "query".to_owned()
+                } else {
+                    format!("query#{query_idx}")
+                };
+                out.push((label, q.clone()));
+            }
+            SourceSpec::File(path) => {
+                let source = fs::read_to_string(path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                out.push((path.display().to_string(), source));
+            }
+        }
     }
-    match (&args.query, &args.query_file) {
-        (Some(q), _) => Ok(Some(vec![("query".into(), q.clone())])),
-        (None, Some(path)) => fs::read_to_string(path)
-            .map(|source| Some(vec![("query".into(), source)]))
-            .map_err(|e| format!("failed to read {}: {e}", path.display())),
-        (None, None) => Ok(None),
-    }
+    Ok(Some(out))
 }
 
 fn resolve_rules(input: &str) -> Result<Vec<(String, String)>, String> {
@@ -288,17 +364,20 @@ fn resolve_rules(input: &str) -> Result<Vec<(String, String)>, String> {
 fn execute() -> Result<(Option<String>, String), String> {
     let args = parse_args()?;
     let sources = load_query_sources(&args)?;
-    let source_texts: Vec<&str> = sources
+    let mut source_texts: Vec<&str> = sources
         .as_ref()
         .into_iter()
         .flatten()
         .map(|(_, source)| source.as_str())
         .collect();
+    if !args.only_files.is_empty() && !source_texts.is_empty() {
+        source_texts.push("fn_def(_, _, _, _, _, _, _, _)");
+    }
     let engine = load_engine(&args, &source_texts)?;
     let Some(sources) = sources else {
         return Ok((None, engine.format_schema()));
     };
-    let reports = run_sources(&engine, sources, args.limit)?;
+    let reports = run_sources(&engine, sources, &args.only_files, args.limit)?;
     let body = format_reports(&reports, args.json);
     let eval_ms: f64 = reports
         .iter()
@@ -330,10 +409,12 @@ fn load_engine(args: &Args, sources: &[&str]) -> Result<CpgEngine, String> {
 fn run_sources(
     engine: &CpgEngine,
     sources: Vec<(String, String)>,
+    only_files: &[String],
     limit: Option<usize>,
 ) -> Result<Vec<(String, RunReport, Vec<usize>)>, String> {
     let run = |(name, source): (String, String)| {
-        let (report, totals) = apply_limit(engine.run(&source)?, limit);
+        let (report, totals) =
+            apply_filter_and_limit(engine.run(&source)?, engine, only_files, limit);
         Ok((name, report, totals))
     };
     sources.into_iter().map(run).collect()
@@ -450,5 +531,15 @@ mod tests {
         assert!(resolve_rules("dead_store,").is_err());
         assert!(resolve_rules("all,dead_store").is_err());
         assert!(resolve_rules("taint,taint_flow").is_err());
+    }
+
+    #[test]
+    fn path_matches_filter_handles_exact_and_either_side_suffix() {
+        let f = vec!["src/a.go".to_owned()];
+        assert!(path_matches_filter("./src/a.go", &f));
+        assert!(path_matches_filter("pkg/src/a.go", &f));
+        assert!(path_matches_filter("a.go", &f));
+        assert!(!path_matches_filter("other/b.go", &f));
+        assert!(!path_matches_filter("extra_a.go", &f));
     }
 }
