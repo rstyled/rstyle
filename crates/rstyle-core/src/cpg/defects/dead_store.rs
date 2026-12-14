@@ -151,9 +151,13 @@ fn stores_a_value(
     while let Some(parent) = parents.get(at.id.as_str()) {
         match parent.kind {
             NodeKind::Assignment | NodeKind::DestructuringAssignment => {
-                return Ok(parent.children.first() == Some(&at.id));
+                return Ok(parent.provenance.origin == Origin::Source
+                    && parent.children.first() == Some(&at.id));
             }
-            NodeKind::LocalDeclaration => return computed_initializer(parent, body),
+            NodeKind::LocalDeclaration => {
+                return Ok(parent.provenance.origin == Origin::Source
+                    && computed_initializer(parent, body)?);
+            }
             NodeKind::Tuple
             | NodeKind::Array
             | NodeKind::RecordConstruction

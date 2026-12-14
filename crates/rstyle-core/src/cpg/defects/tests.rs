@@ -388,6 +388,20 @@ fn a_store_a_macro_wrote_is_not_the_authors() {
 }
 
 #[test]
+fn a_desugared_declaration_with_a_source_pattern_is_not_a_dead_store() {
+    let mut document = dead_v();
+    let nodes = document["unit"]["functions"][0]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let declaration = nodes
+        .iter_mut()
+        .find(|node| node["id"] == "statement1")
+        .unwrap();
+    declaration["provenance"] = json!({"origin": "desugaring", "call_site": span(1)});
+    assert!(dead_stores(document).is_empty());
+}
+
+#[test]
 fn a_binding_a_loop_or_match_makes_is_not_a_store() {
     let mut document = dead_v();
     let nodes = document["unit"]["functions"][0]["nodes"]
