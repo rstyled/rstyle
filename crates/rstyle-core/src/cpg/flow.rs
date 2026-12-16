@@ -2,6 +2,9 @@
 //! post-dominators, reaching definitions, control dependence and the dependence graph they
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
+mod results;
+pub use results::ResultEdge;
+
 use super::model::{
     AccessMode, CfgEdge, ClosureFlow, Coverage, Declarations, Exit, Function, NodeKind, Origin,
     PlaceMode, Status,
@@ -652,6 +655,9 @@ pub struct Derived {
     pub data: Option<Vec<DataEdge>>,
     pub control: Vec<ControlEdge>,
     pub execution: Vec<ExecutionEdge>,
+    /// Explicit return operands delivered to the normal exit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<ResultEdge>,
     /// Each loop head, with the vertices that repeat it.
     pub loops: BTreeMap<String, Vec<String>>,
     /// The same of each closure written in the function, by the closure's node. Its body runs
@@ -671,6 +677,7 @@ impl Derived {
             data: None,
             control: Vec::new(),
             execution: Vec::new(),
+            results: Vec::new(),
             loops: BTreeMap::new(),
             closures: BTreeMap::new(),
         }
@@ -888,6 +895,7 @@ fn derived_of(
         data,
         control,
         execution: execution_edges(flow, &dominators),
+        results: results::derive(function, flow, &dominators, &post),
         loops: loops(flow),
         closures: BTreeMap::new(),
     }

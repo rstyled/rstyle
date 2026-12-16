@@ -294,6 +294,14 @@ these routes. The driver writes nothing else, and no route reads rustc directly.
 - immediate dominators and post-dominators
 - each loop's back edges
 - a dependence graph of data, control and execution edges
+- `results` edges from each reachable explicit return operand to its return statement and normal exit
+
+A result edge requires that the expression dominates the return and the return transfers directly to the normal
+exit. The edge can carry the expression type and a complete value on this path. A value with context
+`py:initial-call` is limited to a first zero-argument call immediately after ordinary isolated module initialization
+on CPython 3.13 at optimization level zero. It assumes standard builtins and libraries and no intervening writes,
+calls or external hooks. It never removes another path or supplies a constant for a later call. Missing values
+remain unknown. Older saved flow reports can omit `results`.
 
 A data edge is a write that can reach a read. A control edge marked `termination` holds only because a loop before its
 target might never finish.
