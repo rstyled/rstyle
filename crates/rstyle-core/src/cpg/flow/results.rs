@@ -102,7 +102,7 @@ pub(super) fn derive(
 struct Index<'a> {
     nodes: HashMap<&'a str, &'a Node>,
     facts: HashMap<&'a str, Option<&'a Value>>,
-    initial: Option<&'a Json>,
+    initial: Option<(&'static str, &'a Json)>,
 }
 
 impl<'a> Index<'a> {
@@ -162,9 +162,9 @@ impl<'a> Index<'a> {
 
     fn values(&self, expr: &Node, ret: &Node) -> Option<(Option<Json>, Option<String>)> {
         let known = self.ordinary(expr)?.or_else(|| self.tuple(expr));
-        let Some(first) = self
+        let Some((context, first)) = self
             .initial
-            .filter(|f| f["return"] == ret.id && f["expression"] == expr.id)
+            .filter(|(_, f)| f["return"] == ret.id && f["expression"] == expr.id)
         else {
             return Some((known, None));
         };
@@ -176,17 +176,27 @@ impl<'a> Index<'a> {
         if known.is_some() {
             return Some((known, None));
         }
-        Some((Some(value.clone()), Some("py:initial-call".into())))
+        Some((Some(value.clone()), Some(context.into())))
     }
 }
 
-fn initial_call(function: &Function) -> Option<&Json> {
+const INITIAL: &str = "py:initial-call";
+const FRESH_DIR: &str = "py:fresh-directory-call";
+
+fn initial_call(function: &Function) -> Option<(&'static str, &Json)> {
     let sig = &function.signature;
     if !sig.parameters.is_empty() || sig.receiver.is_some() || sig.owner_type.is_some() {
         return None;
     }
-    let fact = function.extensions.as_ref()?.get("py:initial-call")?;
-    (function.definition.starts_with("def:py::") && fact.as_object()?.len() == 3).then_some(fact)
+    let ext = function.extensions.as_ref()?;
+    // Overlapping contexts would require separate edges. Never choose the weaker condition.
+    let (context, fact) = match (ext.get(INITIAL), ext.get(FRESH_DIR)) {
+        (Some(fact), None) => (INITIAL, fact),
+        (None, Some(fact)) => (FRESH_DIR, fact),
+        _ => return None,
+    };
+    (function.definition.starts_with("def:py::") && fact.as_object()?.len() == 3)
+        .then_some((context, fact))
 }
 
 fn literal(value: &Literal, depth: usize, left: &mut usize) -> Option<Json> {
