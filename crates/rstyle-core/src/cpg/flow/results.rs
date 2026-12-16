@@ -1,0 +1,273 @@
+//! Explicit return operands that reach a normal exit in this flow.
+
+use super::super::model::{Function, Literal, Node, NodeKind, Value};
+use super::{Flow, Tree};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::collections::HashMap;
+
+/// The expression is evaluated before this return, which transfers to the exit.
+/// A value on a return describes that path only. A qualified value additionally
+/// depends on the named invocation context.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResultEdge {
+    pub source: String,
+    pub target: String,
+    pub exit: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+struct Delivery<'a, 'f> {
+    flow: &'a Flow<'f>,
+    dom: &'a Tree,
+    post: &'a Tree,
+    exit: usize,
+}
+
+impl Delivery<'_, '_> {
+    fn reaches(&self, expr: &Node, ret: &Node) -> Option<()> {
+        let from = self.flow.vertex(&expr.id)?;
+        let to = self.flow.vertex(&ret.id)?;
+        let [(end, "return", _)] = self.flow.edges[to].as_slice() else {
+            return None;
+        };
+        let reached = self.dom.parent[from].is_some() && self.dom.contains(from, to);
+        let delivered = *end == self.exit && self.post.parent(to) == Some(*end);
+        (from != to && reached && delivered).then_some(())
+    }
+
+    fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
+        let [child] = ret.children.as_slice() else {
+            return None;
+        };
+        let expr = index.nodes.get(child.as_str())?;
+        if expr.kind == NodeKind::Unsupported {
+            return None;
+        }
+        self.reaches(expr, ret)?;
+        let (value, context) = index.values(expr, ret).unwrap_or_default();
+        Some(ResultEdge {
+            source: child.clone(),
+            target: ret.id.clone(),
+            exit: self.flow.id(self.exit).into(),
+            ty: expr.ty.clone(),
+            value,
+            context,
+        })
+    }
+}
+
+pub(super) fn derive(
+    function: &Function,
+    flow: &Flow<'_>,
+    dom: &Tree,
+    post: &Tree,
+) -> Vec<ResultEdge> {
+    if flow.closure.is_some() {
+        return vec![];
+    }
+    let mut exits = function
+        .cfg
+        .exits
+        .iter()
+        .filter(|exit| exit.kind == "normal");
+    let Some(exit) = exits.next().and_then(|e| flow.vertex(&e.id)) else {
+        return vec![];
+    };
+    let mut returns = function
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Return)
+        .peekable();
+    if exits.next().is_some() || returns.peek().is_none() {
+        return vec![];
+    }
+    let delivery = Delivery {
+        flow,
+        dom,
+        post,
+        exit,
+    };
+    let index = Index::new(function);
+    returns
+        .filter_map(|ret| delivery.edge(&index, ret))
+        .collect()
+}
+
+struct Index<'a> {
+    nodes: HashMap<&'a str, &'a Node>,
+    facts: HashMap<&'a str, Option<&'a Value>>,
+    initial: Option<&'a Json>,
+}
+
+impl<'a> Index<'a> {
+    fn new(function: &'a Function) -> Self {
+        let nodes = function.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let mut facts = HashMap::new();
+        for fact in &function.values {
+            if let Some(node) = fact.node.as_deref() {
+                facts
+                    .entry(node)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(fact));
+            }
+        }
+        Self {
+            nodes,
+            facts,
+            initial: initial_call(function),
+        }
+    }
+
+    fn ordinary(&self, expr: &Node) -> Option<Option<Json>> {
+        let mut known = None;
+        if let Some(value) = &expr.value {
+            known = Some(literal(value, 0, &mut 1024)?);
+        }
+        if let Some(entry) = self.facts.get(expr.id.as_str()) {
+            let fact = entry.as_ref()?;
+            if known.is_some() || fact.ty.is_none() || fact.ty != expr.ty {
+                return None;
+            }
+            known = Some(literal(&fact.value, 0, &mut 1024)?);
+        }
+        Some(known)
+    }
+
+    /// Tuple construction fixes the order of its operands. Only immutable scalar
+    /// items can be copied here without an alias or lifetime analysis.
+    fn tuple(&self, expr: &Node) -> Option<Json> {
+        if expr.kind != NodeKind::Tuple || expr.children.len() >= 1024 {
+            return None;
+        }
+        let mut items = Vec::new();
+        for id in &expr.children {
+            let node = self.nodes.get(id.as_str())?;
+            if node.adjustments.as_ref().is_some_and(|a| !a.is_empty()) {
+                return None;
+            }
+            let scalar = self.ordinary(node)??;
+            if scalar.get("items").is_some() {
+                return None;
+            }
+            items.push(scalar);
+        }
+        Some(json!({"kind":"tuple", "items":items}))
+    }
+
+    fn values(&self, expr: &Node, ret: &Node) -> Option<(Option<Json>, Option<String>)> {
+        let known = self.ordinary(expr)?.or_else(|| self.tuple(expr));
+        let Some(first) = self
+            .initial
+            .filter(|f| f["return"] == ret.id && f["expression"] == expr.id)
+        else {
+            return Some((known, None));
+        };
+        let value = &first["value"];
+        if !complete(value, 0, &mut 1024) || known.as_ref().is_some_and(|v| v != value) {
+            return None;
+        }
+        // An independent expression value needs no invocation restriction.
+        if known.is_some() {
+            return Some((known, None));
+        }
+        Some((Some(value.clone()), Some("py:initial-call".into())))
+    }
+}
+
+fn initial_call(function: &Function) -> Option<&Json> {
+    let sig = &function.signature;
+    if !sig.parameters.is_empty() || sig.receiver.is_some() || sig.owner_type.is_some() {
+        return None;
+    }
+    let fact = function.extensions.as_ref()?.get("py:initial-call")?;
+    (function.definition.starts_with("def:py::") && fact.as_object()?.len() == 3).then_some(fact)
+}
+
+fn literal(value: &Literal, depth: usize, left: &mut usize) -> Option<Json> {
+    if depth > 16 || value.fields.is_some() || value.variant.is_some() {
+        return None;
+    }
+    *left = left.checked_sub(1)?;
+    let kind = &value.kind;
+    match (&value.value, &value.items) {
+        (None, None) if kind == "unit" => Some(json!({"kind":kind})),
+        (Some(text), None) if scalar(kind, text) => Some(json!({"kind":kind,"value":text})),
+        (None, Some(items)) if matches!(kind.as_str(), "array" | "tuple") => {
+            let parts: Option<Vec<_>> = items.iter().map(|v| literal(v, depth + 1, left)).collect();
+            Some(json!({"kind":kind,"items":parts?}))
+        }
+        _ => None,
+    }
+}
+
+fn scalar(kind: &str, text: &str) -> bool {
+    match kind {
+        "bool" => matches!(text, "true" | "false"),
+        "integer" => {
+            let digits = text.strip_prefix('-').unwrap_or(text);
+            !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+        }
+        "float" => finite_float(text),
+        "string" => true,
+        _ => false,
+    }
+}
+
+fn finite_float(text: &str) -> bool {
+    // Frontends use decimal spellings or CPython's lossless hexadecimal form.
+    let Some(hex) = text.strip_prefix('-').unwrap_or(text).strip_prefix("0x") else {
+        return text.parse::<f64>().is_ok_and(f64::is_finite);
+    };
+    let Some((mantissa, power)) = hex.split_once('p') else {
+        return false;
+    };
+    let Some(("0" | "1", digits)) = mantissa.split_once('.') else {
+        return false;
+    };
+    (1..=13).contains(&digits.len())
+        && digits.bytes().all(|c| c.is_ascii_hexdigit())
+        && power
+            .parse::<i32>()
+            .is_ok_and(|e| (-1022..=1023).contains(&e))
+}
+
+fn complete(value: &Json, depth: usize, left: &mut usize) -> bool {
+    if depth > 16 || *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if value["kind"] == "unit" {
+        return obj.len() == 1;
+    }
+    if obj.len() != 2 {
+        return false;
+    }
+    let kind = value["kind"].as_str().unwrap_or_default();
+    if let Some(items) = value["items"].as_array() {
+        return collection(kind, items, depth + 1, left);
+    }
+    value["value"].as_str().is_some_and(|s| scalar(kind, s))
+}
+
+fn collection(kind: &str, items: &[Json], depth: usize, left: &mut usize) -> bool {
+    let mut valid = |v: &Json| complete(v, depth, left);
+    match kind {
+        "array" | "tuple" => items.iter().all(valid),
+        "dict" => items
+            .iter()
+            .all(|item| match item.as_array().map(Vec::as_slice) {
+                Some([key, val]) => valid(key) && valid(val),
+                _ => false,
+            }),
+        _ => false,
+    }
+}

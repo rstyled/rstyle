@@ -508,3 +508,175 @@ fn what_a_frontend_cannot_say_about_aliasing_is_recorded_and_unwinding_assumed_a
     assert_eq!(unstated.standing, Standing::Approximated);
     assert_eq!(unstated.reasons.len(), 1);
 }
+
+mod return_values {
+    use super::*;
+    use crate::cpg::model::NodeKind;
+
+    const NORMAL: &[(&str, &str, &str)] = &[
+        (ENTRY, "expr", "normal"),
+        ("expr", "ret", "normal"),
+        ("ret", EXIT, "return"),
+    ];
+
+    fn returning(edges: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut function = bare(edges);
+        function.definition = "def:py::m.total".into();
+        let ret = function.nodes.iter_mut().find(|n| n.id == "ret").unwrap();
+        ret.kind = NodeKind::Return;
+        ret.children = vec!["expr".into()];
+        let expr = function.nodes.iter_mut().find(|n| n.id == "expr").unwrap();
+        expr.ty = Some("int".into());
+        function
+    }
+
+    fn results(f: &Function) -> Vec<super::super::flow::ResultEdge> {
+        rust_flow(&coverage("supported", "supported"), f).results
+    }
+
+    fn initial(f: &mut Function, value: Value) {
+        f.extensions = Some(
+            serde_json::from_value(json!({
+                "py:initial-call":{"return":"ret", "expression":"expr", "value":value}
+            }))
+            .unwrap(),
+        );
+    }
+
+    fn computed(f: &mut Function, ty: &str) {
+        f.values.push(
+            serde_json::from_value(json!({
+                "node":"expr","type":ty,"value":{"kind":"integer","value":"5"}
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_result_edge_needs_no_constant_and_survives_saved_run_replay() {
+        let mut f = returning(NORMAL);
+        assert!(results(&f)[0].value.is_none());
+        computed(&mut f, "int");
+        let flow = rust_flow(&coverage("supported", "supported"), &f);
+        let saved = serde_json::to_value(&flow).unwrap();
+        assert_eq!(
+            saved["results"],
+            json!([{"source":"expr","target":"ret","exit":EXIT,
+            "type":"int","value":{"kind":"integer","value":"5"}}])
+        );
+        let restored: Derived = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.results, flow.results);
+    }
+
+    #[test]
+    fn first_call_is_scoped_to_one_branch_and_preserves_the_other() {
+        let mut f = returning(&[
+            (ENTRY, "test", "normal"),
+            ("test", "expr", "true"),
+            ("test", "other", "false"),
+            ("other", EXIT, "return"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        let before = rust_flow(&coverage("supported", "supported"), &f);
+        let dict = json!({"kind":"dict","items":[[{"kind":"string","value":"count"},{"kind":"integer","value":"1"}]]});
+        initial(&mut f, dict.clone());
+        let after = rust_flow(&coverage("supported", "supported"), &f);
+        assert_eq!(before.dominators, after.dominators);
+        assert_eq!(after.results[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(after.results[0].value.as_ref(), Some(&dict));
+        f.definition = "def:other::total".into();
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn ambiguous_or_conflicting_values_do_not_reach_the_exit() {
+        let mut f = returning(NORMAL);
+        initial(&mut f, json!({"kind":"integer","value":"3"}));
+        computed(&mut f, "str");
+        assert!(results(&f)[0].value.is_none());
+        f.values.clear();
+        computed(&mut f, "int");
+        assert!(results(&f)[0].value.is_none());
+        f.extensions = None;
+        computed(&mut f, "int");
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn no_edge_on_dead_paths_missing_operands_and_bypasses() {
+        let mut dead = returning(&[
+            (ENTRY, EXIT, "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        assert!(results(&dead).is_empty());
+        dead.cfg = returning(NORMAL).cfg;
+        for node in &mut dead.nodes {
+            node.children.clear();
+        }
+        assert!(results(&dead).is_empty());
+        let bypass = returning(&[
+            (ENTRY, "expr", "normal"),
+            (ENTRY, "ret", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        assert!(results(&bypass).is_empty());
+        let unwind = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "exception"),
+        ]);
+        assert!(results(&unwind).is_empty());
+    }
+
+    #[test]
+    fn no_partial_or_unbounded_first_result() {
+        let mut f = returning(NORMAL);
+        let mut nested = json!({"kind":"unit"});
+        for _ in 0..17 {
+            nested = json!({"kind":"array", "items":[nested]});
+        }
+        for val in [
+            nested,
+            json!({"kind":"tuple","items":[{"kind":"unknown"}]}),
+            json!({"kind":"bool","value":"1"}),
+            json!({"kind":"float","value":"nan"}),
+            json!({"kind":"dict","items":[[]]}),
+        ] {
+            initial(&mut f, val);
+            assert!(results(&f)[0].value.is_none());
+        }
+    }
+
+    #[test]
+    fn a_tuple_preserves_the_order_of_complete_scalar_operands() {
+        let mut f = returning(&[
+            (ENTRY, "left", "normal"),
+            ("left", "right", "normal"),
+            ("right", "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        let tuple = f.nodes.iter_mut().find(|n| n.id == "expr").unwrap();
+        tuple.kind = NodeKind::Tuple;
+        tuple.children = vec!["left".into(), "right".into()];
+        for (id, val) in [("right", "2"), ("left", "1")] {
+            let node = f.nodes.iter_mut().find(|n| n.id == id).unwrap();
+            node.ty = Some("int".into());
+            f.values.push(
+                serde_json::from_value(json!({
+                    "node":id, "type":"int", "value":{"kind":"integer","value":val}
+                }))
+                .unwrap(),
+            );
+        }
+        assert_eq!(
+            results(&f)[0].value.as_ref().unwrap()["items"][0]["value"],
+            "1"
+        );
+        f.values.pop();
+        assert!(results(&f)[0].value.is_none());
+    }
+}
