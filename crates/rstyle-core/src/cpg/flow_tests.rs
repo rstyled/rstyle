@@ -590,6 +590,42 @@ mod return_values {
     }
 
     #[test]
+    fn fresh_directory_results_retain_their_condition_in_saved_flow() {
+        let mut f = returning(NORMAL);
+        let key = "py:fresh-directory-call";
+        let fact =
+            json!({"return":"ret","expression":"expr","value":{"kind":"integer","value":"5"}});
+        f.extensions = Some(serde_json::from_value(json!({(key):fact})).unwrap());
+        let edge = &results(&f)[0];
+        assert_eq!(edge.context.as_deref(), Some(key));
+        assert_eq!(edge.value.as_ref(), Some(&fact["value"]));
+        let saved = serde_json::to_value(edge).unwrap();
+        assert_eq!(saved["context"], key);
+        let restored: super::super::flow::ResultEdge = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, *edge);
+
+        f.extensions =
+            Some(serde_json::from_value(json!({(key):fact,"py:initial-call":fact})).unwrap());
+        assert!(results(&f)[0].value.is_none());
+        f.extensions = Some(serde_json::from_value(json!({"py:other":fact})).unwrap());
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn an_incomplete_or_unrelated_directory_result_is_ignored() {
+        let mut f = returning(NORMAL);
+        for fact in [
+            json!({"return":"ret","expression":"expr"}),
+            json!({"return":"other","expression":"expr","value":{"kind":"unit"}}),
+            json!({"return":"ret","expression":"expr","value":{"kind":"unknown"}}),
+        ] {
+            f.extensions =
+                Some(serde_json::from_value(json!({"py:fresh-directory-call":fact})).unwrap());
+            assert!(results(&f)[0].value.is_none());
+        }
+    }
+
+    #[test]
     fn ambiguous_or_conflicting_values_do_not_reach_the_exit() {
         let mut f = returning(NORMAL);
         initial(&mut f, json!({"kind":"integer","value":"3"}));

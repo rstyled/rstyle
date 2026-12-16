@@ -300,7 +300,9 @@ A result edge requires that the expression dominates the return and the return t
 exit. The edge can carry the expression type and a complete value on this path. A value with context
 `py:initial-call` is limited to a first zero-argument call immediately after ordinary isolated module initialization
 on CPython 3.13 at optimization level zero. It assumes standard builtins and libraries and no intervening writes,
-calls or external hooks. It never removes another path or supplies a constant for a later call. Missing values
+calls or external hooks. The more restrictive `py:fresh-directory-call` also requires an initially empty,
+writable working directory, successful local file operations and no other application modules on the search path.
+Both contexts preserve every other path and supply no constant for a later call. Missing values
 remain unknown. Older saved flow reports can omit `results`.
 
 A data edge is a write that can reach a read. A control edge marked `termination` holds only because a loop before its
