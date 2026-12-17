@@ -30,15 +30,39 @@ struct Delivery<'a, 'f> {
 }
 
 impl Delivery<'_, '_> {
-    fn reaches(&self, expr: &Node, ret: &Node) -> Option<()> {
-        let from = self.flow.vertex(&expr.id)?;
-        let to = self.flow.vertex(&ret.id)?;
-        let [(end, "return", _)] = self.flow.edges[to].as_slice() else {
+    fn successor(&self, at: usize) -> Option<(usize, &str)> {
+        let [(next, kind, _)] = self.flow.edges[at].as_slice() else {
             return None;
         };
+        (self.post.parent(at) == Some(*next)).then_some((*next, *kind))
+    }
+
+    // Only the invocation-specific result describes an object after cleanup.
+    // An ordinary expression snapshot could go stale if a finally suite mutates it.
+    fn cleanup(&self, index: &Index<'_>, mut at: usize) -> Option<()> {
+        // Each step ascends the post-dominator tree, so cycles cannot qualify.
+        loop {
+            let node = index.nodes.get(self.flow.id(at))?;
+            let (next, kind) = self.successor(at)?;
+            if kind == "return" {
+                return (next == self.exit
+                    && node.kind == NodeKind::Block
+                    && node.original_kind == "Try.finally")
+                    .then_some(());
+            }
+            if kind != "normal" || !preserves_return(node) {
+                return None;
+            }
+            at = next;
+        }
+    }
+
+    fn destination(&self, expr: &Node, ret: &Node) -> Option<usize> {
+        let from = self.flow.vertex(&expr.id)?;
+        let to = self.flow.vertex(&ret.id)?;
+        let (end, kind) = self.successor(to)?;
         let reached = self.dom.parent[from].is_some() && self.dom.contains(from, to);
-        let delivered = *end == self.exit && self.post.parent(to) == Some(*end);
-        (from != to && reached && delivered).then_some(())
+        (from != to && reached && kind == "return").then_some(end)
     }
 
     fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
@@ -49,8 +73,12 @@ impl Delivery<'_, '_> {
         if expr.kind == NodeKind::Unsupported {
             return None;
         }
-        self.reaches(expr, ret)?;
+        let end = self.destination(expr, ret)?;
         let (value, context) = index.values(expr, ret).unwrap_or_default();
+        if end != self.exit {
+            context.as_ref()?;
+            self.cleanup(index, end)?;
+        }
         Some(ResultEdge {
             source: child.clone(),
             target: ret.id.clone(),
@@ -60,6 +88,19 @@ impl Delivery<'_, '_> {
             context,
         })
     }
+}
+
+fn preserves_return(node: &Node) -> bool {
+    !matches!(
+        node.kind,
+        NodeKind::Return
+            | NodeKind::Propagate
+            | NodeKind::Break
+            | NodeKind::Continue
+            | NodeKind::Yield
+            | NodeKind::Unsupported
+            | NodeKind::Extension
+    )
 }
 
 pub(super) fn derive(

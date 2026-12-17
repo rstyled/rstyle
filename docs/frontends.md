@@ -296,8 +296,11 @@ these routes. The driver writes nothing else, and no route reads rustc directly.
 - a dependence graph of data, control and execution edges
 - `results` edges from each reachable explicit return operand to its return statement and normal exit
 
-A result edge requires that the expression dominates the return and the return transfers directly to the normal
-exit. The edge can carry the expression type and a complete value on this path. A value with context
+The expression must dominate the return. Normally the return must transfer directly to the normal exit.
+A Python invocation result can also pass through a straight-line `finally` suite if each step has exactly one
+successor, its immediate post-dominator, and the block resumes the pending return at the normal exit.
+A replacement return or another transfer disqualifies that path. Only the invocation result describes the
+value after cleanup, since cleanup may mutate the object. The edge can carry a type and a complete value. A value with context
 `py:initial-call` is limited to a first zero-argument call immediately after ordinary isolated module initialization
 on CPython 3.13 at optimization level zero. It assumes standard builtins and libraries and no intervening writes,
 calls or external hooks. The more restrictive `py:fresh-directory-call` also requires an initially empty,
