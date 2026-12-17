@@ -20,6 +20,9 @@ pub type Vertex = usize;
 /// the worst case. Far above any function a person wrote.
 const TERMINATION_BUDGET: usize = 50_000_000;
 
+/// The kind of the transfer an exception makes.
+const RAISES: &str = "exception";
+
 /// One flow of a function, restricted to what its entry reaches: the function's own, or that of
 /// a closure written in it, which runs when the closure is called.
 pub struct Flow<'f> {
@@ -407,6 +410,17 @@ impl<'f> Flow<'f> {
             })
             .collect()
     }
+
+    /// Each vertex's predecessors, each with whether its transfer there is an exception's.
+    fn arrivals(&self) -> Vec<Vec<(Vertex, bool)>> {
+        let mut found = vec![Vec::new(); self.ids.len()];
+        for (source, transfers) in self.edges.iter().enumerate() {
+            for &(target, kind, _) in transfers {
+                found[target].push((source, kind == RAISES));
+            }
+        }
+        found
+    }
 }
 
 /// A set of definitions.
@@ -463,7 +477,9 @@ impl<'f> Reaching<'f> {
     /// Where each symbol is read, written and overwritten. A parameter is written at entry,
     /// and so is what a closure captures, at the entry of the closure's own flow: a read there
     /// sees what the binding held when the closure ran. A write of part of a place, or through
-    /// a borrow, keeps what was there.
+    /// a borrow, keeps what was there. A compound assignment reads the name it updates where
+    /// the flow runs the name, and stores the result once the assignment completes, after its
+    /// operands: a read in between sees the name's earlier value.
     pub fn of(function: &'f Function, flow: &Flow<'f>) -> Self {
         let strong = whole_updates(function);
         let parameters = function.symbols.iter();
@@ -494,7 +510,8 @@ impl<'f> Reaching<'f> {
                 overwrites.entry(vertex).or_default().insert(symbol);
             }
         }
-        let before = fixed_point(flow, &definitions, &overwrites);
+        let stored = stored_on_completion(function, flow);
+        let before = fixed_point(flow, &definitions, &overwrites, &stored);
 
         Self {
             definitions,
@@ -530,6 +547,11 @@ impl<'f> Reaching<'f> {
 
 /// `x += 1` replaces what `x` held; other reads and writes at one node keep it.
 pub fn whole_updates(function: &Function) -> HashSet<&str> {
+    name_updates(function).map(|(_, target)| target).collect()
+}
+
+/// Each compound assignment to a name, with the name's node.
+fn name_updates(function: &Function) -> impl Iterator<Item = (&str, &str)> {
     let kinds: HashMap<&str, NodeKind> = function
         .nodes
         .iter()
@@ -539,10 +561,115 @@ pub fn whole_updates(function: &Function) -> HashSet<&str> {
         .nodes
         .iter()
         .filter(|node| node.kind == NodeKind::CompoundAssignment)
-        .filter_map(|node| node.children.first())
-        .map(String::as_str)
-        .filter(|target| kinds.get(target) == Some(&NodeKind::Identifier))
+        .filter_map(|node| Some((node.id.as_str(), node.children.first()?.as_str())))
+        .filter(move |(_, target)| kinds.get(target) == Some(&NodeKind::Identifier))
+}
+
+/// The vertex of each compound assignment whose name's vertex runs before it on every path,
+/// by the name's. Its result is stored only once it completes. Where the flow doesn't run the
+/// name first, what is written there stays there.
+fn stored_on_completion(function: &Function, flow: &Flow<'_>) -> HashMap<Vertex, Vertex> {
+    let updates: Vec<(Vertex, Vertex)> = name_updates(function)
+        .filter_map(|(assignment, target)| Some((flow.vertex(target)?, flow.vertex(assignment)?)))
+        .filter(|(target, assignment)| target != assignment)
+        .collect();
+    if updates.is_empty() {
+        return HashMap::new();
+    }
+    let dominators = flow.dominators();
+    updates
+        .into_iter()
+        .filter(|&(target, assignment)| dominators.contains(target, assignment))
         .collect()
+}
+
+/// What a vertex does to the definitions that reach it: those it makes, and those it
+/// overwrites.
+#[derive(Clone)]
+struct Transfer {
+    made: Bits,
+    removed: Bits,
+}
+
+impl Transfer {
+    fn new(count: usize) -> Self {
+        Self {
+            made: Bits::empty(count),
+            removed: Bits::empty(count),
+        }
+    }
+
+    /// The definitions that leave, of those that arrive.
+    fn apply(&self, arriving: &Bits) -> Bits {
+        let mut leaving = arriving.clone();
+        leaving.remove_all(&self.removed);
+        leaving.union(&self.made);
+        leaving
+    }
+}
+
+/// What each vertex does as it runs, and what an assignment does once it completes.
+struct Transfers {
+    count: usize,
+    runs: Vec<Transfer>,
+    completes: HashMap<Vertex, Transfer>,
+}
+
+impl Transfers {
+    /// Each definition and overwrite where it happens: as its vertex runs, or once the
+    /// assignment that stores it completes.
+    fn of(
+        size: usize,
+        definitions: &[Definition<'_>],
+        overwrites: &BTreeMap<Vertex, BTreeSet<&str>>,
+        stored: &HashMap<Vertex, Vertex>,
+    ) -> Self {
+        let count = definitions.len();
+        let mut transfers = Self {
+            count,
+            runs: vec![Transfer::new(count); size],
+            completes: HashMap::new(),
+        };
+        let mut of_symbol: HashMap<&str, Bits> = HashMap::new();
+        for (index, definition) in definitions.iter().enumerate() {
+            transfers.at(stored, definition.vertex).made.insert(index);
+            of_symbol
+                .entry(definition.symbol)
+                .or_insert_with(|| Bits::empty(count))
+                .insert(index);
+        }
+        for (&vertex, symbols) in overwrites {
+            let transfer = transfers.at(stored, vertex);
+            for symbol in symbols {
+                transfer.removed.union(&of_symbol[symbol]);
+            }
+        }
+        transfers
+    }
+
+    fn at(&mut self, stored: &HashMap<Vertex, Vertex>, vertex: Vertex) -> &mut Transfer {
+        let Some(&assignment) = stored.get(&vertex) else {
+            return &mut self.runs[vertex];
+        };
+        let count = self.count;
+        self.completes
+            .entry(assignment)
+            .or_insert_with(|| Transfer::new(count))
+    }
+
+    /// What leaves the vertex, of what arrives: by an exception, where that differs, and by
+    /// every other transfer. An assignment can raise before it stores its result or, as an
+    /// update in place can, after it has changed what it updates, so both can leave that way.
+    fn leaving(&self, vertex: Vertex, arriving: &Bits) -> (Option<Bits>, Bits) {
+        let ran = self.runs[vertex].apply(arriving);
+        let Some(completion) = self.completes.get(&vertex) else {
+            return (None, ran);
+        };
+        let done = completion.apply(&ran);
+        let mut raised = ran;
+        raised.union(&done);
+        (Some(raised), done)
+    }
 }
 
 // rstyle-allow(mutated_targets): reaching definitions iterates its sets until they settle
@@ -551,44 +678,41 @@ fn fixed_point(
     flow: &Flow<'_>,
     definitions: &[Definition<'_>],
     overwrites: &BTreeMap<Vertex, BTreeSet<&str>>,
+    stored: &HashMap<Vertex, Vertex>,
 ) -> Vec<Bits> {
     let size = flow.ids.len();
     let count = definitions.len();
-    let mut made = vec![Bits::empty(count); size];
+    let transfers = Transfers::of(size, definitions, overwrites, stored);
+    let arrivals = flow.arrivals();
 
-    let mut of_symbol: HashMap<&str, Bits> = HashMap::new();
-    for (index, definition) in definitions.iter().enumerate() {
-        made[definition.vertex].insert(index);
-        of_symbol
-            .entry(definition.symbol)
-            .or_insert_with(|| Bits::empty(count))
-            .insert(index);
-    }
-    let mut removed = vec![Bits::empty(count); size];
-
-    for (&vertex, symbols) in overwrites {
-        for symbol in symbols {
-            removed[vertex].union(&of_symbol[symbol]);
-        }
+    let empty = Bits::empty(count);
+    let mut raised: HashMap<Vertex, Bits> = HashMap::new();
+    let mut after = Vec::with_capacity(size);
+    for vertex in 0..size {
+        let (thrown, done) = transfers.leaving(vertex, &empty);
+        raised.extend(thrown.map(|thrown| (vertex, thrown)));
+        after.push(done);
     }
     let order = flow.order();
-    let mut before = vec![Bits::empty(count); size];
+    let mut before = vec![empty; size];
 
-    let mut after = made.clone();
     let mut changed = true;
     while changed {
         changed = false;
         for &vertex in &order {
             let mut incoming = Bits::empty(count);
-            for &predecessor in &flow.forward.predecessors[vertex] {
-                incoming.union(&after[predecessor]);
+            for &(predecessor, raising) in &arrivals[vertex] {
+                let thrown = raised.get(&predecessor).filter(|_| raising);
+                incoming.union(thrown.unwrap_or(&after[predecessor]));
             }
-            let mut leaving = incoming.clone();
-            leaving.remove_all(&removed[vertex]);
-            leaving.union(&made[vertex]);
+            let (thrown, done) = transfers.leaving(vertex, &incoming);
+            if let Some(thrown) = thrown.filter(|thrown| raised.get(&vertex) != Some(thrown)) {
+                raised.insert(vertex, thrown);
+                changed = true;
+            }
             before[vertex] = incoming;
-            changed |= after[vertex] != leaving;
-            after[vertex] = leaving;
+            changed |= after[vertex] != done;
+            after[vertex] = done;
         }
     }
 

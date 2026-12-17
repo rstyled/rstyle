@@ -42,18 +42,27 @@ impl Delivery<'_, '_> {
     /// The finally suite from `entry` runs straight to its dispatch, which resumes the return.
     fn cleanup(&self, index: &Index<'_>, entry: usize) -> Option<()> {
         let mut at = entry;
+        let mut before = None;
+        // The calls that pass the arguments seen so far, until each of them runs.
+        let mut calls = Vec::new();
         // Each step ascends the post-dominator tree, so cycles cannot qualify. Nothing enters
         // after `entry`, so what arrives there is everything the dispatch resumes.
         while let Some((next, "normal")) = self.successor(at) {
             let node = index.nodes.get(self.flow.id(at))?;
-            if !preserves_return(node) || self.flow.forward.predecessors[next] != [at] {
+            if self.flow.forward.predecessors[next] != [at] {
                 return None;
             }
+            if !preserves_return(node) {
+                calls.push(index.argument(node, before)?);
+            }
+            calls.retain(|call| *call != node.id);
+            before = Some(node.id.as_str());
             at = next;
         }
         let end = index.nodes.get(self.flow.id(at))?;
         (end.kind == NodeKind::Block
             && end.original_kind == "Try.finally"
+            && calls.is_empty()
             && self.resumes(entry, at))
         .then_some(())
     }
@@ -207,6 +216,38 @@ impl<'a> Index<'a> {
             facts,
             initial: initial_call(function),
         }
+    }
+
+    /// The call that passes `node`, when `node` is a Python argument that unpacks or names a
+    /// value: `*iterable` (`py:star`), or `name=value` or `**mapping` (`py:keyword`). Its only
+    /// operand is `before`, evaluated just before it, and a single call holds it, once, after
+    /// its callee. Beyond its operand such an argument at most iterates it or reads its keys
+    /// and items. Their methods run in frames of their own, as a call's callee does: they can
+    /// raise, which ends cleanup without the return, or never finish, but cannot return from,
+    /// branch in or suspend this one. What they change of the result, the invocation's own
+    /// value already holds.
+    fn argument(&self, node: &Node, before: Option<&str>) -> Option<&'a str> {
+        let form = (node.extension.as_deref()?, node.original_kind.as_str());
+        let [operand] = node.children.as_slice() else {
+            return None;
+        };
+        let known = matches!(form, ("py:star", "Starred") | ("py:keyword", "keyword"));
+        if node.kind != NodeKind::Extension || !known || before != Some(operand.as_str()) {
+            return None;
+        }
+        let mut holders = self
+            .nodes
+            .values()
+            .copied()
+            .filter(|n| n.children.contains(&node.id));
+        let (Some(call), None) = (holders.next(), holders.next()) else {
+            return None;
+        };
+        let mut children = call.children.iter();
+        let once =
+            children.next() != Some(&node.id) && children.filter(|id| **id == node.id).count() == 1;
+        (call.kind == NodeKind::Call && call.original_kind == "Call" && once)
+            .then_some(call.id.as_str())
     }
 
     fn ordinary(&self, expr: &Node) -> Option<Option<Json>> {

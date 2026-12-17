@@ -297,9 +297,12 @@ fn a_vertex_the_entry_never_reaches_has_no_facts() {
 }
 
 fn data(shape: &Shape<'_>) -> Vec<(String, String, String)> {
-    let function = shape.function();
-    let flow = Flow::of(&function).unwrap();
-    Reaching::of(&function, &flow)
+    dependence(&shape.function())
+}
+
+fn dependence(function: &Function) -> Vec<(String, String, String)> {
+    let flow = Flow::of(function).unwrap();
+    Reaching::of(function, &flow)
         .data_dependence()
         .into_iter()
         .map(|(source, target, symbol)| {
@@ -369,6 +372,228 @@ fn a_compound_assignment_replaces_what_it_reads() {
     assert!(edges.contains(&triple("first", "second", "x")));
     assert!(edges.contains(&triple("second", "use", "x")));
     assert!(!edges.contains(&triple("first", "use", "x")));
+}
+
+/// `x = init; x += (x := other); use(x)`, run as Python runs it: the name, then the operand
+/// that rebinds it, then the assignment, which stores its result.
+const REBOUND: &[(&str, &str, &str)] = &[
+    (ENTRY, "init", "normal"),
+    ("init", "target", "normal"),
+    ("target", "walrus", "normal"),
+    ("walrus", "assign", "normal"),
+    ("assign", "use", "normal"),
+    ("use", EXIT, "normal"),
+];
+
+const REBOUND_ACCESSES: &[(&str, &str, &str)] = &[
+    ("init", "x", "write"),
+    ("target", "x", "read_write"),
+    ("walrus", "x", "write"),
+    ("use", "x", "read"),
+];
+
+fn rebound() -> Shape<'static> {
+    Shape {
+        edges: REBOUND,
+        accesses: REBOUND_ACCESSES,
+        parameters: &[],
+        compound: &[("assign", "target")],
+    }
+}
+
+#[test]
+fn a_compound_assignment_stores_its_result_after_its_operands() {
+    let edges = data(&rebound());
+
+    // The name is read before the operand rebinds it, and the result replaces both.
+    assert_eq!(
+        edges,
+        vec![triple("init", "target", "x"), triple("target", "use", "x")]
+    );
+}
+
+#[test]
+fn a_read_in_a_compound_assignments_operand_sees_the_value_before_it() {
+    // `while x: x += x`
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "head", "normal"),
+            ("head", "target", "true"),
+            ("target", "operand", "normal"),
+            ("operand", "assign", "normal"),
+            ("assign", "head", "normal/back_edge"),
+            ("head", EXIT, "false/loop_exit"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("head", "x", "read"),
+            ("target", "x", "read_write"),
+            ("operand", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    // The operand sees what the name held as the pass began: the first value, or the result
+    // of the pass before.
+    assert_eq!(
+        edges,
+        vec![
+            triple("init", "head", "x"),
+            triple("init", "target", "x"),
+            triple("init", "operand", "x"),
+            triple("target", "head", "x"),
+            triple("target", "target", "x"),
+            triple("target", "operand", "x"),
+        ]
+    );
+}
+
+#[test]
+fn other_writes_stay_where_they_run_around_a_compound_assignment() {
+    // `x = init; x += (y := other); read(x, y); x = overwrite; use(x)`
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "target", "normal"),
+            ("target", "other", "normal"),
+            ("other", "assign", "normal"),
+            ("assign", "read", "normal"),
+            ("read", "overwrite", "normal"),
+            ("overwrite", "use", "normal"),
+            ("use", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("other", "y", "write"),
+            ("read", "x", "read"),
+            ("read", "y", "read"),
+            ("overwrite", "x", "write"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    assert_eq!(
+        edges,
+        vec![
+            triple("init", "target", "x"),
+            triple("target", "read", "x"),
+            triple("other", "read", "y"),
+            triple("overwrite", "use", "x"),
+        ]
+    );
+}
+
+/// `x = init; try: x += operand() except: handler(x)`, then `use(x)`, where `raising` is
+/// what raises to the handler.
+fn handled(raising: &'static str) -> Vec<(String, String, String)> {
+    data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "target", "normal"),
+            ("target", "operand", "normal"),
+            ("operand", "assign", "normal"),
+            ("assign", "use", "normal"),
+            ("use", EXIT, "normal"),
+            (raising, "handler", "exception"),
+            ("handler", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("handler", "x", "read"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    })
+}
+
+#[test]
+fn an_exception_leaves_a_compound_assignment_with_whatever_it_may_have_stored() {
+    // An operand that raises leaves before the assignment runs.
+    assert_eq!(
+        handled("operand"),
+        vec![
+            triple("init", "target", "x"),
+            triple("init", "handler", "x"),
+            triple("target", "use", "x"),
+        ]
+    );
+
+    // The assignment can raise before it stores, or after it updated in place.
+    assert_eq!(
+        handled("assign"),
+        vec![
+            triple("init", "target", "x"),
+            triple("init", "handler", "x"),
+            triple("target", "use", "x"),
+            triple("target", "handler", "x"),
+        ]
+    );
+}
+
+#[test]
+fn a_compound_assignment_run_before_its_name_keeps_the_write_at_the_name() {
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "assign", "normal"),
+            ("assign", "target", "normal"),
+            ("target", "use", "normal"),
+            ("use", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    assert_eq!(
+        edges,
+        vec![triple("init", "target", "x"), triple("target", "use", "x")]
+    );
+}
+
+#[test]
+fn a_compound_assignment_to_part_of_a_value_leaves_its_name_rebound() {
+    let mut function = rebound().function();
+    let target = function.nodes.iter_mut().find(|node| node.id == "target");
+    target.unwrap().kind = super::model::NodeKind::FieldAccess;
+
+    // `x.f += (x := other)` updates what `x` held before; `x` keeps what the operand bound.
+    assert_eq!(
+        dependence(&function),
+        vec![triple("init", "target", "x"), triple("walrus", "use", "x")]
+    );
+}
+
+#[test]
+fn what_else_can_change_a_compound_assignments_name_still_qualifies_its_result() {
+    let reaching_use = |function: &Function| -> Vec<(String, bool)> {
+        let derived = rust_flow(&coverage("supported", "supported"), function);
+        let edges = derived.data.unwrap().into_iter();
+        let edges = edges.filter(|edge| edge.target == "use");
+        edges.map(|edge| (edge.source, edge.approximate)).collect()
+    };
+    let mut function = rebound().function();
+    assert_eq!(reaching_use(&function), vec![("target".to_owned(), false)]);
+
+    function.places = vec![
+        serde_json::from_value(json!({
+            "id": "p", "node": "init", "root": {"symbol": "x"}, "path": [],
+            "access": "read", "mode": "exclusive",
+        }))
+        .unwrap(),
+    ];
+    assert_eq!(reaching_use(&function), vec![("target".to_owned(), true)]);
 }
 
 #[test]
@@ -511,7 +736,7 @@ fn what_a_frontend_cannot_say_about_aliasing_is_recorded_and_unwinding_assumed_a
 
 mod return_values {
     use super::*;
-    use crate::cpg::model::NodeKind;
+    use crate::cpg::model::{Node, NodeKind};
 
     const NORMAL: &[(&str, &str, &str)] = &[
         (ENTRY, "expr", "normal"),
@@ -711,7 +936,13 @@ mod return_values {
     #[test]
     fn cleanup_cannot_replace_a_return_or_suspend_it() {
         let mut f = cleanup(&[("clean", "finally", "normal")]);
-        for kind in [NodeKind::Return, NodeKind::Yield, NodeKind::Unsupported] {
+        let kinds = [
+            NodeKind::Return,
+            NodeKind::Yield,
+            NodeKind::Unsupported,
+            NodeKind::Extension,
+        ];
+        for kind in kinds {
             f.nodes.iter_mut().find(|n| n.id == "clean").unwrap().kind = kind;
             assert!(results(&f).is_empty());
         }
@@ -732,6 +963,126 @@ mod return_values {
         assert_eq!(edges[0].value.as_ref(), Some(&five));
         initial(&mut f, json!({"kind":"integer","value":"6"}));
         assert!(results(&f).is_empty());
+    }
+
+    fn node<'f>(f: &'f mut Function, id: &str) -> &'f mut Node {
+        f.nodes.iter_mut().find(|n| n.id == id).unwrap()
+    }
+
+    const STAR: (&str, &str) = ("py:star", "Starred");
+    const KEYWORD: (&str, &str) = ("py:keyword", "keyword");
+
+    /// The cleanup of `passing`: its callee, its operand, the argument and the call.
+    const PASSING: &[(&str, &str, &str)] = &[
+        ("clean", "xs", "normal"),
+        ("xs", "star", "normal"),
+        ("star", "call", "normal"),
+        ("call", "finally", "normal"),
+    ];
+
+    /// `finally: clean(*xs)`, or `clean(**xs)` as a keyword: the argument evaluates its
+    /// operand just before it, and the call after it passes it.
+    fn passing((extension, original): (&str, &str)) -> Function {
+        let mut f = cleanup(PASSING);
+        let star = node(&mut f, "star");
+        *star = Node {
+            kind: NodeKind::Extension,
+            original_kind: original.into(),
+            extension: Some(extension.into()),
+            children: vec!["xs".into()],
+            ..star.clone()
+        };
+        let call = node(&mut f, "call");
+        call.original_kind = "Call".into();
+        call.children = vec!["clean".into(), "star".into()];
+        f
+    }
+
+    #[test]
+    fn an_unpacked_or_named_argument_resumes_the_return_as_its_call_does() {
+        for form in [STAR, KEYWORD] {
+            let edges = results(&passing(form));
+            assert_eq!(edges.len(), 1, "{form:?}");
+            assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+            assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+            assert_eq!(edges[0].exit, EXIT);
+        }
+        // `clean(finalizer=xs)` names its argument.
+        let mut named = passing(KEYWORD);
+        node(&mut named, "star").member = Some("finalizer".into());
+        assert_eq!(results(&named).len(), 1);
+        // Only the invocation's own result in a Python definition passes cleanup.
+        let mut ordinary = passing(STAR);
+        ordinary.extensions = None;
+        computed(&mut ordinary, "int");
+        assert!(results(&ordinary).is_empty());
+        let mut foreign = passing(STAR);
+        foreign.definition = "def:other::total".into();
+        assert!(results(&foreign).is_empty());
+    }
+
+    #[test]
+    fn cleanup_runs_no_other_extension() {
+        for form in [
+            // Suspension, a foreign or unqualified form, and forms that disagree.
+            ("py:await", "Await"),
+            ("go:star", "Starred"),
+            ("star", "Starred"),
+            ("py:star", "keyword"),
+            ("py:keyword", "Starred"),
+            ("py:star", "Starred.binding"),
+        ] {
+            assert!(results(&passing(form)).is_empty(), "{form:?}");
+        }
+        let mut unnamed = passing(STAR);
+        node(&mut unnamed, "star").extension = None;
+        assert!(results(&unnamed).is_empty());
+        // The form on a node of another kind does not make it an argument.
+        for kind in [NodeKind::Return, NodeKind::Yield, NodeKind::Unsupported] {
+            let mut f = passing(STAR);
+            node(&mut f, "star").kind = kind;
+            assert!(results(&f).is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_argument_passes_its_operand_to_a_call_later_in_the_cleanup() {
+        let tampers: &[fn(&mut Function)] = &[
+            // Its operand is not what ran just before it, or not its only child.
+            |f| node(f, "star").children = vec!["clean".into()],
+            |f| node(f, "star").children.clear(),
+            |f| node(f, "star").children.push("clean".into()),
+            // No call passes it, it is the callee, it is passed twice, or two nodes hold it.
+            |f| node(f, "call").children = vec!["clean".into()],
+            |f| node(f, "call").children = vec!["star".into(), "xs".into()],
+            |f| node(f, "call").children.push("star".into()),
+            |f| node(f, "clean").children.push("star".into()),
+            // What holds it is a display, or a call by kind alone.
+            |f| node(f, "call").kind = NodeKind::Array,
+            |f| node(f, "call").original_kind = "List".into(),
+            // The call that passes it ran before it.
+            |f| {
+                node(f, "call").children = vec!["clean".into()];
+                let clean = node(f, "clean");
+                clean.original_kind = "Call".into();
+                clean.children = vec!["xs".into(), "star".into()];
+            },
+            // The call that passes it does not run in the cleanup.
+            |f| {
+                let mut other = node(f, "call").clone();
+                other.id = "elsewhere".into();
+                f.nodes.push(other);
+                node(f, "call").children = vec!["clean".into()];
+            },
+            // Control leaves the argument another way, or reaches its call another way.
+            |f| f.cfg = cleanup(&[PASSING, &[("star", EXIT, "exception")]].concat()).cfg,
+            |f| f.cfg = cleanup(&[PASSING, &[("xs", "call", "normal")]].concat()).cfg,
+        ];
+        for (index, tamper) in tampers.iter().enumerate() {
+            let mut f = passing(STAR);
+            tamper(&mut f);
+            assert!(results(&f).is_empty(), "tamper {index}");
+        }
     }
 
     const RAISE: &str = "raise";
