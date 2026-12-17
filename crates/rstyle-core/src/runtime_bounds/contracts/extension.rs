@@ -58,11 +58,19 @@ pub struct Extension {
     /// The namespaced extensions a `Try` reads as its handlers.
     pub handlers: Vec<String>,
     /// The namespaced modifier of a node that runs where what it makes is consumed, rather than
-    /// where it's written, as a generator expression does.
+    /// where it's written, as a generator expression does: all of it but what each loop it holds
+    /// directly iterates, which is evaluated where it's written.
     pub lazy: Option<String>,
     /// The namespaced operations that drain a lazy node handed to them as their first positional
     /// argument before they return, and keep nothing of it, as `sum` does.
     pub consumed_by: Vec<String>,
+    /// The namespaced operations that run part of a lazy node handed to them as their first
+    /// positional argument before they return, and keep nothing of it, as `next` does.
+    pub advanced_by: Vec<String>,
+    /// The namespaced operations that, handed other values by position too, compare a lazy node
+    /// they're handed first with those instead of draining it, and can return it unrun, as `max`
+    /// does.
+    pub compared_by: Vec<String>,
     /// Why the node runs nothing else.
     pub basis: String,
 }
@@ -82,6 +90,13 @@ pub(super) struct ExtensionEntry {
     /// Operations, without the namespace, that drain a lazy node handed to them first.
     #[serde(default)]
     consumed_by: Vec<String>,
+    /// Operations, without the namespace, that run part of a lazy node handed to them first.
+    #[serde(default)]
+    advanced_by: Vec<String>,
+    /// Operations, without the namespace, that compare a lazy node handed to them first with
+    /// other values they're handed by position.
+    #[serde(default)]
+    compared_by: Vec<String>,
     /// Registered extension names, without the namespace.
     pub(super) extensions: Vec<String>,
 }
@@ -97,29 +112,32 @@ impl ExtensionEntry {
                 self.implicit, self.control, self.handlers
             ));
         }
-        if self.lazy.is_none() && !self.consumed_by.is_empty() {
+        let consumers = [
+            &self.consumed_by[..],
+            &self.advanced_by[..],
+            &self.compared_by[..],
+        ]
+        .concat();
+        if self.lazy.is_none() && !consumers.is_empty() {
             return Err(format!(
-                "Extension role that isn't lazy is consumed by {:?}",
-                self.consumed_by
+                "Extension role that isn't lazy is consumed by {consumers:?}"
             ));
         }
+        let namespaced = |names: &[String]| -> Vec<String> {
+            let names = names.iter();
+            names.map(|name| format!("{namespace}:{name}")).collect()
+        };
         Ok(Extension {
             implicit: self.implicit,
             control: self.control,
-            handlers: self
-                .handlers
-                .iter()
-                .map(|handler| format!("{namespace}:{handler}"))
-                .collect(),
+            handlers: namespaced(&self.handlers),
             lazy: self
                 .lazy
                 .as_ref()
                 .map(|modifier| format!("{namespace}:{modifier}")),
-            consumed_by: self
-                .consumed_by
-                .iter()
-                .map(|operation| format!("{namespace}:{operation}"))
-                .collect(),
+            consumed_by: namespaced(&self.consumed_by),
+            advanced_by: namespaced(&self.advanced_by),
+            compared_by: namespaced(&self.compared_by),
             basis: self.basis.clone(),
         })
     }

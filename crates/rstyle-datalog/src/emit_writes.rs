@@ -3,10 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rstyle_core::cpg::flow::{Derived, whole_updates};
+use rstyle_core::cpg::flow::{Derived, Flow, changed_elsewhere, written_late};
 use rstyle_core::cpg::model::{
-    AccessMode, Definition, Function, Node, NodeKind, Origin, PlaceMode, Symbol, Type, TypeKind,
-    Unit,
+    AccessMode, Definition, Function, Node, NodeKind, Origin, Symbol, Type, TypeKind, Unit,
 };
 
 use crate::emit::{Arg, Emitter, LineTable, Rel};
@@ -91,7 +90,7 @@ impl<'a> FnLookup<'a> {
 fn emit_function_writes(
     emitter: &mut Emitter,
     fn_id: &str,
-    (function, flow): (&Function, &Derived),
+    (function, derived): (&Function, &Derived),
     tables: &UnitTables<'_>,
 ) {
     if !function
@@ -102,16 +101,37 @@ fn emit_function_writes(
         return;
     }
     let lookup = FnLookup::new(function);
-    emit_flow_writes(emitter, fn_id, (function, flow), (&lookup, tables));
+    for (flow, derived) in flows(function, derived) {
+        emit_flow_writes(
+            emitter,
+            fn_id,
+            (function, &flow, derived),
+            (&lookup, tables),
+        );
+    }
 }
 
-fn emit_flow_writes(
+/// Each flow of a function with what core derived of it, as core reads their stores: the
+/// function's own, then that of each closure the function records a flow of.
+fn flows<'f, 'd>(
+    function: &'f Function,
+    derived: &'d Derived,
+) -> impl Iterator<Item = (Flow<'f>, &'d Derived)> {
+    let own = Flow::of(function).map(|flow| (flow, derived));
+    let closures = derived.closures.iter().filter_map(move |(node, closure)| {
+        let recorded = function.cfg.closures.iter().find(|it| it.node == *node)?;
+        Some((Flow::of_closure(recorded)?, closure))
+    });
+    own.into_iter().chain(closures)
+}
+
+fn emit_flow_writes<'f>(
     emitter: &mut Emitter,
     fn_id: &str,
-    (function, flow): (&Function, &Derived),
+    (function, flow, derived): (&'f Function, &Flow<'f>, &Derived),
     (lookup, tables): (&FnLookup<'_>, &UnitTables<'_>),
 ) {
-    let vertices: HashSet<&str> = flow.dominators.keys().map(String::as_str).collect();
+    let vertices: HashSet<&str> = derived.dominators.keys().map(String::as_str).collect();
     let mut written_syms: HashSet<&str> = HashSet::new();
     for access in &function.accesses {
         if access.mode != AccessMode::Write || !vertices.contains(access.node.as_str()) {
@@ -144,23 +164,23 @@ fn emit_flow_writes(
         );
     }
     if !written_syms.is_empty() {
-        for sym in unreliable_symbols(function, &vertices, tables) {
+        for sym in unreliable_symbols((function, flow), &vertices, tables) {
             if written_syms.contains(sym) {
                 emitter.row(Rel::FlowUnreliableSym, &[Arg::Str(fn_id), Arg::Str(sym)]);
             }
         }
     }
-    for closure in flow.closures.values() {
-        emit_flow_writes(emitter, fn_id, (function, closure), (lookup, tables));
-    }
 }
 
+/// Symbols core's dead-store rule doesn't judge by the flow: what core says something other than
+/// the name changes, or lazy code writes where its value is consumed, which no edge shows; what a
+/// closure captures; what's read off the flow; and what isn't stored for its value.
 fn unreliable_symbols<'f>(
-    function: &'f Function,
+    (function, flow): (&'f Function, &Flow<'f>),
     vertices: &HashSet<&str>,
     tables: &UnitTables<'_>,
 ) -> BTreeSet<&'f str> {
-    let mut out = changed_elsewhere(function, vertices);
+    let mut out = &changed_elsewhere(function, flow) | &written_late(function, flow);
     let sig = signature_symbols(function);
     for node in &function.nodes {
         for cap in node.captures.iter().flatten() {
@@ -203,29 +223,6 @@ fn signature_symbols(function: &Function) -> HashSet<&str> {
                 .map(|r| r.symbol.as_str()),
         )
         .collect()
-}
-
-fn changed_elsewhere<'f>(function: &'f Function, vertices: &HashSet<&str>) -> BTreeSet<&'f str> {
-    let strong = whole_updates(function);
-    let written: HashSet<&str> = function
-        .nodes
-        .iter()
-        .filter(|n| n.provenance.origin != Origin::Desugaring && vertices.contains(n.id.as_str()))
-        .map(|n| n.id.as_str())
-        .collect();
-    let borrowed = function
-        .places
-        .iter()
-        .filter(|p| matches!(p.mode, PlaceMode::Exclusive | PlaceMode::Raw))
-        .filter(|p| written.contains(p.node.as_str()))
-        .filter_map(|p| p.root.symbol.as_deref());
-    let kept = function
-        .accesses
-        .iter()
-        .filter(|a| a.mode == AccessMode::ReadWrite && written.contains(a.node.as_str()))
-        .filter(|a| !strong.contains(a.node.as_str()))
-        .map(|a| a.symbol.as_str());
-    borrowed.chain(kept).collect()
 }
 
 fn parent_map(function: &Function) -> HashMap<&str, &Node> {
@@ -279,7 +276,17 @@ fn computed_initializer(decl: &Node, nodes: &HashMap<&str, &Node>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstyle_core::cpg::model::{Access, Document};
+    use crate::{Cell, CpgEngine, DEAD_STORE_DL};
+    use rstyle_core::cpg::defects::Examined;
+    use rstyle_core::cpg::model::{Access, Cfg, CfgEdge, Document, Ref};
+    use rstyle_core::cpg::records::{Demand, Record, records};
+
+    const DEMAND: Demand = Demand {
+        graphs: false,
+        bounds: false,
+        flow: true,
+        defects: true,
+    };
 
     fn parse_fixture(name: &str) -> Document {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -342,5 +349,136 @@ mod tests {
         let parents_map = HashMap::from([("pat", &desugared_decl)]);
         let desugared_not_store = !stores_a_value(&pat, &parents_map, &nodes_map);
         assert!(missing_ty && root_not_store && desugared_not_store);
+    }
+
+    /// `stored` from `testdata/comprehensions.py`, its generator rebinding the parameter as it
+    /// runs: `pending = (xs := x for x in xs)`. The flow places that write where the generator is
+    /// written, where nothing after it reads `xs`, though it runs where `sum` drains the generator.
+    fn generator_walrus() -> Document {
+        let document = parse_fixture("comprehensions-py.cpg.json");
+        let unit = document.unit.as_ref().unwrap();
+        let functions = unit.functions.iter().flatten();
+        let functions = functions.map(|f| match f.name.as_str() {
+            "stored" => rebound(f),
+            _ => f.clone(),
+        });
+        let functions = Some(functions.collect());
+        let unit = Some(Unit {
+            functions,
+            ..unit.clone()
+        });
+        Document { unit, ..document }
+    }
+
+    /// A node of the source that `stored`'s generator element is written at.
+    fn element_node(id: &str, kind: &str, children: &[&str]) -> Node {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "kind": kind, "original_kind": kind, "children": children,
+            "type": "t3", // Both nodes take the type of the element expression f6.n3.
+            "provenance": { "origin": "source" },
+            "span": { "file": "file:comprehensions.py", "start": 865, "end": 866 }
+        }))
+        .unwrap()
+    }
+
+    /// `stored`, its generator's element `xs := x`: `x` is read, then the target written, then
+    /// the assignment runs.
+    fn rebound(stored: &Function) -> Function {
+        let element = |it: &Node| match it.id.as_str() {
+            "f6.n4" => Node {
+                children: vec!["f6.walrus".into()],
+                ..it.clone()
+            },
+            _ => it.clone(),
+        };
+        let walrus = [
+            element_node("f6.target", "identifier", &[]),
+            element_node("f6.walrus", "assignment", &["f6.target", "f6.n3"]),
+        ];
+        let write = Access {
+            node: "f6.target".into(),
+            symbol: "f6.s0".into(),
+            mode: AccessMode::Write,
+        };
+        let names: Ref = serde_json::from_value(serde_json::json!({
+            "node": "f6.target", "status": "resolved", "target": { "kind": "symbol", "id": "f6.s0" }
+        }))
+        .unwrap();
+        let step = |it: &CfgEdge| match it.source.as_str() {
+            "f6.n3" => CfgEdge {
+                target: "f6.target".into(),
+                ..it.clone()
+            },
+            _ => it.clone(),
+        };
+        let steps: Vec<CfgEdge> = serde_json::from_value(serde_json::json!([
+            { "id": "f6.e3a", "source": "f6.target", "target": "f6.walrus", "kind": "normal" },
+            { "id": "f6.e3b", "source": "f6.walrus", "target": "f6.n4", "kind": "normal" }
+        ]))
+        .unwrap();
+        let edges = stored.cfg.edges.iter().map(step).chain(steps).collect();
+        Function {
+            nodes: stored.nodes.iter().map(element).chain(walrus).collect(),
+            accesses: stored.accesses.iter().cloned().chain([write]).collect(),
+            refs: stored.refs.iter().cloned().chain([names]).collect(),
+            cfg: Cfg {
+                edges,
+                ..stored.cfg.clone()
+            },
+            ..stored.clone()
+        }
+    }
+
+    fn record<'r>(records: &'r [Record], function: &Function) -> &'r Record {
+        records.iter().find(|r| r.function == function.id).unwrap()
+    }
+
+    /// A binding a generator writes is written where the generator runs, not where the flow places
+    /// the write, so neither core's rule nor the datalog one judges its stores: the walrus's store
+    /// is dead to neither. Only that binding is set aside: `pending`'s store is still judged.
+    #[test]
+    fn a_binding_a_generator_writes_is_unreliable_as_core_says() {
+        let document = generator_walrus();
+        let records = records(&document, DEMAND).unwrap();
+        let functions = document.unit.as_ref().unwrap().functions.as_deref();
+        let stored = functions.unwrap().iter().find(|f| f.name == "stored");
+        let examined = &record(&records, stored.unwrap()).defects;
+        let core_keeps = matches!(examined, Some(Examined::Read { defects, .. })
+            if defects.iter().all(|defect| defect.rule != "dead_store"));
+
+        let engine = CpgEngine::from_documents(&[document]).unwrap();
+        let rows = |query: &str| engine.run(query).unwrap().tables.remove(0).rows;
+        let column = |query: &str| -> BTreeSet<Cell> {
+            rows(query)
+                .into_iter()
+                .map(|mut row| row.swap_remove(1))
+                .collect()
+        };
+        let written = column("flow_write(Fn, Node, Sym, Name, Line)");
+        let unreliable = column("flow_unreliable_sym(Fn, Sym)");
+        assert!(core_keeps && written.contains(&Cell::Str("f6.target".into())));
+        assert_eq!(unreliable, BTreeSet::from([Cell::Str("f6.s0".into())]));
+        assert!(rows(DEAD_STORE_DL).is_empty());
+    }
+
+    /// Each closure core derived the same of is read with the flow the function records for it;
+    /// one the function records no flow of is left out, as core reads no stores there.
+    #[test]
+    fn each_closure_is_read_with_the_flow_the_function_records() {
+        let document = parse_fixture("callables-go.cpg.json");
+        let records = records(&document, DEMAND).unwrap();
+        let functions = document.unit.as_ref().unwrap().functions.as_deref();
+        let function = functions
+            .unwrap()
+            .iter()
+            .find(|f| !f.cfg.closures.is_empty());
+        let function = function.unwrap();
+        let mut derived = record(&records, function).flow.clone().unwrap();
+        let read = flows(function, &derived).count();
+        let closures = derived.closures.len();
+        let unrecorded = derived.clone();
+        derived.closures.insert("unrecorded".into(), unrecorded);
+        assert!(closures > 0 && read == 1 + closures);
+        assert_eq!(flows(function, &derived).count(), read);
     }
 }

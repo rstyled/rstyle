@@ -15,7 +15,7 @@ use self::value_flow::ValueFlows;
 use super::flow::{self, Flow, Reaching, Vertex};
 use super::model::{Coverage, Function, Node};
 use super::source::Sources;
-use super::tree::{Body, Tables};
+use super::tree::{Body, Tables, parents};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -102,7 +102,7 @@ pub fn examine(
     sources: &Sources<'_>,
 ) -> Examined {
     let read = flow::with_accesses(coverage, function).and_then(|flow| {
-        let reaching = Reaching::of(function, &flow);
+        let reaching = Reaching::of(function, &flow, tables);
         let dependence = reaching.data_dependence();
         let reading = Reading {
             function,
@@ -137,7 +137,7 @@ fn closures<'r, 'a: 'r>(reading: &'r Reading<'a>) -> impl Iterator<Item = Readin
     let function = reading.function;
     let flows = function.cfg.closures.iter().filter_map(Flow::of_closure);
     flows.map(move |flow| {
-        let reaching = Reaching::of(function, &flow);
+        let reaching = Reaching::of(function, &flow, reading.tables);
         Reading {
             function,
             dependence: reaching.data_dependence(),
@@ -149,18 +149,6 @@ fn closures<'r, 'a: 'r>(reading: &'r Reading<'a>) -> impl Iterator<Item = Readin
             sources: reading.sources,
         }
     })
-}
-
-fn parents(function: &Function) -> HashMap<&str, &Node> {
-    function
-        .nodes
-        .iter()
-        .flat_map(|node| {
-            node.children
-                .iter()
-                .map(move |child| (child.as_str(), node))
-        })
-        .collect()
 }
 
 #[cfg(test)]

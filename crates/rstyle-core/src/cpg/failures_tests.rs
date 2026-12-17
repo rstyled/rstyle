@@ -139,7 +139,7 @@ fn a_definition_the_unit_doesn_t_hold_can_t_be_followed() {
     let unit = document.unit.as_ref().unwrap();
     let tables = Tables::new(unit).unwrap();
     let open = &unit.functions.as_deref().unwrap()[at];
-    let flow = flow::derive(&document.coverage, open, tables.wording());
+    let flow = flow::derive(&document.coverage, open, &tables);
 
     let made = at_once(Source::Message("no name".into()));
     let found = failures::of(open, &flow, &tables);

@@ -1,11 +1,11 @@
 //! Boundary cases in evidence supplied by a frontend.
 
 use super::*;
-use crate::cpg::defects::{Reading, parents};
+use crate::cpg::defects::Reading;
 use crate::cpg::flow::{self, Reaching, Vertex};
 use crate::cpg::layout::bundle;
 use crate::cpg::source::Sources;
-use crate::cpg::tree::{Body, Tables};
+use crate::cpg::tree::{Body, Tables, parents};
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -20,7 +20,7 @@ fn with_reading(document: Value, index: usize, check: impl FnOnce(&Reading<'_>))
     let tables = Tables::new(unit).unwrap();
     let sources = Sources::new(unit).unwrap();
     let flow = flow::with_accesses(&document.coverage, function).unwrap();
-    let reaching = Reaching::of(function, &flow);
+    let reaching = Reaching::of(function, &flow, &tables);
     let reading = Reading {
         function,
         dependence: reaching.data_dependence(),

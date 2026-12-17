@@ -1,11 +1,13 @@
 //! Nodes of a language's own registered extensions, lowered by the role library contract data
 //! gives each one, so core needs no table of any language's syntax.
 
-use super::super::model::{Node, NodeKind, RefStatus, Spread, TargetKind};
+use super::super::model::{AccessMode, Node, NodeKind, Ref, RefStatus, Spread, TargetKind};
+use super::super::tree::{Argument, passes_alone, spread_of};
 use super::Collector;
 use super::frame::is_pattern;
-use crate::runtime_bounds::contracts::{Contracts, Implicit};
+use crate::runtime_bounds::contracts::{Contracts, Extension, Implicit};
 use crate::runtime_bounds::{Action, Callee, Flow, Value};
+use std::collections::BTreeSet;
 
 type Lowered = Result<u32, String>;
 
@@ -29,7 +31,7 @@ impl<'a> Collector<'_, '_, 'a> {
             .lazy
             .as_ref()
             .is_some_and(|lazy| node.modifiers.contains(lazy))
-            && !self.consumed_where_made(node, &role.consumed_by)?
+            && !self.consumed_where_made(node, role)?
         {
             let reason = "A lazy value not consumed by the call it's an argument of is unmodeled";
             return Ok(Some(self.unsupported(node, next, reason)));
@@ -52,24 +54,16 @@ impl<'a> Collector<'_, '_, 'a> {
         Ok(Some(entry))
     }
 
-    /// Whether the call a lazy node is an argument of drains it before returning, so it runs no
-    /// later than it would where it's written: unpacked into the call's arguments, or handed as
-    /// the first positional argument to an operation `consumed_by` names. A call that could keep
-    /// it, by a keyword, a later argument or a callee of the workspace's own, doesn't.
-    fn consumed_where_made(&self, node: &'a Node, consumed_by: &[String]) -> Result<bool, String> {
-        let parent = |child: &Node| {
-            let nodes = &self.facts.body.function.nodes;
-            nodes
-                .iter()
-                .find(|candidate| candidate.children.contains(&child.id))
-        };
-        let (call, argument) = match parent(node) {
-            Some(call) if call.kind == NodeKind::Call => (call, node),
-            Some(wrapper) if wrapper.kind == NodeKind::Extension => match parent(wrapper) {
-                Some(call) if call.kind == NodeKind::Call => (call, wrapper),
-                _ => return Ok(false),
-            },
-            _ => return Ok(false),
+    /// Whether the call a lazy node is an argument of runs all of it before returning, seeing what
+    /// it would where it's written. CPython unpacks a spread where it's written when another
+    /// argument passes values by position too. Otherwise the call runs the node once its other
+    /// arguments are evaluated, as a spread passing the only such values or the first positional
+    /// argument of an operation `consumed_by` names, so only when none of those writes a binding
+    /// the node's code holds. A call that could keep it, by a keyword, a later argument or a callee
+    /// of the workspace's own, doesn't drain it.
+    fn consumed_where_made(&self, node: &'a Node, role: &Extension) -> Result<bool, String> {
+        let Some((call, written)) = self.argument_of(node) else {
+            return Ok(false);
         };
         let Some(reference) = self.facts.reference(call) else {
             return Ok(false);
@@ -77,26 +71,86 @@ impl<'a> Collector<'_, '_, 'a> {
         let arguments = self.facts.body.arguments(call)?;
         let Some(at) = arguments
             .iter()
-            .position(|written| written.node.id == argument.id)
+            .position(|argument| argument.node.id == written.id)
         else {
             return Ok(false);
         };
-        let bindings = reference.arguments.as_ref();
-        let spread = bindings.and_then(|bindings| bindings.get(at)?.spread);
-        if spread == Some(Spread::Sequence) {
+        let unpacked = spread_of(reference, at) == Some(Spread::Sequence);
+        let alone = passes_alone(reference, &arguments, at);
+        if unpacked && !alone {
             return Ok(true);
         }
-        let first = argument.id == node.id
-            && arguments[at].position == Some(0)
-            && arguments[at].parameter.is_none();
+        let handed = written.id == node.id && self.drains(reference, &arguments[at], (role, alone));
+        Ok((unpacked || handed) && !self.written_beside(node, &arguments, at)?)
+    }
+
+    /// The call a lazy node is written as an argument of, and that argument: the node, or what
+    /// holds it, as a spread or a keyword does.
+    fn argument_of(&self, node: &'a Node) -> Option<(&'a Node, &'a Node)> {
+        let parent = |child: &Node| {
+            let nodes = &self.facts.body.function.nodes;
+            nodes
+                .iter()
+                .find(|candidate| candidate.children.contains(&child.id))
+        };
+        let holder = parent(node)?;
+        let (call, written) = match holder.kind {
+            NodeKind::Extension => (parent(holder)?, holder),
+            _ => (holder, node),
+        };
+        (call.kind == NodeKind::Call).then_some((call, written))
+    }
+
+    /// Whether the operation a call runs drains the lazy node it's handed as `argument`: its first
+    /// positional one, to an operation `consumed_by` names, unless `compared_by` names it too and
+    /// the call passes other values by position, which it compares the node with instead, and can
+    /// return it unrun.
+    fn drains(
+        &self,
+        reference: &Ref,
+        argument: &Argument<'_>,
+        (role, alone): (&Extension, bool),
+    ) -> bool {
+        let first = argument.position == Some(0) && argument.parameter.is_none();
         let operation = (reference.status == RefStatus::Resolved)
             .then(|| self.facts.declared(reference))
             .flatten()
             .and_then(|definition| definition.operation.as_deref());
-        Ok(
-            first
-                && operation.is_some_and(|operation| consumed_by.iter().any(|it| it == operation)),
-        )
+        let names = |operations: &[String]| {
+            operation.is_some_and(|operation| operations.iter().any(|it| it == operation))
+        };
+        first && names(&role.consumed_by) && (alone || !names(&role.compared_by))
+    }
+
+    /// Whether an argument of a call besides the one at `at` writes a binding the code of the lazy
+    /// `node` reads or writes. The call can evaluate it once the node is made and before running
+    /// it, as it does each written after it and, for a spread, each keyword.
+    fn written_beside(
+        &self,
+        node: &'a Node,
+        arguments: &[Argument<'a>],
+        at: usize,
+    ) -> Result<bool, String> {
+        let accesses = &self.facts.body.function.accesses;
+        let code = self.subtree(node)?;
+        let held: BTreeSet<&str> = accesses
+            .iter()
+            .filter(|access| code.contains(access.node.as_str()))
+            .map(|access| access.symbol.as_str())
+            .collect();
+        let others = arguments
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != at);
+        let mut beside = BTreeSet::new();
+        for (_, argument) in others {
+            beside.extend(self.subtree(argument.node)?);
+        }
+        Ok(accesses.iter().any(|access| {
+            access.mode != AccessMode::Read
+                && held.contains(access.symbol.as_str())
+                && beside.contains(access.node.as_str())
+        }))
     }
 
     // rstyle-allow(mutation_per_target): the collector accumulates the program in self by design

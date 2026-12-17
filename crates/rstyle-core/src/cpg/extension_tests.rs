@@ -5,6 +5,8 @@
 use super::run_bounds;
 use serde_json::{Value, json};
 
+mod lazy;
+
 const EXAMPLE: &str = include_str!("testdata/example.cpg.json");
 const COMPREHENSIONS: &str = include_str!("testdata/comprehensions-py.cpg.json");
 const DEFERRED: &str = include_str!("testdata/deferred-go.cpg.json");

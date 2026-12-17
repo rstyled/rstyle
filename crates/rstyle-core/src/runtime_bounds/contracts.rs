@@ -613,6 +613,7 @@ mod tests {
         let comprehension = contracts.extension("py:comprehension").unwrap();
         assert_eq!(comprehension.lazy.as_deref(), Some("py:lazy"));
         assert!(comprehension.consumed_by.iter().any(|it| it == "py:sum"));
+        assert_eq!(comprehension.advanced_by, ["py:next"]);
         assert_eq!(contracts.extension("py:format").unwrap().lazy, None);
         // An assignment to several targets has no role, and roles are keyed by namespace.
         assert_eq!(role("py:assign-chain"), None);
@@ -638,6 +639,15 @@ mod tests {
         let consumed = Contracts::parse_all(&[&file(&lazy)]).unwrap();
         assert_eq!(consumed.extension("t:e").unwrap().consumed_by, ["t:f"]);
         let eager = file(&lazy.replace("lazy = \"l\"\n", ""));
+        assert_eq!(
+            Contracts::parse_all(&[&eager]).unwrap_err(),
+            "Extension role that isn't lazy is consumed by [\"f\"]"
+        );
+        // So is one an operation advances, running part of it.
+        let advanced = lazy.replace("consumed_by", "advanced_by");
+        let advanced_role = Contracts::parse_all(&[&file(&advanced)]).unwrap();
+        assert_eq!(advanced_role.extension("t:e").unwrap().advanced_by, ["t:f"]);
+        let eager = file(&advanced.replace("lazy = \"l\"\n", ""));
         assert_eq!(
             Contracts::parse_all(&[&eager]).unwrap_err(),
             "Extension role that isn't lazy is consumed by [\"f\"]"

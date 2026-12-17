@@ -1,11 +1,11 @@
 //! Per-function and per-unit indexes, with the tree checks the derivations rely on.
 
 use super::model::{
-    Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Ref, Symbol,
-    Type, TypeKind, Unit,
+    Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Ref, Spread,
+    Symbol, Type, TypeKind, Unit,
 };
 use crate::wording::Wording;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Unit tables by ID.
 pub struct Tables<'a> {
@@ -101,6 +101,41 @@ pub struct Argument<'a> {
     /// are: a receiver is 0. None where the frontend can't know, as for a spread.
     pub position: Option<usize>,
     pub parameter: Option<&'a str>,
+}
+
+/// How the argument at `at` of a call unpacks into its parameters, as its reference binds it.
+pub(super) fn spread_of(reference: &Ref, at: usize) -> Option<Spread> {
+    reference.arguments.as_ref()?.get(at)?.spread
+}
+
+/// Whether no argument of a call but the one at `at` passes values by position. A receiver
+/// doesn't, nor does a keyword, which holds what it passes, or an argument that unpacks a mapping.
+pub(super) fn passes_alone(reference: &Ref, arguments: &[Argument<'_>], at: usize) -> bool {
+    let receiver = matches!(
+        reference.dispatch,
+        Some(Dispatch::Method | Dispatch::Dynamic)
+    );
+    let positional = |(other, argument): (usize, &Argument<'_>)| {
+        let named = argument.value.id != argument.node.id;
+        other != at && !named && spread_of(reference, other) != Some(Spread::Mapping)
+    };
+    !arguments
+        .iter()
+        .enumerate()
+        .skip(usize::from(receiver))
+        .any(positional)
+}
+
+/// Each node's parent, by the node's ID.
+pub(super) fn parents(function: &Function) -> HashMap<&str, &Node> {
+    let nodes = function.nodes.iter();
+    nodes
+        .flat_map(|node| {
+            node.children
+                .iter()
+                .map(move |child| (child.as_str(), node))
+        })
+        .collect()
 }
 
 /// One function body: its nodes form a tree under the root.

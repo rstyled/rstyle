@@ -150,6 +150,8 @@ mod flow_tests;
 #[cfg(test)]
 mod guard_clause_tests;
 #[cfg(test)]
+mod late_tests;
+#[cfg(test)]
 mod library_callee_tests;
 #[cfg(test)]
 mod py_effect_tests;
