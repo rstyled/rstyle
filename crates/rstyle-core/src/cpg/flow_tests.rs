@@ -1,13 +1,32 @@
 //! The derivations over flows no frontend's lowering shapes: any graph a document can hold.
 
 use super::flow::{Derived, Flow, Reaching, Standing, derive};
-use super::model::{Coverage, Function};
-use crate::wording::Wording;
+use super::model::{Coverage, Function, Unit};
+use super::tree::Tables;
 use serde_json::{Value, json};
+
+/// A unit of `language` that defines nothing.
+fn unit(language: &str) -> Unit {
+    serde_json::from_value(json!({
+        "id": "unit", "language": {"name": language, "version": "1"},
+        "toolchain": {"name": "toolchain", "version": "1"},
+        "target": {"triple": "target", "pointer_width": 64}, "configuration": [],
+        "semantics": {"integer_overflow": "wrapping", "exceptions": "none"},
+        "files": [], "namespaces": [], "imports": [], "definitions": [], "types": [],
+        "values": [], "instances": [],
+    }))
+    .unwrap()
+}
+
+/// What core derives of `function` in the terms of `language`.
+fn flow_in(language: &str, coverage: &Coverage, function: &Function) -> Derived {
+    let unit = unit(language);
+    derive(coverage, function, &Tables::new(&unit).unwrap())
+}
 
 /// What core derives of `function` in Rust's terms.
 fn rust_flow(coverage: &Coverage, function: &Function) -> Derived {
-    derive(coverage, function, Wording::of("rust"))
+    flow_in("rust", coverage, function)
 }
 
 const ENTRY: &str = "entry";
@@ -297,9 +316,13 @@ fn a_vertex_the_entry_never_reaches_has_no_facts() {
 }
 
 fn data(shape: &Shape<'_>) -> Vec<(String, String, String)> {
-    let function = shape.function();
-    let flow = Flow::of(&function).unwrap();
-    Reaching::of(&function, &flow)
+    dependence(&shape.function())
+}
+
+fn dependence(function: &Function) -> Vec<(String, String, String)> {
+    let flow = Flow::of(function).unwrap();
+    let unit = unit("rust");
+    Reaching::of(function, &flow, &Tables::new(&unit).unwrap())
         .data_dependence()
         .into_iter()
         .map(|(source, target, symbol)| {
@@ -369,6 +392,228 @@ fn a_compound_assignment_replaces_what_it_reads() {
     assert!(edges.contains(&triple("first", "second", "x")));
     assert!(edges.contains(&triple("second", "use", "x")));
     assert!(!edges.contains(&triple("first", "use", "x")));
+}
+
+/// `x = init; x += (x := other); use(x)`, run as Python runs it: the name, then the operand
+/// that rebinds it, then the assignment, which stores its result.
+const REBOUND: &[(&str, &str, &str)] = &[
+    (ENTRY, "init", "normal"),
+    ("init", "target", "normal"),
+    ("target", "walrus", "normal"),
+    ("walrus", "assign", "normal"),
+    ("assign", "use", "normal"),
+    ("use", EXIT, "normal"),
+];
+
+const REBOUND_ACCESSES: &[(&str, &str, &str)] = &[
+    ("init", "x", "write"),
+    ("target", "x", "read_write"),
+    ("walrus", "x", "write"),
+    ("use", "x", "read"),
+];
+
+fn rebound() -> Shape<'static> {
+    Shape {
+        edges: REBOUND,
+        accesses: REBOUND_ACCESSES,
+        parameters: &[],
+        compound: &[("assign", "target")],
+    }
+}
+
+#[test]
+fn a_compound_assignment_stores_its_result_after_its_operands() {
+    let edges = data(&rebound());
+
+    // The name is read before the operand rebinds it, and the result replaces both.
+    assert_eq!(
+        edges,
+        vec![triple("init", "target", "x"), triple("target", "use", "x")]
+    );
+}
+
+#[test]
+fn a_read_in_a_compound_assignments_operand_sees_the_value_before_it() {
+    // `while x: x += x`
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "head", "normal"),
+            ("head", "target", "true"),
+            ("target", "operand", "normal"),
+            ("operand", "assign", "normal"),
+            ("assign", "head", "normal/back_edge"),
+            ("head", EXIT, "false/loop_exit"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("head", "x", "read"),
+            ("target", "x", "read_write"),
+            ("operand", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    // The operand sees what the name held as the pass began: the first value, or the result
+    // of the pass before.
+    assert_eq!(
+        edges,
+        vec![
+            triple("init", "head", "x"),
+            triple("init", "target", "x"),
+            triple("init", "operand", "x"),
+            triple("target", "head", "x"),
+            triple("target", "target", "x"),
+            triple("target", "operand", "x"),
+        ]
+    );
+}
+
+#[test]
+fn other_writes_stay_where_they_run_around_a_compound_assignment() {
+    // `x = init; x += (y := other); read(x, y); x = overwrite; use(x)`
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "target", "normal"),
+            ("target", "other", "normal"),
+            ("other", "assign", "normal"),
+            ("assign", "read", "normal"),
+            ("read", "overwrite", "normal"),
+            ("overwrite", "use", "normal"),
+            ("use", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("other", "y", "write"),
+            ("read", "x", "read"),
+            ("read", "y", "read"),
+            ("overwrite", "x", "write"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    assert_eq!(
+        edges,
+        vec![
+            triple("init", "target", "x"),
+            triple("target", "read", "x"),
+            triple("other", "read", "y"),
+            triple("overwrite", "use", "x"),
+        ]
+    );
+}
+
+/// `x = init; try: x += operand() except: handler(x)`, then `use(x)`, where `raising` is
+/// what raises to the handler.
+fn handled(raising: &'static str) -> Vec<(String, String, String)> {
+    data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "target", "normal"),
+            ("target", "operand", "normal"),
+            ("operand", "assign", "normal"),
+            ("assign", "use", "normal"),
+            ("use", EXIT, "normal"),
+            (raising, "handler", "exception"),
+            ("handler", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("handler", "x", "read"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    })
+}
+
+#[test]
+fn an_exception_leaves_a_compound_assignment_with_whatever_it_may_have_stored() {
+    // An operand that raises leaves before the assignment runs.
+    assert_eq!(
+        handled("operand"),
+        vec![
+            triple("init", "target", "x"),
+            triple("init", "handler", "x"),
+            triple("target", "use", "x"),
+        ]
+    );
+
+    // The assignment can raise before it stores, or after it updated in place.
+    assert_eq!(
+        handled("assign"),
+        vec![
+            triple("init", "target", "x"),
+            triple("init", "handler", "x"),
+            triple("target", "use", "x"),
+            triple("target", "handler", "x"),
+        ]
+    );
+}
+
+#[test]
+fn a_compound_assignment_run_before_its_name_keeps_the_write_at_the_name() {
+    let edges = data(&Shape {
+        edges: &[
+            (ENTRY, "init", "normal"),
+            ("init", "assign", "normal"),
+            ("assign", "target", "normal"),
+            ("target", "use", "normal"),
+            ("use", EXIT, "normal"),
+        ],
+        accesses: &[
+            ("init", "x", "write"),
+            ("target", "x", "read_write"),
+            ("use", "x", "read"),
+        ],
+        parameters: &[],
+        compound: &[("assign", "target")],
+    });
+
+    assert_eq!(
+        edges,
+        vec![triple("init", "target", "x"), triple("target", "use", "x")]
+    );
+}
+
+#[test]
+fn a_compound_assignment_to_part_of_a_value_leaves_its_name_rebound() {
+    let mut function = rebound().function();
+    let target = function.nodes.iter_mut().find(|node| node.id == "target");
+    target.unwrap().kind = super::model::NodeKind::FieldAccess;
+
+    // `x.f += (x := other)` updates what `x` held before; `x` keeps what the operand bound.
+    assert_eq!(
+        dependence(&function),
+        vec![triple("init", "target", "x"), triple("walrus", "use", "x")]
+    );
+}
+
+#[test]
+fn what_else_can_change_a_compound_assignments_name_still_qualifies_its_result() {
+    let reaching_use = |function: &Function| -> Vec<(String, bool)> {
+        let derived = rust_flow(&coverage("supported", "supported"), function);
+        let edges = derived.data.unwrap().into_iter();
+        let edges = edges.filter(|edge| edge.target == "use");
+        edges.map(|edge| (edge.source, edge.approximate)).collect()
+    };
+    let mut function = rebound().function();
+    assert_eq!(reaching_use(&function), vec![("target".to_owned(), false)]);
+
+    function.places = vec![
+        serde_json::from_value(json!({
+            "id": "p", "node": "init", "root": {"symbol": "x"}, "path": [],
+            "access": "read", "mode": "exclusive",
+        }))
+        .unwrap(),
+    ];
+    assert_eq!(reaching_use(&function), vec![("target".to_owned(), true)]);
 }
 
 #[test]
@@ -468,7 +713,7 @@ fn a_binding_a_raw_pointer_reaches_can_change_through_it() {
         parameters: &[],
         compound: &[],
     };
-    let with_place = |mode: &str, wording| {
+    let with_place = |mode: &str, language: &str| {
         let mut function = shape.function();
         function.places = vec![
             serde_json::from_value(json!({
@@ -477,13 +722,13 @@ fn a_binding_a_raw_pointer_reaches_can_change_through_it() {
             }))
             .unwrap(),
         ];
-        derive(&coverage("supported", "supported"), &function, wording)
+        flow_in(language, &coverage("supported", "supported"), &function)
     };
 
-    let shared = with_place("shared", Wording::of("rust"));
+    let shared = with_place("shared", "rust");
     assert_eq!(shared.standing, Standing::Known, "{:?}", shared.reasons);
 
-    let raw = with_place("raw", Wording::of("rust"));
+    let raw = with_place("raw", "rust");
     assert_eq!(raw.standing, Standing::Approximated);
     assert!(
         raw.reasons
@@ -492,7 +737,7 @@ fn a_binding_a_raw_pointer_reaches_can_change_through_it() {
     );
     assert!(raw.data.unwrap().iter().all(|edge| edge.approximate));
 
-    let in_cxx = with_place("raw", Wording::of("cxx")).reasons;
+    let in_cxx = with_place("raw", "cxx").reasons;
     let expected = "x can also change through a reference, a pointer, a lambda capture or a write to part of it";
     assert!(in_cxx.iter().any(|reason| reason == expected), "{in_cxx:?}");
 }
@@ -507,4 +752,709 @@ fn what_a_frontend_cannot_say_about_aliasing_is_recorded_and_unwinding_assumed_a
     let unstated = rust_flow(&coverage("supported", "unknown"), &function);
     assert_eq!(unstated.standing, Standing::Approximated);
     assert_eq!(unstated.reasons.len(), 1);
+}
+
+mod return_values {
+    use super::*;
+    use crate::cpg::model::{Node, NodeKind};
+
+    const NORMAL: &[(&str, &str, &str)] = &[
+        (ENTRY, "expr", "normal"),
+        ("expr", "ret", "normal"),
+        ("ret", EXIT, "return"),
+    ];
+
+    fn returning(edges: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut function = bare(edges);
+        function.definition = "def:py::m.total".into();
+        let ret = function.nodes.iter_mut().find(|n| n.id == "ret").unwrap();
+        ret.kind = NodeKind::Return;
+        ret.children = vec!["expr".into()];
+        let expr = function.nodes.iter_mut().find(|n| n.id == "expr").unwrap();
+        expr.ty = Some("int".into());
+        function
+    }
+
+    fn results(f: &Function) -> Vec<super::super::flow::ResultEdge> {
+        rust_flow(&coverage("supported", "supported"), f).results
+    }
+
+    fn initial(f: &mut Function, value: Value) {
+        f.extensions = Some(
+            serde_json::from_value(json!({
+                "py:initial-call":{"return":"ret", "expression":"expr", "value":value}
+            }))
+            .unwrap(),
+        );
+    }
+
+    fn computed(f: &mut Function, ty: &str) {
+        f.values.push(
+            serde_json::from_value(json!({
+                "node":"expr","type":ty,"value":{"kind":"integer","value":"5"}
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_result_edge_needs_no_constant_and_survives_saved_run_replay() {
+        let mut f = returning(NORMAL);
+        assert!(results(&f)[0].value.is_none());
+        computed(&mut f, "int");
+        let flow = rust_flow(&coverage("supported", "supported"), &f);
+        let saved = serde_json::to_value(&flow).unwrap();
+        assert_eq!(
+            saved["results"],
+            json!([{"source":"expr","target":"ret","exit":EXIT,
+            "type":"int","value":{"kind":"integer","value":"5"}}])
+        );
+        let restored: Derived = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.results, flow.results);
+    }
+
+    #[test]
+    fn first_call_is_scoped_to_one_branch_and_preserves_the_other() {
+        let mut f = returning(&[
+            (ENTRY, "test", "normal"),
+            ("test", "expr", "true"),
+            ("test", "other", "false"),
+            ("other", EXIT, "return"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        let before = rust_flow(&coverage("supported", "supported"), &f);
+        let dict = json!({"kind":"dict","items":[[{"kind":"string","value":"count"},{"kind":"integer","value":"1"}]]});
+        initial(&mut f, dict.clone());
+        let after = rust_flow(&coverage("supported", "supported"), &f);
+        assert_eq!(before.dominators, after.dominators);
+        assert_eq!(after.results[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(after.results[0].value.as_ref(), Some(&dict));
+        f.definition = "def:other::total".into();
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn fresh_directory_results_retain_their_condition_in_saved_flow() {
+        let mut f = returning(NORMAL);
+        let key = "py:fresh-directory-call";
+        let fact =
+            json!({"return":"ret","expression":"expr","value":{"kind":"integer","value":"5"}});
+        f.extensions = Some(serde_json::from_value(json!({(key):fact})).unwrap());
+        let edge = &results(&f)[0];
+        assert_eq!(edge.context.as_deref(), Some(key));
+        assert_eq!(edge.value.as_ref(), Some(&fact["value"]));
+        let saved = serde_json::to_value(edge).unwrap();
+        assert_eq!(saved["context"], key);
+        let restored: super::super::flow::ResultEdge = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, *edge);
+
+        f.extensions =
+            Some(serde_json::from_value(json!({(key):fact,"py:initial-call":fact})).unwrap());
+        assert!(results(&f)[0].value.is_none());
+        f.extensions = Some(serde_json::from_value(json!({"py:other":fact})).unwrap());
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn an_incomplete_or_unrelated_directory_result_is_ignored() {
+        let mut f = returning(NORMAL);
+        for fact in [
+            json!({"return":"ret","expression":"expr"}),
+            json!({"return":"other","expression":"expr","value":{"kind":"unit"}}),
+            json!({"return":"ret","expression":"expr","value":{"kind":"unknown"}}),
+        ] {
+            f.extensions =
+                Some(serde_json::from_value(json!({"py:fresh-directory-call":fact})).unwrap());
+            assert!(results(&f)[0].value.is_none());
+        }
+    }
+
+    const ISOLATED: &str = "py:isolated-linux-call";
+    /// Every invocation context, from the least restrictive.
+    const CONTEXTS: [&str; 3] = ["py:initial-call", "py:fresh-directory-call", ISOLATED];
+
+    /// The first-call record of `value` at this function's return.
+    fn first(value: Value) -> Value {
+        json!({"return":"ret","expression":"expr","value":value})
+    }
+
+    /// `function` carrying exactly these extensions.
+    fn carrying(mut function: Function, extensions: Value) -> Function {
+        function.extensions = Some(serde_json::from_value(extensions).unwrap());
+        function
+    }
+
+    fn unknown(f: &Function) -> bool {
+        let edge = &results(f)[0];
+        edge.value.is_none() && edge.context.is_none()
+    }
+
+    #[test]
+    fn isolated_results_retain_their_condition_in_saved_flow() {
+        let five = json!({"kind":"integer","value":"5"});
+        let f = carrying(returning(NORMAL), json!({(ISOLATED):first(five.clone())}));
+        let flow = rust_flow(&coverage("supported", "supported"), &f);
+        assert_eq!(flow.results.len(), 1);
+        assert_eq!(flow.results[0].context.as_deref(), Some(ISOLATED));
+        assert_eq!(flow.results[0].value.as_ref(), Some(&five));
+        let saved = serde_json::to_value(&flow).unwrap();
+        assert_eq!(saved["results"][0]["context"], ISOLATED);
+        let restored: Derived = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.results, flow.results);
+        assert!(unknown(&returning(NORMAL)));
+    }
+
+    #[test]
+    fn an_isolated_result_needs_a_zero_argument_python_function() {
+        let unit = json!({(ISOLATED):first(json!({"kind":"unit"}))});
+        let base = carrying(returning(NORMAL), unit);
+        assert_eq!(results(&base)[0].context.as_deref(), Some(ISOLATED));
+        let narrowed: [fn(&mut Function); 4] = [
+            |f| f.definition = "def:other::total".into(),
+            |f| f.signature.owner_type = Some("type:c".into()),
+            |f| {
+                let receiver = json!({"symbol":"self","type":"type:c"});
+                f.signature.receiver = Some(serde_json::from_value(receiver).unwrap());
+            },
+            |f| {
+                let parameter = json!({"position":0,"symbol":"p","type":"type:int"});
+                f.signature.parameters = vec![serde_json::from_value(parameter).unwrap()];
+            },
+        ];
+        for (index, narrow) in narrowed.iter().enumerate() {
+            let mut f = base.clone();
+            narrow(&mut f);
+            assert!(unknown(&f), "narrowed {index}");
+        }
+    }
+
+    #[test]
+    fn contexts_exclude_each_other_even_with_duplicate_records() {
+        let five = first(json!({"kind":"integer","value":"5"}));
+        let six = first(json!({"kind":"integer","value":"6"}));
+        for (index, context) in CONTEXTS.into_iter().enumerate() {
+            let alone = carrying(returning(NORMAL), json!({(context):five}));
+            assert_eq!(results(&alone)[0].context.as_deref(), Some(context));
+            assert_eq!(results(&alone)[0].value.as_ref(), Some(&five["value"]));
+            for other in &CONTEXTS[index + 1..] {
+                for (left, right) in [(&five, &five), (&five, &six), (&six, &five)] {
+                    let both = json!({(context):left, (*other):right});
+                    let f = carrying(returning(NORMAL), both);
+                    assert!(unknown(&f), "{context} {other}");
+                }
+            }
+        }
+        for record in [&five, &six] {
+            let all = json!({(CONTEXTS[0]):five, (CONTEXTS[1]):five, (CONTEXTS[2]):record});
+            assert!(unknown(&carrying(returning(NORMAL), all)));
+        }
+    }
+
+    #[test]
+    fn a_malformed_context_never_yields_to_another() {
+        let valid = first(json!({"kind":"unit"}));
+        let mut extra = valid.clone();
+        extra["note"] = json!("isolated");
+        let malformed = [
+            Value::Null,
+            json!("ret"),
+            json!([valid]),
+            json!({}),
+            json!({"return":"ret","expression":"expr"}),
+            json!({"return":"ret","expression":"expr","result":{"kind":"unit"}}),
+            extra,
+            first(json!({"kind":"unknown"})),
+            json!({"return":"other","expression":"expr","value":{"kind":"unit"}}),
+            json!({"return":"ret","expression":"other","value":{"kind":"unit"}}),
+        ];
+        for broken in CONTEXTS {
+            for bad in &malformed {
+                let alone = carrying(returning(NORMAL), json!({(broken):bad}));
+                assert!(unknown(&alone), "{broken} {bad}");
+                for other in CONTEXTS.into_iter().filter(|c| *c != broken) {
+                    let both = json!({(broken):bad, (other):valid});
+                    let f = carrying(returning(NORMAL), both);
+                    assert!(unknown(&f), "{broken} {bad} {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_exact_isolated_key_is_a_context() {
+        let fact = first(json!({"kind":"unit"}));
+        for key in [
+            "py:isolated-linux",
+            "py:isolated_linux_call",
+            "py:Isolated-linux-call",
+            "py:isolated-linux-call ",
+            "go:isolated-linux-call",
+            "isolated-linux-call",
+        ] {
+            let alone = carrying(returning(NORMAL), json!({(key):fact}));
+            assert!(unknown(&alone), "{key}");
+            // An unrelated extension neither answers nor competes with a context.
+            let beside = carrying(returning(NORMAL), json!({(key):fact, (ISOLATED):fact}));
+            assert_eq!(
+                results(&beside)[0].context.as_deref(),
+                Some(ISOLATED),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_isolated_result_never_makes_an_operand_unconditional() {
+        let five = json!({"kind":"integer","value":"5"});
+        let isolated = json!({(ISOLATED):first(five.clone())});
+        // An agreeing ordinary value stands on its own, not on the condition.
+        let mut direct = carrying(returning(NORMAL), isolated.clone());
+        computed(&mut direct, "int");
+        assert_eq!(results(&direct)[0].value.as_ref(), Some(&five));
+        assert!(results(&direct)[0].context.is_none());
+        // After cleanup only the invocation's result describes it, so the condition stays.
+        let mut cleaned = carrying(cleanup(&[("clean", "finally", "normal")]), isolated.clone());
+        computed(&mut cleaned, "int");
+        assert_eq!(results(&cleaned)[0].context.as_deref(), Some(ISOLATED));
+        assert_eq!(results(&cleaned)[0].value.as_ref(), Some(&five));
+        cleaned.extensions = None;
+        assert!(results(&cleaned).is_empty());
+        // Duplicate ordinary values, one of another type, or one that disagrees: no answer.
+        let mut duplicate = carrying(returning(NORMAL), isolated.clone());
+        computed(&mut duplicate, "int");
+        computed(&mut duplicate, "int");
+        let mut mistyped = carrying(returning(NORMAL), isolated);
+        computed(&mut mistyped, "str");
+        let six = first(json!({"kind":"integer","value":"6"}));
+        let mut disputed = carrying(returning(NORMAL), json!({(ISOLATED):six}));
+        computed(&mut disputed, "int");
+        for f in [duplicate, mistyped, disputed] {
+            assert!(unknown(&f));
+        }
+    }
+
+    #[test]
+    fn an_isolated_result_alone_resumes_after_cleanup() {
+        let empty = json!({"kind":"array","items":[]});
+        let fact = first(empty.clone());
+        let linear = &[("clean", "finally", "normal")];
+        for f in [cleanup(linear), merged(RESUME)] {
+            let edges = results(&carrying(f, json!({(ISOLATED):fact})));
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].context.as_deref(), Some(ISOLATED));
+            assert_eq!(edges[0].value.as_ref(), Some(&empty));
+            assert_eq!(edges[0].exit, EXIT);
+        }
+        // A result after cleanup needs its one context; it has none where two overlap.
+        for weaker in &CONTEXTS[..2] {
+            let both = carrying(cleanup(linear), json!({(ISOLATED):fact, (*weaker):fact}));
+            assert!(results(&both).is_empty(), "{weaker}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_conflicting_values_do_not_reach_the_exit() {
+        let mut f = returning(NORMAL);
+        initial(&mut f, json!({"kind":"integer","value":"3"}));
+        computed(&mut f, "str");
+        assert!(results(&f)[0].value.is_none());
+        f.values.clear();
+        computed(&mut f, "int");
+        assert!(results(&f)[0].value.is_none());
+        f.extensions = None;
+        computed(&mut f, "int");
+        assert!(results(&f)[0].value.is_none());
+    }
+
+    #[test]
+    fn no_edge_on_dead_paths_missing_operands_and_bypasses() {
+        let mut dead = returning(&[
+            (ENTRY, EXIT, "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        assert!(results(&dead).is_empty());
+        dead.cfg = returning(NORMAL).cfg;
+        for node in &mut dead.nodes {
+            node.children.clear();
+        }
+        assert!(results(&dead).is_empty());
+        let bypass = returning(&[
+            (ENTRY, "expr", "normal"),
+            (ENTRY, "ret", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        assert!(results(&bypass).is_empty());
+        let unwind = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "exception"),
+        ]);
+        assert!(results(&unwind).is_empty());
+    }
+
+    fn cleanup(extra: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut edges = NORMAL[..2].to_vec();
+        edges.push(("ret", "clean", "return"));
+        edges.extend_from_slice(extra);
+        edges.push(("finally", EXIT, "return"));
+        let mut f = returning(&edges);
+        let end = f.nodes.iter_mut().find(|n| n.id == "finally").unwrap();
+        end.kind = NodeKind::Block;
+        end.original_kind = "Try.finally".into();
+        initial(&mut f, json!({"kind":"array","items":[]}));
+        f
+    }
+
+    #[test]
+    fn pending_return_resumes_after_linear_cleanup() {
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        let edges = results(&f);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+        assert_eq!(edges[0].exit, EXIT);
+        f.extensions = None;
+        computed(&mut f, "int");
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn cleanup_must_preserve_the_pending_return() {
+        for extra in [
+            vec![("clean", "finally", "exception")],
+            vec![("clean", "finally", "normal"), ("clean", EXIT, "return")],
+            vec![("clean", "clean", "normal")],
+        ] {
+            assert!(results(&cleanup(&extra)).is_empty());
+        }
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        let end = f.nodes.iter_mut().find(|n| n.id == "finally").unwrap();
+        end.original_kind = "Block".into();
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn cleanup_cannot_replace_a_return_or_suspend_it() {
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        let kinds = [
+            NodeKind::Return,
+            NodeKind::Yield,
+            NodeKind::Unsupported,
+            NodeKind::Extension,
+        ];
+        for kind in kinds {
+            f.nodes.iter_mut().find(|n| n.id == "clean").unwrap().kind = kind;
+            assert!(results(&f).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_known_operand_keeps_its_invocation_context_across_cleanup() {
+        let five = json!({"kind":"integer","value":"5"});
+        let mut direct = returning(NORMAL);
+        initial(&mut direct, five.clone());
+        computed(&mut direct, "int");
+        assert!(results(&direct)[0].context.is_none());
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        initial(&mut f, five.clone());
+        computed(&mut f, "int");
+        let edges = results(&f);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value.as_ref(), Some(&five));
+        initial(&mut f, json!({"kind":"integer","value":"6"}));
+        assert!(results(&f).is_empty());
+    }
+
+    fn node<'f>(f: &'f mut Function, id: &str) -> &'f mut Node {
+        f.nodes.iter_mut().find(|n| n.id == id).unwrap()
+    }
+
+    const STAR: (&str, &str) = ("py:star", "Starred");
+    const KEYWORD: (&str, &str) = ("py:keyword", "keyword");
+
+    /// The cleanup of `passing`: its callee, its operand, the argument and the call.
+    const PASSING: &[(&str, &str, &str)] = &[
+        ("clean", "xs", "normal"),
+        ("xs", "star", "normal"),
+        ("star", "call", "normal"),
+        ("call", "finally", "normal"),
+    ];
+
+    /// `finally: clean(*xs)`, or `clean(**xs)` as a keyword: the argument evaluates its
+    /// operand just before it, and the call after it passes it.
+    fn passing((extension, original): (&str, &str)) -> Function {
+        let mut f = cleanup(PASSING);
+        let star = node(&mut f, "star");
+        *star = Node {
+            kind: NodeKind::Extension,
+            original_kind: original.into(),
+            extension: Some(extension.into()),
+            children: vec!["xs".into()],
+            ..star.clone()
+        };
+        let call = node(&mut f, "call");
+        call.original_kind = "Call".into();
+        call.children = vec!["clean".into(), "star".into()];
+        f
+    }
+
+    #[test]
+    fn an_unpacked_or_named_argument_resumes_the_return_as_its_call_does() {
+        for form in [STAR, KEYWORD] {
+            let edges = results(&passing(form));
+            assert_eq!(edges.len(), 1, "{form:?}");
+            assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+            assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+            assert_eq!(edges[0].exit, EXIT);
+        }
+        // `clean(finalizer=xs)` names its argument.
+        let mut named = passing(KEYWORD);
+        node(&mut named, "star").member = Some("finalizer".into());
+        assert_eq!(results(&named).len(), 1);
+        // Only the invocation's own result in a Python definition passes cleanup.
+        let mut ordinary = passing(STAR);
+        ordinary.extensions = None;
+        computed(&mut ordinary, "int");
+        assert!(results(&ordinary).is_empty());
+        let mut foreign = passing(STAR);
+        foreign.definition = "def:other::total".into();
+        assert!(results(&foreign).is_empty());
+    }
+
+    #[test]
+    fn cleanup_runs_no_other_extension() {
+        for form in [
+            // Suspension, a foreign or unqualified form, and forms that disagree.
+            ("py:await", "Await"),
+            ("go:star", "Starred"),
+            ("star", "Starred"),
+            ("py:star", "keyword"),
+            ("py:keyword", "Starred"),
+            ("py:star", "Starred.binding"),
+        ] {
+            assert!(results(&passing(form)).is_empty(), "{form:?}");
+        }
+        let mut unnamed = passing(STAR);
+        node(&mut unnamed, "star").extension = None;
+        assert!(results(&unnamed).is_empty());
+        // The form on a node of another kind does not make it an argument.
+        for kind in [NodeKind::Return, NodeKind::Yield, NodeKind::Unsupported] {
+            let mut f = passing(STAR);
+            node(&mut f, "star").kind = kind;
+            assert!(results(&f).is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_argument_passes_its_operand_to_a_call_later_in_the_cleanup() {
+        let tampers: &[fn(&mut Function)] = &[
+            // Its operand is not what ran just before it, or not its only child.
+            |f| node(f, "star").children = vec!["clean".into()],
+            |f| node(f, "star").children.clear(),
+            |f| node(f, "star").children.push("clean".into()),
+            // No call passes it, it is the callee, it is passed twice, or two nodes hold it.
+            |f| node(f, "call").children = vec!["clean".into()],
+            |f| node(f, "call").children = vec!["star".into(), "xs".into()],
+            |f| node(f, "call").children.push("star".into()),
+            |f| node(f, "clean").children.push("star".into()),
+            // What holds it is a display, or a call by kind alone.
+            |f| node(f, "call").kind = NodeKind::Array,
+            |f| node(f, "call").original_kind = "List".into(),
+            // The call that passes it ran before it.
+            |f| {
+                node(f, "call").children = vec!["clean".into()];
+                let clean = node(f, "clean");
+                clean.original_kind = "Call".into();
+                clean.children = vec!["xs".into(), "star".into()];
+            },
+            // The call that passes it does not run in the cleanup.
+            |f| {
+                let mut other = node(f, "call").clone();
+                other.id = "elsewhere".into();
+                f.nodes.push(other);
+                node(f, "call").children = vec!["clean".into()];
+            },
+            // Control leaves the argument another way, or reaches its call another way.
+            |f| f.cfg = cleanup(&[PASSING, &[("star", EXIT, "exception")]].concat()).cfg,
+            |f| f.cfg = cleanup(&[PASSING, &[("xs", "call", "normal")]].concat()).cfg,
+        ];
+        for (index, tamper) in tampers.iter().enumerate() {
+            let mut f = passing(STAR);
+            tamper(&mut f);
+            assert!(results(&f).is_empty(), "tamper {index}");
+        }
+    }
+
+    const RAISE: &str = "raise";
+
+    /// A finally suite that a handler's return and an exception enter too. Its dispatch
+    /// leaves by `resume` as well as by the return `cleanup` gives it.
+    fn merged(resume: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut edges = vec![
+            ("expr", "handler", "exception"),
+            ("handler", "other", "true"),
+            ("handler", "clean", "exception"),
+            ("other", "clean", "return"),
+            ("clean", "finally", "normal"),
+        ];
+        edges.extend_from_slice(resume);
+        let mut f = cleanup(&edges);
+        f.nodes.retain(|n| n.id != RAISE);
+        let raise = json!({"id": RAISE, "kind": "exceptional"});
+        f.cfg.exits.push(serde_json::from_value(raise).unwrap());
+        f
+    }
+
+    const RESUME: &[(&str, &str, &str)] =
+        &[("finally", RAISE, "exception"), ("finally", EXIT, "return")];
+
+    #[test]
+    fn a_merged_dispatch_resumes_each_pending_return_at_the_normal_exit() {
+        let edges = results(&merged(RESUME));
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+        assert_eq!(edges[0].exit, EXIT);
+        // A pending exception that nothing catches may leave by no edge at all.
+        assert_eq!(results(&merged(&RESUME[1..])).len(), 1);
+    }
+
+    #[test]
+    fn a_merged_dispatch_resumes_only_what_entered_its_suite() {
+        let [raise, back] = [RESUME[0], RESUME[1]];
+        for resume in [
+            // A pending return with no resumption of its own, one too many, or a raise
+            // no pending exception accounts for.
+            vec![raise],
+            vec![raise, back, back],
+            vec![raise, raise, back],
+            // A return or exception that leaves anywhere but to its own exit.
+            vec![raise, ("finally", RAISE, "return")],
+            vec![back, ("finally", EXIT, "exception")],
+            vec![back, ("finally", "handler", "exception")],
+            // An ordinary branch, or a transfer that repeats a loop.
+            vec![raise, back, ("finally", "other", "normal")],
+            vec![raise, ("finally", EXIT, "return/back_edge")],
+            // An arrival that is neither a return nor an exception, or one past the start.
+            vec![raise, back, ("handler", "clean", "normal")],
+            vec![raise, back, ("handler", "finally", "exception")],
+        ] {
+            assert!(results(&merged(&resume)).is_empty(), "{resume:?}");
+        }
+        let mut f = merged(RESUME);
+        f.cfg.exits[1].kind = "process_termination".into();
+        assert!(results(&f).is_empty());
+    }
+
+    const TAKER: &str = "with";
+
+    /// `with manager: try: return expr finally: clean()`, where an exception from `expr` enters
+    /// the cleanup as well. The call in the cleanup raises to `taker`, and so does the dispatch
+    /// for that pending exception. `with` can carry on to the normal exit without the return.
+    fn handled(
+        taker: &'static str,
+        extra: &[(&'static str, &'static str, &'static str)],
+    ) -> Function {
+        let mut edges = vec![
+            ("expr", "clean", "exception"),
+            ("clean", "finally", "normal"),
+            ("clean", taker, "exception"),
+            ("finally", taker, "exception"),
+            (TAKER, "after", "normal"),
+            ("after", EXIT, "normal"),
+        ];
+        edges.extend_from_slice(extra);
+        cleanup(&edges)
+    }
+
+    #[test]
+    fn a_taken_exception_abandons_the_return_without_redirecting_it() {
+        let edges = results(&handled(TAKER, &[]));
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+        assert_eq!(edges[0].exit, EXIT);
+        // Only the invocation's own result passes cleanup.
+        let mut ordinary = handled(TAKER, &[]);
+        ordinary.extensions = None;
+        computed(&mut ordinary, "int");
+        assert!(results(&ordinary).is_empty());
+        // With nothing around the statement to take it, the call raises out of the function.
+        let out = merged(&[RESUME, &[("clean", RAISE, "exception")]].concat());
+        assert_eq!(results(&out).len(), 1);
+    }
+
+    #[test]
+    fn only_one_construct_apart_from_the_cleanup_takes_its_exceptions() {
+        // An exit, the cleanup itself, or a second construct beside the first.
+        let beside = [("clean", "outer", "exception"), ("outer", EXIT, "normal")];
+        for f in [
+            handled(EXIT, &[]),
+            handled("clean", &[]),
+            handled(TAKER, &beside),
+        ] {
+            assert!(results(&f).is_empty());
+        }
+        // Nothing the construct leads to enters the cleanup again.
+        assert!(results(&handled(TAKER, &[("after", "expr", "normal")])).is_empty());
+        // A raise no pending exception accounts for, or one that repeats a loop.
+        for extra in [
+            ("finally", TAKER, "exception"),
+            ("clean", TAKER, "exception/back_edge"),
+        ] {
+            assert!(results(&handled(TAKER, &[extra])).is_empty(), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn no_partial_or_unbounded_first_result() {
+        let mut f = returning(NORMAL);
+        let mut nested = json!({"kind":"unit"});
+        for _ in 0..17 {
+            nested = json!({"kind":"array", "items":[nested]});
+        }
+        for val in [
+            nested,
+            json!({"kind":"tuple","items":[{"kind":"unknown"}]}),
+            json!({"kind":"bool","value":"1"}),
+            json!({"kind":"float","value":"nan"}),
+            json!({"kind":"dict","items":[[]]}),
+        ] {
+            initial(&mut f, val);
+            assert!(results(&f)[0].value.is_none());
+        }
+    }
+
+    #[test]
+    fn a_tuple_preserves_the_order_of_complete_scalar_operands() {
+        let mut f = returning(&[
+            (ENTRY, "left", "normal"),
+            ("left", "right", "normal"),
+            ("right", "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        let tuple = f.nodes.iter_mut().find(|n| n.id == "expr").unwrap();
+        tuple.kind = NodeKind::Tuple;
+        tuple.children = vec!["left".into(), "right".into()];
+        for (id, val) in [("right", "2"), ("left", "1")] {
+            let node = f.nodes.iter_mut().find(|n| n.id == id).unwrap();
+            node.ty = Some("int".into());
+            f.values.push(
+                serde_json::from_value(json!({
+                    "node":id, "type":"int", "value":{"kind":"integer","value":val}
+                }))
+                .unwrap(),
+            );
+        }
+        assert_eq!(
+            results(&f)[0].value.as_ref().unwrap()["items"][0]["value"],
+            "1"
+        );
+        f.values.pop();
+        assert!(results(&f)[0].value.is_none());
+    }
 }

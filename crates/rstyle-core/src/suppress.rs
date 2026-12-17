@@ -1,6 +1,7 @@
-//! `// rstyle-allow(rule_a, go:rule_b): reason` comments above a function. A rule named as
-//! `--filter` names a frontend's analysis belongs to that frontend, which reads the comment
-//! itself, so core can't call it unknown.
+//! `// rstyle-allow(rule_a, go:rule_b): reason` comments above a function, in whatever line
+//! comment its language writes: facts spell Python's `# rstyle-allow(…)` with `//` too (see
+//! `contracts/comments`). A rule named as `--filter` names a frontend's analysis belongs to
+//! that frontend, which reads the comment itself, so core can't call it unknown.
 
 use crate::filter::valid_name;
 

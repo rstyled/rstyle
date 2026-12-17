@@ -294,6 +294,25 @@ these routes. The driver writes nothing else, and no route reads rustc directly.
 - immediate dominators and post-dominators
 - each loop's back edges
 - a dependence graph of data, control and execution edges
+- `results` edges from each reachable explicit return operand to its return statement and normal exit
+
+The expression must dominate the return. Normally the return must transfer directly to the normal exit.
+A Python invocation result can also pass through a straight-line `finally` suite if each step has exactly one
+successor, its immediate post-dominator, and the block resumes the pending return at the normal exit.
+A replacement return or another transfer disqualifies that path. Only the invocation result describes the
+value after cleanup, since cleanup may mutate the object. The edge can carry a type and a complete value. A value with context
+`py:initial-call` is limited to a first zero-argument call immediately after ordinary isolated module initialization
+on CPython 3.13 at optimization level zero. It assumes standard builtins and libraries and no intervening writes,
+calls or external hooks. The more restrictive `py:fresh-directory-call` also requires an initially empty,
+writable working directory, successful local file operations and no other application modules on the search path.
+The still more restrictive `py:isolated-linux-call` also requires a stock GIL-enabled, 64-bit little-endian
+CPython 3.13.5 release on Linux started with `-I -S -B`, with its default frozen modules and full standard library,
+64-bit SipHash-1-3 (128-bit seed, no small-string cutoff), no environment overrides or third-party packages,
+canonical working and temporary directory paths on a case-sensitive file system, and usable temporary storage. A
+function carries at most one context. Where several appear, or one is malformed, no context applies and no
+weaker one is chosen instead.
+Every context preserves every other path and supplies no constant for a later call. Missing values
+remain unknown. Older saved flow reports can omit `results`.
 
 A data edge is a write that can reach a read. A control edge marked `termination` holds only because a loop before its
 target might never finish.

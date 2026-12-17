@@ -2,10 +2,16 @@
 //! post-dominators, reaching definitions, control dependence and the dependence graph they
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
+mod late;
+mod results;
+pub use late::written_late;
+pub use results::ResultEdge;
+
 use super::model::{
     AccessMode, CfgEdge, ClosureFlow, Coverage, Declarations, Exit, Function, NodeKind, Origin,
     PlaceMode, Status,
 };
+use super::tree::Tables;
 use crate::wording::{Message, Wording};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,6 +22,9 @@ pub type Vertex = usize;
 /// Vertices times transfers past which termination dependence is not computed: its cost, in
 /// the worst case. Far above any function a person wrote.
 const TERMINATION_BUDGET: usize = 50_000_000;
+
+/// The kind of the transfer an exception makes.
+const RAISES: &str = "exception";
 
 /// One flow of a function, restricted to what its entry reaches: the function's own, or that of
 /// a closure written in it, which runs when the closure is called.
@@ -404,6 +413,17 @@ impl<'f> Flow<'f> {
             })
             .collect()
     }
+
+    /// Each vertex's predecessors, each with whether its transfer there is an exception's.
+    fn arrivals(&self) -> Vec<Vec<(Vertex, bool)>> {
+        let mut found = vec![Vec::new(); self.ids.len()];
+        for (source, transfers) in self.edges.iter().enumerate() {
+            for &(target, kind, _) in transfers {
+                found[target].push((source, kind == RAISES));
+            }
+        }
+        found
+    }
 }
 
 /// A set of definitions.
@@ -454,14 +474,19 @@ pub struct Reaching<'f> {
     pub definitions: Vec<Definition<'f>>,
     reads: Vec<Read<'f>>,
     before: Vec<Bits>,
+    /// Definitions seen at consumption for each deferred read, indexed by its place in `reads`.
+    late: HashMap<usize, Bits>,
 }
 
 impl<'f> Reaching<'f> {
     /// Where each symbol is read, written and overwritten. A parameter is written at entry,
     /// and so is what a closure captures, at the entry of the closure's own flow: a read there
     /// sees what the binding held when the closure ran. A write of part of a place, or through
-    /// a borrow, keeps what was there.
-    pub fn of(function: &'f Function, flow: &Flow<'f>) -> Self {
+    /// a borrow, keeps what was there. A compound assignment reads the name it updates where
+    /// the flow runs the name, and stores the result once the assignment completes, after its
+    /// operands: a read in between sees the name's earlier value.
+    /// Reads in a generator body instead see the bindings available where it runs.
+    pub fn of(function: &'f Function, flow: &Flow<'f>, tables: &Tables<'_>) -> Self {
         let strong = whole_updates(function);
         let parameters = function.symbols.iter();
         let parameters = parameters.filter(|symbol| symbol.node.is_none());
@@ -491,13 +516,17 @@ impl<'f> Reaching<'f> {
                 overwrites.entry(vertex).or_default().insert(symbol);
             }
         }
-        let before = fixed_point(flow, &definitions, &overwrites);
+        let stored = stored_on_completion(function, flow);
+        let before = fixed_point(flow, &definitions, &overwrites, &stored);
 
-        Self {
+        let inline = Self {
             definitions,
             reads,
             before,
-        }
+            late: HashMap::new(),
+        };
+        let late = late::late_reads(&inline, (function, flow), tables);
+        Self { late, ..inline }
     }
 
     /// Whether the definition reaches the vertex before it runs.
@@ -505,7 +534,8 @@ impl<'f> Reaching<'f> {
         self.before[vertex].contains(definition)
     }
 
-    /// Each read with each definition that reaches it: definition vertex, read vertex, symbol.
+    /// Each read with each definition that reaches it, or that reaches where it runs, for a
+    /// read in lazy code: definition vertex, read vertex, symbol.
     pub fn data_dependence(&self) -> Vec<(Vertex, Vertex, &'f str)> {
         let mut by_symbol: HashMap<&str, Vec<usize>> = HashMap::new();
         for (index, definition) in self.definitions.iter().enumerate() {
@@ -513,9 +543,10 @@ impl<'f> Reaching<'f> {
         }
         let mut found = BTreeSet::new();
 
-        for read in &self.reads {
+        for (index, read) in self.reads.iter().enumerate() {
+            let seen = self.late.get(&index).unwrap_or(&self.before[read.vertex]);
             for &definition in by_symbol.get(read.symbol).into_iter().flatten() {
-                if self.reaches(definition, read.vertex) {
+                if seen.contains(definition) {
                     let source = self.definitions[definition].vertex;
                     found.insert((source, read.vertex, read.symbol));
                 }
@@ -526,7 +557,12 @@ impl<'f> Reaching<'f> {
 }
 
 /// `x += 1` replaces what `x` held; other reads and writes at one node keep it.
-fn whole_updates(function: &Function) -> HashSet<&str> {
+pub fn whole_updates(function: &Function) -> HashSet<&str> {
+    name_updates(function).map(|(_, target)| target).collect()
+}
+
+/// Each compound assignment to a name, with the name's node.
+fn name_updates(function: &Function) -> impl Iterator<Item = (&str, &str)> {
     let kinds: HashMap<&str, NodeKind> = function
         .nodes
         .iter()
@@ -536,10 +572,115 @@ fn whole_updates(function: &Function) -> HashSet<&str> {
         .nodes
         .iter()
         .filter(|node| node.kind == NodeKind::CompoundAssignment)
-        .filter_map(|node| node.children.first())
-        .map(String::as_str)
-        .filter(|target| kinds.get(target) == Some(&NodeKind::Identifier))
+        .filter_map(|node| Some((node.id.as_str(), node.children.first()?.as_str())))
+        .filter(move |(_, target)| kinds.get(target) == Some(&NodeKind::Identifier))
+}
+
+/// The vertex of each compound assignment whose name's vertex runs before it on every path,
+/// by the name's. Its result is stored only once it completes. Where the flow doesn't run the
+/// name first, what is written there stays there.
+fn stored_on_completion(function: &Function, flow: &Flow<'_>) -> HashMap<Vertex, Vertex> {
+    let updates: Vec<(Vertex, Vertex)> = name_updates(function)
+        .filter_map(|(assignment, target)| Some((flow.vertex(target)?, flow.vertex(assignment)?)))
+        .filter(|(target, assignment)| target != assignment)
+        .collect();
+    if updates.is_empty() {
+        return HashMap::new();
+    }
+    let dominators = flow.dominators();
+    updates
+        .into_iter()
+        .filter(|&(target, assignment)| dominators.contains(target, assignment))
         .collect()
+}
+
+/// What a vertex does to the definitions that reach it: those it makes, and those it
+/// overwrites.
+#[derive(Clone)]
+struct Transfer {
+    made: Bits,
+    removed: Bits,
+}
+
+impl Transfer {
+    fn new(count: usize) -> Self {
+        Self {
+            made: Bits::empty(count),
+            removed: Bits::empty(count),
+        }
+    }
+
+    /// The definitions that leave, of those that arrive.
+    fn apply(&self, arriving: &Bits) -> Bits {
+        let mut leaving = arriving.clone();
+        leaving.remove_all(&self.removed);
+        leaving.union(&self.made);
+        leaving
+    }
+}
+
+/// What each vertex does as it runs, and what an assignment does once it completes.
+struct Transfers {
+    count: usize,
+    runs: Vec<Transfer>,
+    completes: HashMap<Vertex, Transfer>,
+}
+
+impl Transfers {
+    /// Each definition and overwrite where it happens: as its vertex runs, or once the
+    /// assignment that stores it completes.
+    fn of(
+        size: usize,
+        definitions: &[Definition<'_>],
+        overwrites: &BTreeMap<Vertex, BTreeSet<&str>>,
+        stored: &HashMap<Vertex, Vertex>,
+    ) -> Self {
+        let count = definitions.len();
+        let mut transfers = Self {
+            count,
+            runs: vec![Transfer::new(count); size],
+            completes: HashMap::new(),
+        };
+        let mut of_symbol: HashMap<&str, Bits> = HashMap::new();
+        for (index, definition) in definitions.iter().enumerate() {
+            transfers.at(stored, definition.vertex).made.insert(index);
+            of_symbol
+                .entry(definition.symbol)
+                .or_insert_with(|| Bits::empty(count))
+                .insert(index);
+        }
+        for (&vertex, symbols) in overwrites {
+            let transfer = transfers.at(stored, vertex);
+            for symbol in symbols {
+                transfer.removed.union(&of_symbol[symbol]);
+            }
+        }
+        transfers
+    }
+
+    fn at(&mut self, stored: &HashMap<Vertex, Vertex>, vertex: Vertex) -> &mut Transfer {
+        let Some(&assignment) = stored.get(&vertex) else {
+            return &mut self.runs[vertex];
+        };
+        let count = self.count;
+        self.completes
+            .entry(assignment)
+            .or_insert_with(|| Transfer::new(count))
+    }
+
+    /// What leaves the vertex, of what arrives: by an exception, where that differs, and by
+    /// every other transfer. An assignment can raise before it stores its result or, as an
+    /// update in place can, after it has changed what it updates, so both can leave that way.
+    fn leaving(&self, vertex: Vertex, arriving: &Bits) -> (Option<Bits>, Bits) {
+        let ran = self.runs[vertex].apply(arriving);
+        let Some(completion) = self.completes.get(&vertex) else {
+            return (None, ran);
+        };
+        let done = completion.apply(&ran);
+        let mut raised = ran;
+        raised.union(&done);
+        (Some(raised), done)
+    }
 }
 
 // rstyle-allow(mutated_targets): reaching definitions iterates its sets until they settle
@@ -548,44 +689,41 @@ fn fixed_point(
     flow: &Flow<'_>,
     definitions: &[Definition<'_>],
     overwrites: &BTreeMap<Vertex, BTreeSet<&str>>,
+    stored: &HashMap<Vertex, Vertex>,
 ) -> Vec<Bits> {
     let size = flow.ids.len();
     let count = definitions.len();
-    let mut made = vec![Bits::empty(count); size];
+    let transfers = Transfers::of(size, definitions, overwrites, stored);
+    let arrivals = flow.arrivals();
 
-    let mut of_symbol: HashMap<&str, Bits> = HashMap::new();
-    for (index, definition) in definitions.iter().enumerate() {
-        made[definition.vertex].insert(index);
-        of_symbol
-            .entry(definition.symbol)
-            .or_insert_with(|| Bits::empty(count))
-            .insert(index);
-    }
-    let mut removed = vec![Bits::empty(count); size];
-
-    for (&vertex, symbols) in overwrites {
-        for symbol in symbols {
-            removed[vertex].union(&of_symbol[symbol]);
-        }
+    let empty = Bits::empty(count);
+    let mut raised: HashMap<Vertex, Bits> = HashMap::new();
+    let mut after = Vec::with_capacity(size);
+    for vertex in 0..size {
+        let (thrown, done) = transfers.leaving(vertex, &empty);
+        raised.extend(thrown.map(|thrown| (vertex, thrown)));
+        after.push(done);
     }
     let order = flow.order();
-    let mut before = vec![Bits::empty(count); size];
+    let mut before = vec![empty; size];
 
-    let mut after = made.clone();
     let mut changed = true;
     while changed {
         changed = false;
         for &vertex in &order {
             let mut incoming = Bits::empty(count);
-            for &predecessor in &flow.forward.predecessors[vertex] {
-                incoming.union(&after[predecessor]);
+            for &(predecessor, raising) in &arrivals[vertex] {
+                let thrown = raised.get(&predecessor).filter(|_| raising);
+                incoming.union(thrown.unwrap_or(&after[predecessor]));
             }
-            let mut leaving = incoming.clone();
-            leaving.remove_all(&removed[vertex]);
-            leaving.union(&made[vertex]);
+            let (thrown, done) = transfers.leaving(vertex, &incoming);
+            if let Some(thrown) = thrown.filter(|thrown| raised.get(&vertex) != Some(thrown)) {
+                raised.insert(vertex, thrown);
+                changed = true;
+            }
             before[vertex] = incoming;
-            changed |= after[vertex] != leaving;
-            after[vertex] = leaving;
+            changed |= after[vertex] != done;
+            after[vertex] = done;
         }
     }
 
@@ -610,7 +748,7 @@ pub struct DataEdge {
     pub source: String,
     pub target: String,
     pub symbol: String,
-    /// The symbol can also change through a borrow or a capture, which no edge shows.
+    /// The symbol can also change through a borrow, a capture or lazy code, which no edge shows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approximate: bool,
 }
@@ -652,6 +790,9 @@ pub struct Derived {
     pub data: Option<Vec<DataEdge>>,
     pub control: Vec<ControlEdge>,
     pub execution: Vec<ExecutionEdge>,
+    /// Explicit return operands delivered to the normal exit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<ResultEdge>,
     /// Each loop head, with the vertices that repeat it.
     pub loops: BTreeMap<String, Vec<String>>,
     /// The same of each closure written in the function, by the closure's node. Its body runs
@@ -671,6 +812,7 @@ impl Derived {
             data: None,
             control: Vec::new(),
             execution: Vec::new(),
+            results: Vec::new(),
             loops: BTreeMap::new(),
             closures: BTreeMap::new(),
         }
@@ -840,19 +982,19 @@ pub fn with_accesses<'f>(coverage: &Coverage, function: &'f Function) -> Result<
 
 /// Everything derived of a function under this coverage. Unknown where the frontend emits
 /// no flow, whatever the reason: the same function becomes known as its coverage grows.
-pub fn derive(coverage: &Coverage, function: &Function, wording: Wording) -> Derived {
+pub fn derive(coverage: &Coverage, function: &Function, tables: &Tables<'_>) -> Derived {
     let flow = match declared_flow(coverage, function) {
         Ok(flow) => flow,
         Err(reason) => return Derived::unknown(reason),
     };
     let closures = function.cfg.closures.iter().filter_map(|closure| {
         let flow = Flow::of_closure(closure)?;
-        let derived = derived_of(coverage, (function, &flow), wording);
+        let derived = derived_of(coverage, (function, &flow), tables);
         Some((closure.node.clone(), derived))
     });
     Derived {
         closures: closures.collect(),
-        ..derived_of(coverage, (function, &flow), wording)
+        ..derived_of(coverage, (function, &flow), tables)
     }
 }
 
@@ -860,17 +1002,20 @@ pub fn derive(coverage: &Coverage, function: &Function, wording: Wording) -> Der
 fn derived_of(
     coverage: &Coverage,
     (function, flow): (&Function, &Flow<'_>),
-    wording: Wording,
+    tables: &Tables<'_>,
 ) -> Derived {
     let (_, capabilities) = entries(coverage, function);
     let (dominators, post) = (flow.dominators(), flow.post_dominators());
 
     let aliased = changed_elsewhere(function, flow);
-    let data = accesses_recorded(coverage, function).then(|| data_edges(function, flow, &aliased));
+    let late = written_late(function, flow);
+    let unshown: BTreeSet<&str> = aliased.union(&late).copied().collect();
+    let data =
+        accesses_recorded(coverage, function).then(|| data_edges(function, flow, &unshown, tables));
 
     let (control, too_large) = control_edges(flow, &post);
-    let read = (data.is_some(), capabilities, wording);
-    let mut reasons = limits((function, flow), read, &aliased);
+    let read = (data.is_some(), capabilities, tables.wording());
+    let mut reasons = limits((function, flow), read, (&aliased, &late));
     reasons.extend(too_large);
 
     Derived {
@@ -888,6 +1033,7 @@ fn derived_of(
         data,
         control,
         execution: execution_edges(flow, &dominators),
+        results: results::derive(function, flow, &dominators, &post),
         loops: loops(flow),
         closures: BTreeMap::new(),
     }
@@ -898,7 +1044,7 @@ fn derived_of(
 fn limits<'f>(
     (function, flow): (&'f Function, &Flow<'f>),
     (has_data, capabilities, wording): (bool, Entries<'_>, Wording),
-    aliased: &BTreeSet<&str>,
+    (aliased, late): (&BTreeSet<&str>, &BTreeSet<&str>),
 ) -> Vec<String> {
     let mut reasons = Vec::new();
     if !has_data {
@@ -912,6 +1058,12 @@ fn limits<'f>(
         let variables = names(function, aliased);
         let reason = wording.say(Message::ChangedElsewhere, &[("variables", &variables)]);
         reasons.push(reason);
+    }
+    if !late.is_empty() {
+        reasons.push(format!(
+            "{} is written in lazy code, which runs where its value is consumed",
+            names(function, late)
+        ));
     }
     let partial = written_in_part(function, flow);
     if !partial.is_empty() {
@@ -944,15 +1096,22 @@ fn tree_map(flow: &Flow<'_>, tree: &Tree) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn data_edges(function: &Function, flow: &Flow<'_>, aliased: &BTreeSet<&str>) -> Vec<DataEdge> {
-    Reaching::of(function, flow)
+/// Each read with each write it can see; one of a symbol something else can change too is
+/// approximate.
+fn data_edges(
+    function: &Function,
+    flow: &Flow<'_>,
+    unshown: &BTreeSet<&str>,
+    tables: &Tables<'_>,
+) -> Vec<DataEdge> {
+    Reaching::of(function, flow, tables)
         .data_dependence()
         .into_iter()
         .map(|(source, target, symbol)| DataEdge {
             source: flow.id(source).to_owned(),
             target: flow.id(target).to_owned(),
             symbol: symbol.to_owned(),
-            approximate: aliased.contains(symbol),
+            approximate: unshown.contains(symbol),
         })
         .collect()
 }

@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 pub const UNMEASURED: &str = "Existing compiler collector has no original function source";
 
 /// What a consumer asks of a document beyond each function's rule facts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Demand {
     pub graphs: bool,
     pub bounds: bool,
@@ -272,7 +272,7 @@ pub(super) fn read_some(
                 (
                     facts,
                     bounds,
-                    flow_of(document, function, demand, tables.wording()),
+                    flow_of(document, function, demand, &tables),
                     defects_of(document, function, demand, (&tables, &sources)),
                 ),
                 (&tables, &sources),
@@ -392,11 +392,11 @@ fn flow_of(
     document: &Document,
     function: &Function,
     demand: Demand,
-    wording: Wording,
+    tables: &Tables<'_>,
 ) -> Option<Derived> {
     demand
         .flow
-        .then(|| super::flow::derive(&document.coverage, function, wording))
+        .then(|| super::flow::derive(&document.coverage, function, tables))
 }
 
 fn record(

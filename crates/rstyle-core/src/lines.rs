@@ -40,13 +40,18 @@ fn line_has_code(line: &str, depth: &mut usize) -> bool {
 }
 
 /// Picks the line a suppression comment may live on: the nearest line above
-/// `fn_line_index` (0-based) that is not an attribute or doc comment.
-pub fn preceding_comment_line(lines: &[&str], fn_line_index: usize) -> String {
+/// `fn_line_index` (0-based) that starts with none of `skipped`, the openings of what a
+/// language writes between a function's comment and its signature.
+pub fn preceding_comment_line(lines: &[&str], fn_line_index: usize, skipped: &[String]) -> String {
     lines[..fn_line_index.min(lines.len())]
         .iter()
         .rev()
         .map(|line| line.trim())
-        .find(|line| !line.starts_with("#[") && !line.starts_with("///"))
+        .find(|line| {
+            !skipped
+                .iter()
+                .any(|opening| line.starts_with(opening.as_str()))
+        })
         .unwrap_or("")
         .to_string()
 }
@@ -80,17 +85,19 @@ mod tests {
     }
 
     #[test]
-    fn suppression_line_skips_attributes_and_docs() {
+    fn suppression_line_skips_what_the_language_writes_above_a_signature() {
         let lines = [
             "// rstyle-allow(fn_params): ffi",
             "/// docs",
             "#[inline]",
             "fn f() {}",
         ];
+        let skipped = ["#[".to_string(), "///".to_string()];
         assert_eq!(
-            preceding_comment_line(&lines, 3),
+            preceding_comment_line(&lines, 3, &skipped),
             "// rstyle-allow(fn_params): ffi"
         );
-        assert_eq!(preceding_comment_line(&lines, 0), "");
+        assert_eq!(preceding_comment_line(&lines, 3, &[]), "#[inline]");
+        assert_eq!(preceding_comment_line(&lines, 0, &skipped), "");
     }
 }
