@@ -27,7 +27,7 @@ struct Delivery<'a, 'f> {
     dom: &'a Tree,
     post: &'a Tree,
     exit: usize,
-    /// The exceptional exits, where a pending exception resumes.
+    /// The exceptional exits, where an exception leaves the function.
     raises: Vec<usize>,
 }
 
@@ -39,15 +39,30 @@ impl Delivery<'_, '_> {
         (self.post.parent(at) == Some(*next)).then_some((*next, *kind))
     }
 
+    /// The next step through a finally suite: the one normal transfer from `at`. Besides it,
+    /// `at` can only raise, and an exception leaves the suite without the return.
+    fn step(&self, at: usize) -> Option<usize> {
+        let edges = &self.flow.edges[at];
+        let raising = edges.iter().filter(|edge| raise(edge)).count();
+        let mut rest = edges.iter().filter(|edge| !raise(edge));
+        match (rest.next(), rest.next(), raising) {
+            (Some(&(next, "normal", _)), None, 0) => {
+                (self.post.parent(at) == Some(next)).then_some(next)
+            }
+            (Some(&(next, "normal", None)), None, _) => Some(next),
+            _ => None,
+        }
+    }
+
     /// The finally suite from `entry` runs straight to its dispatch, which resumes the return.
     fn cleanup(&self, index: &Index<'_>, entry: usize) -> Option<()> {
         let mut at = entry;
         let mut before = None;
         // The calls that pass the arguments seen so far, until each of them runs.
         let mut calls = Vec::new();
-        // Each step ascends the post-dominator tree, so cycles cannot qualify. Nothing enters
-        // after `entry`, so what arrives there is everything the dispatch resumes.
-        while let Some((next, "normal")) = self.successor(at) {
+        // Nothing enters a step but from the one before it, and the return enters `entry` as
+        // well, so no step repeats. What arrives at `entry` is everything the dispatch resumes.
+        while let Some(next) = self.step(at) {
             let node = index.nodes.get(self.flow.id(at))?;
             if self.flow.forward.predecessors[next] != [at] {
                 return None;
@@ -60,34 +75,55 @@ impl Delivery<'_, '_> {
             at = next;
         }
         let end = index.nodes.get(self.flow.id(at))?;
+        let catchers = self.catchers(entry, at)?;
         (end.kind == NodeKind::Block
             && end.original_kind == "Try.finally"
             && calls.is_empty()
-            && self.resumes(entry, at))
+            && self.resumes(entry, at, &catchers))
         .then_some(())
     }
 
+    /// Where an exception from the suite or its dispatch at `end` goes: out of the function, or
+    /// to one construct around the try statement. That construct is no exit and outside the
+    /// suite, and nothing it leads to enters the suite again, so the return the exception
+    /// abandoned stays abandoned.
+    fn catchers(&self, entry: usize, end: usize) -> Option<Vec<usize>> {
+        // The steps `cleanup` checked, from `entry` up to and including `end`.
+        let next = |&at: &usize| self.step(at).filter(|_| at != end);
+        let suite: Vec<usize> = std::iter::successors(Some(entry), next).collect();
+        let edges = suite.iter().flat_map(|&at| &self.flow.edges[at]);
+        let raised = edges.filter(|(_, kind, _)| *kind == "exception");
+        let mut taken = raised
+            .map(|&(to, ..)| to)
+            .filter(|to| !self.raises.contains(to));
+        let Some(taker) = taken.next() else {
+            return Some(self.raises.clone());
+        };
+        let apart = !self.flow.exits.contains(&taker) && !suite.contains(&taker);
+        let reentered = self.flow.forward.order(taker).contains(&entry);
+        (apart && !reentered && taken.all(|to| to == taker))
+            .then(|| self.raises.iter().copied().chain([taker]).collect())
+    }
+
     /// A dispatch resumes each pending return as its own return to the normal exit, and a
-    /// pending exception at most as a raise to an exceptional exit. With no other transfer
+    /// pending exception at most as a raise to one of the `catchers`. With no other transfer
     /// in or out, a return that arrived leaves as a return even where several merge.
-    fn resumes(&self, entry: usize, end: usize) -> bool {
+    fn resumes(&self, entry: usize, end: usize, catchers: &[usize]) -> bool {
         let arriving = self.flow.edges.iter().flatten();
         let arriving = arriving.filter(|(target, ..)| *target == entry);
         let Some((returns, exceptions)) = pending(arriving.map(|(_, kind, _)| *kind)) else {
             return false;
         };
         let leaving = &self.flow.edges[end];
-        leaving
-            .iter()
-            .all(|&(to, kind, role)| self.resumed(to, kind, role))
+        leaving.iter().all(|edge| self.resumed(edge, catchers))
             && pending(leaving.iter().map(|(_, kind, _)| *kind))
                 .is_some_and(|(returned, raised)| returned == returns && raised <= exceptions)
     }
 
-    fn resumed(&self, to: usize, kind: &str, role: Option<&str>) -> bool {
+    fn resumed(&self, &(to, kind, role): &(usize, &str, Option<&str>), catchers: &[usize]) -> bool {
         match (kind, role) {
             ("return", None) => to == self.exit,
-            ("exception", None) => self.raises.contains(&to),
+            ("exception", None) => catchers.contains(&to),
             _ => false,
         }
     }
@@ -133,6 +169,11 @@ fn pending<'k>(mut kinds: impl Iterator<Item = &'k str>) -> Option<(usize, usize
         "exception" => Some((returns, exceptions + 1)),
         _ => None,
     })
+}
+
+/// An exception that repeats no loop.
+fn raise(&(_, kind, role): &(usize, &str, Option<&str>)) -> bool {
+    kind == "exception" && role.is_none()
 }
 
 fn preserves_return(node: &Node) -> bool {
@@ -313,8 +354,13 @@ impl<'a> Index<'a> {
     }
 }
 
-const INITIAL: &str = "py:initial-call";
-const FRESH_DIR: &str = "py:fresh-directory-call";
+/// The invocation contexts of a first call's result, each more restrictive than the one
+/// before it. A function carries at most one.
+const CONTEXTS: [&str; 3] = [
+    "py:initial-call",
+    "py:fresh-directory-call",
+    "py:isolated-linux-call",
+];
 
 fn initial_call(function: &Function) -> Option<(&'static str, &Json)> {
     let sig = &function.signature;
@@ -322,11 +368,13 @@ fn initial_call(function: &Function) -> Option<(&'static str, &Json)> {
         return None;
     }
     let ext = function.extensions.as_ref()?;
-    // Overlapping contexts would require separate edges. Never choose the weaker condition.
-    let (context, fact) = match (ext.get(INITIAL), ext.get(FRESH_DIR)) {
-        (Some(fact), None) => (INITIAL, fact),
-        (None, Some(fact)) => (FRESH_DIR, fact),
-        _ => return None,
+    // Overlapping contexts would require separate edges. Never choose a weaker condition,
+    // even where a stricter one is malformed.
+    let mut carried = CONTEXTS
+        .into_iter()
+        .filter_map(|context| Some((context, ext.get(context)?)));
+    let (Some((context, fact)), None) = (carried.next(), carried.next()) else {
+        return None;
     };
     (function.definition.starts_with("def:py::") && fact.as_object()?.len() == 3)
         .then_some((context, fact))
