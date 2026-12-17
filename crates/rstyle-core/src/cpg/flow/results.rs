@@ -27,6 +27,8 @@ struct Delivery<'a, 'f> {
     dom: &'a Tree,
     post: &'a Tree,
     exit: usize,
+    /// The exceptional exits, where a pending exception resumes.
+    raises: Vec<usize>,
 }
 
 impl Delivery<'_, '_> {
@@ -37,23 +39,47 @@ impl Delivery<'_, '_> {
         (self.post.parent(at) == Some(*next)).then_some((*next, *kind))
     }
 
-    // Only the invocation-specific result describes an object after cleanup.
-    // An ordinary expression snapshot could go stale if a finally suite mutates it.
-    fn cleanup(&self, index: &Index<'_>, mut at: usize) -> Option<()> {
-        // Each step ascends the post-dominator tree, so cycles cannot qualify.
-        loop {
+    /// The finally suite from `entry` runs straight to its dispatch, which resumes the return.
+    fn cleanup(&self, index: &Index<'_>, entry: usize) -> Option<()> {
+        let mut at = entry;
+        // Each step ascends the post-dominator tree, so cycles cannot qualify. Nothing enters
+        // after `entry`, so what arrives there is everything the dispatch resumes.
+        while let Some((next, "normal")) = self.successor(at) {
             let node = index.nodes.get(self.flow.id(at))?;
-            let (next, kind) = self.successor(at)?;
-            if kind == "return" {
-                return (next == self.exit
-                    && node.kind == NodeKind::Block
-                    && node.original_kind == "Try.finally")
-                    .then_some(());
-            }
-            if kind != "normal" || !preserves_return(node) {
+            if !preserves_return(node) || self.flow.forward.predecessors[next] != [at] {
                 return None;
             }
             at = next;
+        }
+        let end = index.nodes.get(self.flow.id(at))?;
+        (end.kind == NodeKind::Block
+            && end.original_kind == "Try.finally"
+            && self.resumes(entry, at))
+        .then_some(())
+    }
+
+    /// A dispatch resumes each pending return as its own return to the normal exit, and a
+    /// pending exception at most as a raise to an exceptional exit. With no other transfer
+    /// in or out, a return that arrived leaves as a return even where several merge.
+    fn resumes(&self, entry: usize, end: usize) -> bool {
+        let arriving = self.flow.edges.iter().flatten();
+        let arriving = arriving.filter(|(target, ..)| *target == entry);
+        let Some((returns, exceptions)) = pending(arriving.map(|(_, kind, _)| *kind)) else {
+            return false;
+        };
+        let leaving = &self.flow.edges[end];
+        leaving
+            .iter()
+            .all(|&(to, kind, role)| self.resumed(to, kind, role))
+            && pending(leaving.iter().map(|(_, kind, _)| *kind))
+                .is_some_and(|(returned, raised)| returned == returns && raised <= exceptions)
+    }
+
+    fn resumed(&self, to: usize, kind: &str, role: Option<&str>) -> bool {
+        match (kind, role) {
+            ("return", None) => to == self.exit,
+            ("exception", None) => self.raises.contains(&to),
+            _ => false,
         }
     }
 
@@ -74,8 +100,9 @@ impl Delivery<'_, '_> {
             return None;
         }
         let end = self.destination(expr, ret)?;
-        let (value, context) = index.values(expr, ret).unwrap_or_default();
-        if end != self.exit {
+        let cleanup = end != self.exit;
+        let (value, context) = index.values(expr, ret, cleanup).unwrap_or_default();
+        if cleanup {
             context.as_ref()?;
             self.cleanup(index, end)?;
         }
@@ -88,6 +115,15 @@ impl Delivery<'_, '_> {
             context,
         })
     }
+}
+
+/// How many of these transfers are returns and how many exceptions, if each is one of those.
+fn pending<'k>(mut kinds: impl Iterator<Item = &'k str>) -> Option<(usize, usize)> {
+    kinds.try_fold((0, 0), |(returns, exceptions), kind| match kind {
+        "return" => Some((returns + 1, exceptions)),
+        "exception" => Some((returns, exceptions + 1)),
+        _ => None,
+    })
 }
 
 fn preserves_return(node: &Node) -> bool {
@@ -128,11 +164,19 @@ pub(super) fn derive(
     if exits.next().is_some() || returns.peek().is_none() {
         return vec![];
     }
+    let raises = function
+        .cfg
+        .exits
+        .iter()
+        .filter(|exit| exit.kind == "exceptional")
+        .filter_map(|exit| flow.vertex(&exit.id))
+        .collect();
     let delivery = Delivery {
         flow,
         dom,
         post,
         exit,
+        raises,
     };
     let index = Index::new(function);
     returns
@@ -201,7 +245,14 @@ impl<'a> Index<'a> {
         Some(json!({"kind":"tuple", "items":items}))
     }
 
-    fn values(&self, expr: &Node, ret: &Node) -> Option<(Option<Json>, Option<String>)> {
+    // Only the invocation-specific result describes an object after cleanup, even where it
+    // agrees with the operand's ordinary value: a finally suite could mutate that object.
+    fn values(
+        &self,
+        expr: &Node,
+        ret: &Node,
+        cleanup: bool,
+    ) -> Option<(Option<Json>, Option<String>)> {
         let known = self.ordinary(expr)?.or_else(|| self.tuple(expr));
         let Some((context, first)) = self
             .initial
@@ -214,7 +265,7 @@ impl<'a> Index<'a> {
             return None;
         }
         // An independent expression value needs no invocation restriction.
-        if known.is_some() {
+        if known.is_some() && !cleanup {
             return Some((known, None));
         }
         Some((Some(value.clone()), Some(context.into())))

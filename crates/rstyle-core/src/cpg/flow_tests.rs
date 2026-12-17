@@ -718,6 +718,84 @@ mod return_values {
     }
 
     #[test]
+    fn a_known_operand_keeps_its_invocation_context_across_cleanup() {
+        let five = json!({"kind":"integer","value":"5"});
+        let mut direct = returning(NORMAL);
+        initial(&mut direct, five.clone());
+        computed(&mut direct, "int");
+        assert!(results(&direct)[0].context.is_none());
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        initial(&mut f, five.clone());
+        computed(&mut f, "int");
+        let edges = results(&f);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value.as_ref(), Some(&five));
+        initial(&mut f, json!({"kind":"integer","value":"6"}));
+        assert!(results(&f).is_empty());
+    }
+
+    const RAISE: &str = "raise";
+
+    /// A finally suite that a handler's return and an exception enter too. Its dispatch
+    /// leaves by `resume` as well as by the return `cleanup` gives it.
+    fn merged(resume: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut edges = vec![
+            ("expr", "handler", "exception"),
+            ("handler", "other", "true"),
+            ("handler", "clean", "exception"),
+            ("other", "clean", "return"),
+            ("clean", "finally", "normal"),
+        ];
+        edges.extend_from_slice(resume);
+        let mut f = cleanup(&edges);
+        f.nodes.retain(|n| n.id != RAISE);
+        let raise = json!({"id": RAISE, "kind": "exceptional"});
+        f.cfg.exits.push(serde_json::from_value(raise).unwrap());
+        f
+    }
+
+    const RESUME: &[(&str, &str, &str)] =
+        &[("finally", RAISE, "exception"), ("finally", EXIT, "return")];
+
+    #[test]
+    fn a_merged_dispatch_resumes_each_pending_return_at_the_normal_exit() {
+        let edges = results(&merged(RESUME));
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+        assert_eq!(edges[0].exit, EXIT);
+        // A pending exception that nothing catches may leave by no edge at all.
+        assert_eq!(results(&merged(&RESUME[1..])).len(), 1);
+    }
+
+    #[test]
+    fn a_merged_dispatch_resumes_only_what_entered_its_suite() {
+        let [raise, back] = [RESUME[0], RESUME[1]];
+        for resume in [
+            // A pending return with no resumption of its own, one too many, or a raise
+            // no pending exception accounts for.
+            vec![raise],
+            vec![raise, back, back],
+            vec![raise, raise, back],
+            // A return or exception that leaves anywhere but to its own exit.
+            vec![raise, ("finally", RAISE, "return")],
+            vec![back, ("finally", EXIT, "exception")],
+            vec![back, ("finally", "handler", "exception")],
+            // An ordinary branch, or a transfer that repeats a loop.
+            vec![raise, back, ("finally", "other", "normal")],
+            vec![raise, ("finally", EXIT, "return/back_edge")],
+            // An arrival that is neither a return nor an exception, or one past the start.
+            vec![raise, back, ("handler", "clean", "normal")],
+            vec![raise, back, ("handler", "finally", "exception")],
+        ] {
+            assert!(results(&merged(&resume)).is_empty(), "{resume:?}");
+        }
+        let mut f = merged(RESUME);
+        f.cfg.exits[1].kind = "process_termination".into();
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
     fn no_partial_or_unbounded_first_result() {
         let mut f = returning(NORMAL);
         let mut nested = json!({"kind":"unit"});
