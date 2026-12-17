@@ -667,6 +667,56 @@ mod return_values {
         assert!(results(&unwind).is_empty());
     }
 
+    fn cleanup(extra: &[(&'static str, &'static str, &'static str)]) -> Function {
+        let mut edges = NORMAL[..2].to_vec();
+        edges.push(("ret", "clean", "return"));
+        edges.extend_from_slice(extra);
+        edges.push(("finally", EXIT, "return"));
+        let mut f = returning(&edges);
+        let end = f.nodes.iter_mut().find(|n| n.id == "finally").unwrap();
+        end.kind = NodeKind::Block;
+        end.original_kind = "Try.finally".into();
+        initial(&mut f, json!({"kind":"array","items":[]}));
+        f
+    }
+
+    #[test]
+    fn pending_return_resumes_after_linear_cleanup() {
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        let edges = results(&f);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].context.as_deref(), Some("py:initial-call"));
+        assert_eq!(edges[0].value, Some(json!({"kind":"array","items":[]})));
+        assert_eq!(edges[0].exit, EXIT);
+        f.extensions = None;
+        computed(&mut f, "int");
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn cleanup_must_preserve_the_pending_return() {
+        for extra in [
+            vec![("clean", "finally", "exception")],
+            vec![("clean", "finally", "normal"), ("clean", EXIT, "return")],
+            vec![("clean", "clean", "normal")],
+        ] {
+            assert!(results(&cleanup(&extra)).is_empty());
+        }
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        let end = f.nodes.iter_mut().find(|n| n.id == "finally").unwrap();
+        end.original_kind = "Block".into();
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn cleanup_cannot_replace_a_return_or_suspend_it() {
+        let mut f = cleanup(&[("clean", "finally", "normal")]);
+        for kind in [NodeKind::Return, NodeKind::Yield, NodeKind::Unsupported] {
+            f.nodes.iter_mut().find(|n| n.id == "clean").unwrap().kind = kind;
+            assert!(results(&f).is_empty());
+        }
+    }
+
     #[test]
     fn no_partial_or_unbounded_first_result() {
         let mut f = returning(NORMAL);
