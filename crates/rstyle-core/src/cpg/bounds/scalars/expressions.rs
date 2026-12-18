@@ -6,6 +6,7 @@ mod bytes;
 mod layout;
 mod locals;
 mod magnitudes;
+mod methods;
 mod named;
 mod patterns;
 mod projections;
@@ -105,7 +106,7 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
-            (NodeKind::Call, [_]) => self.layout_query(node).or_else(|| self.byte_length(node))?,
+            (NodeKind::Call, [_]) => self.call(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;

@@ -246,6 +246,9 @@ pub struct PureExpressions {
     /// Convert source integer magnitudes modulo the destination width.
     #[serde(default)]
     pub modular_literals: bool,
+    /// Methods returning the bit representation of a binary float as an unsigned integer.
+    #[serde(default)]
+    pub float_bits: std::collections::BTreeSet<String>,
     pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
     /// Block declarations bind evaluated values to lexical symbols in order.

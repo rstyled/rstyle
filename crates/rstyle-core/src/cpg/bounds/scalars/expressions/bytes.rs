@@ -3,7 +3,7 @@
 
 use super::super::constants::exact_bytes;
 use super::{Evaluator, Integer, Kind, Node, NodeKind, Scalar, TypeKind};
-use crate::cpg::model::{DefinitionKind, Dispatch, Literal, RefStatus, Scope, TargetKind, Type};
+use crate::cpg::model::{Literal, Type};
 use crate::runtime_bounds::contracts::ByteReads;
 use std::borrow::Cow;
 
@@ -18,7 +18,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if !matches!(self.kind(node)?, Kind::Int(_)) {
             return None;
         }
-        let (operation, receiver) = self.byte_method(node)?;
+        let (operation, receiver) = self.unary_method(node)?;
         let length = if operation == roles.text_length {
             self.text_literal(receiver, roles)?.len()
         } else if operation == roles.sequence_length {
@@ -85,7 +85,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn method_bytes(&self, call: &Node, roles: &ByteReads) -> Option<Cow<'a, [u8]>> {
-        let (operation, receiver) = self.byte_method(call)?;
+        let (operation, receiver) = self.unary_method(call)?;
         if operation == roles.text_bytes {
             return Some(Cow::Borrowed(self.text_literal(receiver, roles)?));
         }
@@ -166,40 +166,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
             _ => return None,
         }
         self.facts.type_of(target)
-    }
-
-    /// Require the instantiated signature. A generic declaration alone does not
-    /// identify the element type seen by this call.
-    fn byte_method(&self, node: &Node) -> Option<(&'a str, &'a Node)> {
-        let [receiver] = node.children.as_slice() else {
-            return None;
-        };
-        let receiver = self.facts.body.node(receiver).ok()?;
-        let reference = self.facts.reference(node)?;
-        let signature = reference.signature.as_ref()?;
-        let (kind, definition) = self.facts.resolved(node)?;
-        if node.kind != NodeKind::Call
-            || !node.modifiers.is_empty()
-            || node.value.is_some()
-            || reference.status != RefStatus::Resolved
-            || reference.dispatch != Some(Dispatch::Method)
-            || reference.selected.is_some()
-            || reference.selected_arguments.is_some()
-            || reference.closure.is_some()
-            || reference.instance.is_some()
-            || reference.via.is_some()
-            || reference.calls_back.as_ref()?.value
-            || reference.drives.is_some()
-            || kind != TargetKind::Definition
-            || definition.kind != DefinitionKind::Method
-            || definition.scope != Scope::Library
-            || !definition.standard
-            || signature.parameters.as_slice() != std::slice::from_ref(&receiver.ty)
-            || signature.result != node.ty
-        {
-            return None;
-        }
-        Some((definition.operation.as_deref()?, receiver))
     }
 }
 
