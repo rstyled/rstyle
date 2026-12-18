@@ -503,6 +503,7 @@ fn emit_selects_packages_and_targets() {
 mod analyze;
 mod bounds;
 mod build_outputs;
+mod bytes;
 mod callables;
 mod capture;
 mod comprehensions;

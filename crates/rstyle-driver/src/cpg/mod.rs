@@ -381,10 +381,21 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
     if let Some(implements) = implements {
         function["implements"] = json!(implements);
     }
-    if !builder.layouts.is_empty() {
-        function["extensions"]["rust:type-layouts"] = Value::Object(builder.layouts);
-    }
+    record_facts(&mut function, builder.layouts, builder.exact_bytes);
     Ok(function)
+}
+
+fn record_facts(
+    function: &mut Value,
+    layouts: serde_json::Map<String, Value>,
+    bytes: serde_json::Map<String, Value>,
+) {
+    if !layouts.is_empty() {
+        function["extensions"]["rust:type-layouts"] = Value::Object(layouts);
+    }
+    if !bytes.is_empty() {
+        function["extensions"]["rust:exact-constants"] = Value::Object(bytes);
+    }
 }
 
 /// The definition of the trait method the function `id` implements, if it implements one.

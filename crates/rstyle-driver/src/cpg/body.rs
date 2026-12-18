@@ -40,6 +40,8 @@ pub struct Builder<'u, 'tcx> {
     pub refs: Vec<Value>,
     /// Concrete type layouts requested by a call, keyed by its node ID.
     pub layouts: serde_json::Map<String, Value>,
+    /// Decoded binary literals without a lossy conversion to text.
+    pub exact_bytes: serde_json::Map<String, Value>,
 }
 
 /// The parts of a node before it is recorded.
@@ -82,6 +84,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             symbols: vec![],
             refs: vec![],
             layouts: serde_json::Map::new(),
+            exact_bytes: serde_json::Map::new(),
         }
     }
 
@@ -416,7 +419,12 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
     /// Literals, paths and aggregate values.
     fn value_shape(&mut self, expr: &'tcx Expr<'tcx>) -> Shape {
         match expr.kind {
-            ExprKind::Lit(literal) => literal_shape("literal", &literal.node, false),
+            ExprKind::Lit(literal) => {
+                if let Some(bytes) = binary_literal(&literal.node) {
+                    self.exact_bytes.insert(self.id(expr.hir_id), bytes);
+                }
+                literal_shape("literal", &literal.node, false)
+            }
             ExprKind::Path(_) => shape("identifier", vec![]),
             ExprKind::Tup(values) => shape("tuple", self.exprs(values)),
             ExprKind::Array(values) => shape("array", self.exprs(values)),
@@ -1539,6 +1547,25 @@ fn assigned_place<'tcx>(stmt: &'tcx Stmt<'tcx>) -> Option<(HirId, &'tcx Expr<'tc
         },
         _ => None,
     }
+}
+
+/// The compiler already appended the C string terminator. Limit the payload
+/// so an included resource cannot expand the graph without bound.
+fn binary_literal(literal: &rustc_ast::LitKind) -> Option<Value> {
+    use rustc_ast::LitKind;
+    use std::fmt::Write;
+    let bytes = match literal {
+        LitKind::ByteStr(data, _) | LitKind::CStr(data, _) => data.as_byte_str(),
+        _ => return None,
+    };
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").ok()?;
+    }
+    Some(json!({"kind":"string", "bytes":hex}))
 }
 
 /// A path has a reference instead of a literal payload. Unlike expressions,
