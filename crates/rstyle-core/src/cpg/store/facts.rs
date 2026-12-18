@@ -752,12 +752,13 @@ impl<'a> Keys<'a> {
             unit.files.iter().map(Said::of).collect::<Vec<_>>(),
         );
         shared.write(&tables).expect("a unit's tables serialize");
-        // Exact value propagation can read the body of a statically resolved local callee.
-        // Fingerprint those inputs once per unit for demands that consume the result.
-        if (demand.bounds || demand.values)
-            && crate::runtime_bounds::contracts::Contracts::embedded()
-                .scalar(&unit.language.name)
-                .is_some()
+        // A callee can change a caller's exact values, bounds or exit paths.
+        // Fingerprint bodies once for the analyses which can cross a call boundary.
+        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+        let namespace = &unit.language.name;
+        let values = demand.bounds || demand.values;
+        if (values && contracts.scalar(namespace).is_some())
+            || (demand.flow && contracts.flow(namespace).is_some())
         {
             shared
                 .write(&functions)

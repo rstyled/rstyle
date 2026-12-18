@@ -821,7 +821,7 @@ fn a_basic_query_releases_optional_analyses_without_changing_function_facts() {
 }
 
 #[test]
-fn changes_to_a_local_callee_invalidate_callers_for_value_sensitive_demands() {
+fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
     let before: Value = serde_json::from_str(crate::cpg::test_captures::FRAMES).unwrap();
     let mut after = before.clone();
     let functions = after["unit"]["functions"].as_array_mut().unwrap();
@@ -851,6 +851,10 @@ fn changes_to_a_local_callee_invalidate_callers_for_value_sensitive_demands() {
             .unwrap()
     };
     for demand in [
+        Demand {
+            flow: true,
+            ..Default::default()
+        },
         Demand {
             values: true,
             ..Default::default()
