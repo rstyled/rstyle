@@ -26,6 +26,9 @@ impl Evaluator<'_, '_, '_> {
     }
 
     fn declare(&mut self, node: &Node, depth: usize) -> Option<()> {
+        if node.kind == NodeKind::ItemDeclaration {
+            return self.inert_item(node).then_some(());
+        }
         let (NodeKind::LocalDeclaration, [binding, init]) = (node.kind, node.children.as_slice())
         else {
             return None;
@@ -43,6 +46,25 @@ impl Evaluator<'_, '_, '_> {
 
         let value = self.value(init, depth.checked_sub(1)?)?;
         self.bind(pattern, value)
+    }
+
+    fn inert_item(&self, node: &Node) -> bool {
+        self.profile.inert_items
+            && node.children.is_empty()
+            && node.ty.is_none()
+            && node.value.is_none()
+            && node.modifiers.is_empty()
+            && node.label.is_none()
+            && !node.synthetic
+            && self.facts.reference(node).is_none()
+            && !self
+                .facts
+                .body
+                .function
+                .cfg
+                .edges
+                .iter()
+                .any(|edge| edge.source == node.id || edge.target == node.id)
     }
 
     pub(super) fn bind(&mut self, pattern: &Node, value: Scalar) -> Option<()> {
@@ -185,6 +207,36 @@ mod tests {
             let want =
                 expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
             assert_eq!(result(facts, &contract), want);
+        });
+    }
+
+    #[test]
+    fn only_explicitly_inert_items_can_be_skipped() {
+        let mut doc = locals();
+        let function = &mut doc["unit"]["functions"][1];
+        function["nodes"][0]["children"] = json!(["item", "first", "second", "sum"]);
+        let mut item = node("item", "item_declaration", &[]);
+        item["type"] = Value::Null;
+        function["nodes"].as_array_mut().unwrap().push(item);
+        check(doc.clone(), true, None);
+
+        let parsed: Document = serde_json::from_value(doc).unwrap();
+        let mut contract = profile();
+        contract.local_bindings = true;
+        contract.inert_items = true;
+        with_facts(&parsed, "top", |facts| {
+            assert_eq!(
+                result(facts, &contract),
+                Some(("top.block".into(), ExactValue::Integer("8".into())))
+            );
+        });
+        let mut executed = parsed;
+        executed.unit.as_mut().unwrap().functions.as_mut().unwrap()[1]
+            .cfg
+            .edges[0]
+            .target = "item".into();
+        with_facts(&executed, "top", |facts| {
+            assert_eq!(result(facts, &contract), None)
         });
     }
 

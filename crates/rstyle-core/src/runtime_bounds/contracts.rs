@@ -254,6 +254,9 @@ pub struct PureExpressions {
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
+    /// Childless item declarations outside executable control flow have no runtime effects.
+    #[serde(default)]
+    pub inert_items: bool,
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,

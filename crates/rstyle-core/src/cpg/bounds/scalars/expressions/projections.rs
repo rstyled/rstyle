@@ -1,6 +1,8 @@
 //! Direct projections of closed aggregates. Every element must be safe to evaluate,
 //! including those discarded by the projection.
 
+mod records;
+
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind};
 
 impl Evaluator<'_, '_, '_> {
@@ -19,6 +21,11 @@ impl Evaluator<'_, '_, '_> {
 
         let roles = &self.profile.projections;
         match (node.kind, base.kind, node.children.as_slice()) {
+            (NodeKind::FieldAccess, NodeKind::RecordConstruction, [_])
+                if roles.contains("record_field") =>
+            {
+                self.record_field(node, base, depth)
+            }
             (NodeKind::FieldAccess, NodeKind::Tuple, [_]) if roles.contains("tuple_field") => {
                 let ty = self.facts.ty(base)?;
                 let items = ty.items.as_deref()?;
@@ -108,7 +115,7 @@ mod tests {
     use crate::cpg::model::Document;
     use serde_json::{Value, json};
 
-    fn aggregate(kind: &str, children: &[&str]) -> Value {
+    pub(super) fn aggregate(kind: &str, children: &[&str]) -> Value {
         let mut doc = expression("add", 4, 7);
         let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
         nodes.retain(|node| node["id"] != "y" || children.contains(&"y"));
@@ -154,7 +161,7 @@ mod tests {
         doc
     }
 
-    fn check(doc: Value, roles: &[&str], expected: Option<i32>) {
+    pub(super) fn check(doc: Value, roles: &[&str], expected: Option<i32>) {
         let parsed: Document = serde_json::from_value(doc).unwrap();
         let mut contract = profile();
         contract.projections = roles.iter().map(|role| (*role).to_owned()).collect();
