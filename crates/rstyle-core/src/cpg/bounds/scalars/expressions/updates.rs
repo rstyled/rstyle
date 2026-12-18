@@ -1,4 +1,4 @@
-//! Root-only fallback for a single mutable primitive binding. The statement tree
+//! Root-only fallback for bounded, unaliased mutable bindings. The statement tree
 //! determines evaluation order and every runtime step must agree with the CFG.
 //! An unsuccessful walk discards its private copy of the local environment.
 
@@ -7,7 +7,7 @@ mod discarded;
 mod projected;
 
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, binary, fits};
-use crate::cpg::model::{AccessMode, Function, Place, PlaceMode, RefStatus, Symbol};
+use crate::cpg::model::{Access, AccessMode, Function, Place, PlaceMode, RefStatus, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: usize = 256;
@@ -22,7 +22,7 @@ struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     fn linear(
         function: &'a Function,
-        symbol: &Symbol,
+        accepts: impl Fn(&Access) -> bool,
         writes: impl FnOnce() -> Option<BTreeSet<&'a str>>,
     ) -> Option<Self> {
         let cfg = &function.cfg;
@@ -47,9 +47,7 @@ impl<'a> Cursor<'a> {
         }
         let mut accesses = BTreeMap::new();
         for access in &function.accesses {
-            if access.symbol != symbol.id
-                || accesses.insert(access.node.as_str(), access.mode).is_some()
-            {
+            if !accepts(access) || accesses.insert(access.node.as_str(), access.mode).is_some() {
                 return None;
             }
         }
@@ -116,9 +114,6 @@ fn direct_place(place: &Place, symbol: &Symbol) -> bool {
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn updated_result(&self, root: &'a Node, depth: usize) -> Option<Scalar> {
         let function = self.facts.body.function;
-        let [symbol] = function.symbols.as_slice() else {
-            return None;
-        };
         let [exit] = function.cfg.exits.as_slice() else {
             return None;
         };
@@ -126,8 +121,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             || !self.profile.local_bindings
             || !self.locals.is_empty()
             || function.nodes.len() > LIMIT
-            || !symbol.mutable
-            || symbol.kind != "local"
+            || !(1..=2).contains(&function.symbols.len())
+            || function
+                .symbols
+                .iter()
+                .any(|s| !s.mutable || s.kind != "local")
             || function
                 .nodes
                 .iter()
@@ -137,12 +135,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
 
-        if function
-            .places
-            .first()
-            .is_some_and(|place| !place.path.is_empty())
-        {
-            return self.projected_result(root, symbol, depth);
+        let [symbol] = function.symbols.as_slice() else {
+            return self.projected_result(root, depth);
+        };
+        if function.places.first().is_some_and(|p| !p.path.is_empty()) {
+            return self.projected_result(root, depth);
         }
         if function
             .nodes
@@ -151,7 +148,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             self.discard_inputs(root, symbol)?;
         }
-        let mut cursor = Cursor::linear(function, symbol, || direct_writes(function, symbol))?;
+        let mut cursor = Cursor::linear(
+            function,
+            |a| a.symbol == symbol.id,
+            || direct_writes(function, symbol),
+        )?;
         let value = self.clone().run_block(root, &mut cursor, depth)?;
         cursor.finished(function).then_some(value)
     }
@@ -263,7 +264,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                     .ty
                     .as_deref()
                     .and_then(|id| self.facts.type_of(id))
-                    .is_some_and(|ty| ty.kind == TypeKind::Sum)
+                    .is_some_and(|ty| matches!(ty.kind, TypeKind::Sum | TypeKind::Sequence))
         });
         let slot = slots.next()?;
         slots.next().is_none().then_some(slot)
@@ -335,23 +336,21 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn updated_value(&self, node: &Node, kind: Kind, key: &str, next: Scalar) -> Option<Scalar> {
-        let value = if node.kind == NodeKind::CompoundAssignment {
-            let op = self.operator(node)?;
-            if !matches!(
-                op,
-                "add" | "sub" | "mul" | "div" | "rem" | "bit_and" | "bit_or" | "bit_xor"
-            ) {
-                return None;
-            }
-            binary(
-                op,
-                (self.locals.get(key)?.clone(), next),
-                (kind, kind),
-                kind,
-            )?
-        } else {
-            next
-        };
+        if node.kind != NodeKind::CompoundAssignment {
+            return fits(&next, kind).then_some(next);
+        }
+        self.compound(node, kind, (self.locals.get(key)?.clone(), next))
+    }
+
+    fn compound(&self, node: &Node, kind: Kind, inputs: (Scalar, Scalar)) -> Option<Scalar> {
+        let op = self.operator(node)?;
+        if !matches!(
+            op,
+            "add" | "sub" | "mul" | "div" | "rem" | "bit_and" | "bit_or" | "bit_xor"
+        ) {
+            return None;
+        }
+        let value = binary(op, inputs, (kind, kind), kind)?;
         fits(&value, kind).then_some(value)
     }
 

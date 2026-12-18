@@ -2,6 +2,7 @@
 //! verified path. The private slots correspond to initializer positions. A
 //! named field must first resolve its declaration index and initializer name.
 
+mod indexed;
 mod shapes;
 #[cfg(test)]
 mod tests;
@@ -18,19 +19,23 @@ struct Storage<'a> {
 }
 
 impl<'a> Evaluator<'_, '_, 'a> {
-    pub(super) fn projected_result(
-        &self,
-        root: &'a Node,
-        symbol: &Symbol,
-        depth: usize,
-    ) -> Option<Scalar> {
+    pub(super) fn projected_result(&self, root: &'a Node, depth: usize) -> Option<Scalar> {
         let roles = self.profile.projected_writes.as_ref()?;
         let function = self.facts.body.function;
         self.closed_aggregate(root, &roles.modifiers)?;
-        if function.refs.len() != function.places.len() + 1 {
-            return None;
-        }
-        let mut cursor = Cursor::linear(function, symbol, || self.projected_places(symbol))?;
+        let symbol = self.product_slot()?;
+        let mut cursor = if function.symbols.len() == 2 {
+            self.indexed_cursor(symbol)?
+        } else {
+            if function.refs.len() != function.places.len() + 1 {
+                return None;
+            }
+            Cursor::linear(
+                function,
+                |a| a.symbol == symbol.id,
+                || self.projected_places(symbol, None),
+            )?
+        };
         let value = self.projected_block(root, &mut cursor, depth)?;
         (cursor.finished(function) && fits(&value, self.kind(root)?)).then_some(value)
     }
@@ -86,12 +91,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(inert)
     }
 
-    fn projected_places(&self, symbol: &Symbol) -> Option<BTreeSet<&'a str>> {
+    fn projected_places(
+        &self,
+        symbol: &Symbol,
+        offset: Option<&Symbol>,
+    ) -> Option<BTreeSet<&'a str>> {
         let mut sites = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let function = self.facts.body.function;
         for place in &function.places {
             let target = self.facts.body.node(&place.node).ok()?;
+            if !sites.insert(place.node.as_str()) || !ids.insert(place.id.as_str()) {
+                return None;
+            }
+            if let Some(offset) = offset.filter(|s| super::direct_place(place, s)) {
+                self.direct_reference(target, offset)?;
+                continue;
+            }
             if place.root.symbol.as_ref()? != &symbol.id
                 || place.root.definition.is_some()
                 || place.mode != PlaceMode::Value
@@ -101,8 +117,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 || place.adjustments.as_ref().is_some_and(|a| !a.is_empty())
                 || place.ty != target.ty
                 || !same_projection(place, target)
-                || !sites.insert(place.node.as_str())
-                || !ids.insert(place.id.as_str())
             {
                 return None;
             }
@@ -142,9 +156,22 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .iter()
             .position(|part| part.kind != NodeKind::ItemDeclaration)?;
         let (&declaration, writes) = statements.get(start..)?.split_first()?;
-        let mut storage = self.initialize_product(declaration, cursor, depth)?;
+        let storage = self.initialize_product(declaration, cursor, depth)?;
+        let mut scope = self.clone();
+        let writes = scope.declare_offset(writes, cursor, depth)?;
+        scope.projected_writes((writes, tail), storage, cursor, depth)
+    }
+
+    fn projected_writes(
+        &mut self,
+        (writes, tail): (&[&'a Node], &'a Node),
+        mut storage: Storage<'a>,
+        cursor: &mut Cursor<'a>,
+        depth: usize,
+    ) -> Option<Scalar> {
         for &statement in writes {
-            self.store_part(statement, &mut storage, cursor, depth)?;
+            let (index, value) = self.slot_update(statement, &storage, cursor, depth)?;
+            *storage.slots.get_mut(index)? = value;
         }
         self.read_part(tail, &storage, cursor, depth)
     }
@@ -174,9 +201,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         };
         let binding = self.facts.body.node(binding).ok()?;
         let initial = self.facts.body.node(initial).ok()?;
-        let [symbol] = self.facts.body.function.symbols.as_slice() else {
-            return None;
-        };
+        let symbol = self.product_slot()?;
         if binding.kind != NodeKind::PatternBinding
             || binding.binding_mode.as_deref()? != "value"
             || !binding.children.is_empty()
@@ -212,13 +237,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(slots)
     }
 
-    fn store_part(
-        &self,
+    fn slot_update(
+        &mut self,
         statement: &'a Node,
-        storage: &mut Storage<'a>,
+        storage: &Storage<'a>,
         cursor: &mut Cursor<'a>,
         depth: usize,
-    ) -> Option<()> {
+    ) -> Option<(usize, Scalar)> {
         let [child] = statement.children.as_slice() else {
             return None;
         };
@@ -230,40 +255,53 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let rhs = self.facts.body.node(right).ok()?;
         if statement.kind != NodeKind::ExpressionStatement
             || statement.ty.is_some()
-            || update.kind != NodeKind::Assignment
+            || !self.store_kind(update, target)
             || self.facts.ty(update)?.kind != TypeKind::Unit
             || rhs.ty != target.ty
         {
             return None;
         }
-        let (index, value) = self.replacement((rhs, target), storage.initial, cursor, depth)?;
+        let (index, rhs) = self.replacement((rhs, target), storage.initial, cursor, depth)?;
+        let slot = storage.slots.get(index)?;
+        let value = if update.kind == NodeKind::CompoundAssignment {
+            self.compound(update, self.kind(target)?, (slot.clone(), rhs))?
+        } else {
+            rhs
+        };
         // The containing object is both read and updated. Only the selected
         // component is the write place, so neighboring slots stay unchanged.
         cursor.write(target, AccessMode::ReadWrite, update)?;
         cursor.visit(statement, None)?;
-        *storage.slots.get_mut(index)? = value;
-        Some(())
+        Some((index, value))
     }
 
     fn replacement(
-        &self,
+        &mut self,
         (rhs, target): (&'a Node, &'a Node),
         initial: &'a Node,
         cursor: &mut Cursor<'a>,
         depth: usize,
     ) -> Option<(usize, Scalar)> {
-        let value = self.operand(rhs, cursor, depth)?;
+        // In the indexed mode, run nested offset updates in this same private scope.
+        let value = if self.locals.is_empty() {
+            self.operand(rhs, cursor, depth)?
+        } else {
+            self.run_tail(rhs, cursor, depth)?
+        };
         let index = self.projected_position(target, initial, cursor, depth)?;
         Some((index, value))
     }
 
     fn direct_base(&self, base: &Node, initial: &Node) -> Option<()> {
-        let [symbol] = self.facts.body.function.symbols.as_slice() else {
-            return None;
-        };
+        (base.ty == initial.ty).then_some(())?;
+        self.direct_reference(base, self.product_slot()?)
+    }
+
+    fn direct_reference(&self, base: &Node, symbol: &Symbol) -> Option<()> {
         let reference = self.facts.reference(base)?;
-        (base.children.is_empty()
-            && base.ty == initial.ty
+        (base.kind == NodeKind::Identifier
+            && base.children.is_empty()
+            && base.ty == symbol.ty
             && self.facts.local(base)? == symbol.id
             && reference.status == RefStatus::Resolved
             && reference.dispatch.is_none()

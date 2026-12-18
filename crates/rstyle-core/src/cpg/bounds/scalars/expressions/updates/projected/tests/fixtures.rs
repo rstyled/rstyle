@@ -10,12 +10,12 @@ pub(super) enum Form {
 
 use Form::*;
 
-fn node(id: &str, kind: &str, ty: Option<&str>, children: &[&str]) -> Value {
+pub(super) fn node(id: &str, kind: &str, ty: Option<&str>, children: &[&str]) -> Value {
     json!({"id":id,"kind":kind,"original_kind":kind,"type":ty,"children":children,
         "provenance":{"origin":"source"}})
 }
 
-fn literal(id: &str, ty: &str, value: u32) -> Value {
+pub(super) fn literal(id: &str, ty: &str, value: u32) -> Value {
     let mut n = node(id, "literal", Some(ty), &[]);
     n["value"] = json!({"kind":"integer","value":value.to_string()});
     n

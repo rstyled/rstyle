@@ -376,6 +376,9 @@ pub struct DiscardedAggregates {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedWrites {
+    /// Primitive compound updates evaluate the complete RHS before selecting the slot.
+    #[serde(default)]
+    pub indexed_compound: bool,
     pub modifiers: std::collections::BTreeSet<String>,
     pub identity: String,
     pub declaration_kind: String,

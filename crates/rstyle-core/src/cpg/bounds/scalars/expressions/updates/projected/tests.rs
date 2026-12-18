@@ -1,4 +1,5 @@
 mod fixtures;
+mod indexed;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
 use crate::cpg::bounds::scalars::test_support::with_facts;
@@ -8,6 +9,10 @@ use fixtures::{Form::*, document};
 use serde_json::{Value, json};
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    verify(doc, enabled, false, expected);
+}
+
+fn verify(doc: Value, enabled: bool, indexed_compound: bool, expected: Option<i32>) {
     let doc: Document = serde_json::from_value(doc).unwrap();
     let mut roles = profile();
     roles.local_bindings = true;
@@ -20,6 +25,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         "record_field".to_owned(),
     ]);
     roles.projected_writes = enabled.then(|| ProjectedWrites {
+        indexed_compound,
         modifiers: Default::default(),
         identity: "example:identity".into(),
         declaration_kind: "shape".into(),
