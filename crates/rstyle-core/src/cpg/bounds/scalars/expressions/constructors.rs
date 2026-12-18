@@ -4,6 +4,10 @@
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::model::{Definition, DefinitionKind, Dispatch, RefStatus, Scope, TargetKind, Type};
 
+mod nested;
+
+pub(super) use nested::Nested;
+
 #[cfg(test)]
 mod tests;
 
@@ -166,6 +170,21 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(payload.is_some())
     }
 
+    fn library_sum(&self, subject: &Node) -> Option<&'a Type> {
+        let sum = self.facts.ty(subject)?;
+        let roles = self.profile.constructors.as_ref()?;
+        let owner = self
+            .facts
+            .tables
+            .definition(sum.definition.as_deref()?)
+            .ok()?;
+        (sum.kind == TypeKind::Sum
+            && owner.standard
+            && owner.scope == Scope::Library
+            && roles.single_payload.contains(sum.key.as_deref()?))
+        .then_some(sum)
+    }
+
     /// Verify all declaration links without executing a possibly skipped operand.
     pub(super) fn constructor_inputs(
         &self,
@@ -176,22 +195,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         };
         let binding = self.facts.body.node(binding).ok()?;
-        let sum = self.facts.ty(subject)?;
-        let roles = self.profile.constructors.as_ref()?;
-        let owner = self
-            .facts
-            .tables
-            .definition(sum.definition.as_deref()?)
-            .ok()?;
+        let sum = self.library_sum(subject)?;
         if pattern.kind != NodeKind::PatternConstructor
             || binding.kind != NodeKind::PatternBinding
             || pattern.ty != subject.ty
             || !binding.children.is_empty()
             || binding.value.is_some()
             || sum.arguments.as_deref()? != std::slice::from_ref(binding.ty.as_ref()?)
-            || !roles.single_payload.contains(sum.key.as_deref()?)
-            || !owner.standard
-            || owner.scope != Scope::Library
         {
             return None;
         }
@@ -205,13 +215,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 }
                 None
             }
-            (NodeKind::Call, [_, _]) => Some(self.payload_argument(subject, sum, pattern)?),
+            (NodeKind::Call, [_, _]) => {
+                let (constructor, argument) = self.payload_argument(subject, sum)?;
+                let expected = self.resolved_target(pattern, TargetKind::Constructor, None)?;
+                if constructor.id != expected.id {
+                    return None;
+                }
+                Some(argument)
+            }
             _ => return None,
         };
         Some((binding, value))
     }
 
-    fn payload_argument(&self, call: &Node, sum: &Type, pattern: &Node) -> Option<&'a Node> {
+    fn payload_argument(&self, call: &Node, sum: &Type) -> Option<(&'a Definition, &'a Node)> {
         let [name, argument] = call.children.as_slice() else {
             return None;
         };
@@ -220,11 +237,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let reference = self.facts.reference(call)?;
         let target = self.resolved_target(call, TargetKind::Definition, Some(Dispatch::Static))?;
         let constructor = self.resolved_target(name, TargetKind::Constructor, None)?;
-        let expected = self.resolved_target(pattern, TargetKind::Constructor, None)?;
         let function = self.facts.ty(name)?;
         if name.kind != NodeKind::Identifier
             || !name.children.is_empty()
-            || constructor.id != expected.id
             || constructor.id != target.id
             || reference.calls_back.as_ref()?.value
             || reference.instance_arguments.as_deref()? != sum.arguments.as_deref()?
@@ -236,6 +251,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        Some(argument)
+        Some((constructor, argument))
     }
 }

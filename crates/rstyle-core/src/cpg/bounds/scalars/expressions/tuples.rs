@@ -198,7 +198,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(trial)
     }
 
-    fn slot(&self, part: &Node, field: &Node, value: &Scalar) -> Option<bool> {
+    pub(super) fn slot(&self, part: &Node, field: &Node, value: &Scalar) -> Option<bool> {
         if part.kind == NodeKind::PatternWildcard && part.children.is_empty() && self.plain(part) {
             return Some(true);
         }

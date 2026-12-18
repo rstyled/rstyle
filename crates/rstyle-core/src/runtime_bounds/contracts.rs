@@ -247,6 +247,7 @@ pub struct PureExpressions {
     #[serde(default)]
     pub tuple_locals: bool,
     pub constructors: Option<SumConstructors>,
+    pub tuple_payloads: Option<TuplePayloads>,
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,
@@ -295,6 +296,15 @@ pub struct SumConstructors {
     pub nominal: String,
     pub variant: String,
     pub single_payload: std::collections::BTreeSet<String>,
+}
+
+/// Declaration roles for a certified library sum with a single tuple payload.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuplePayloads {
+    pub kind: String,
+    pub empty: String,
+    pub occupied: String,
 }
 
 /// Typed bottom coercion and the synthetic false arm of a pre-test loop.

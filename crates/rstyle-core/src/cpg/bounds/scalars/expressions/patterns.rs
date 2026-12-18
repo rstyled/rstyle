@@ -7,6 +7,7 @@ enum Scrutinee<'a> {
     Value(Scalar),
     Unit(&'a str),
     Product(super::destructure::Payload<'a>),
+    Nested(super::constructors::Nested<'a>),
 }
 
 impl<'a> Evaluator<'_, '_, 'a> {
@@ -14,6 +15,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         match (subject.kind, self.facts.ty(subject)?.kind) {
             (NodeKind::RecordConstruction, _) => {
                 self.record_subject(subject, depth).map(Scrutinee::Value)
+            }
+            (_, TypeKind::Sum) if self.standard_tuple(subject) => {
+                self.nested_subject(subject, depth).map(Scrutinee::Nested)
             }
             (NodeKind::Call, TypeKind::Record | TypeKind::Sum) => {
                 self.closed_product(subject, depth).map(Scrutinee::Product)
@@ -50,6 +54,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             let matched = match &value {
                 Scrutinee::Value(value) => scope.select_pattern(pattern, subject, value)?,
                 Scrutinee::Product(payload) => scope.match_product(pattern, subject, payload)?,
+                Scrutinee::Nested(payload) => scope.match_nested(pattern, subject, payload)?,
                 Scrutinee::Unit(tag) if pattern.ty == subject.ty => {
                     self.unit_variant(pattern, NodeKind::PatternConstructor)? == *tag
                 }
