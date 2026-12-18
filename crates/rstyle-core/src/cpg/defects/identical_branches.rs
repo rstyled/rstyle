@@ -27,6 +27,10 @@ const BOTH: &str = "the condition here changes nothing: both branches run the sa
 const FOLLOWS: &str =
     "the condition here changes nothing: the branch runs the same code as what follows it";
 
+/// Where a child is written in its parent's own text. It isn't whitespace, and no code is written
+/// with it, so `items[:k]` and `items[k:]` stay apart.
+const CHILD: char = '\0';
+
 pub(super) fn find(reading: &Reading<'_>) -> Result<Vec<Defect>, String> {
     let index = Index::of(reading.function);
     let mut found = Vec::new();
@@ -199,8 +203,9 @@ impl<'r, 'a> Twins<'r, 'a> {
     }
 
     /// What a node is written with apart from its children, such as its keyword, its operator
-    /// or its name, with no whitespace. Text with a quote in it keeps its whitespace, which is part
-    /// of what a string says. A node a lowering made up is written with nothing.
+    /// or its name, with no whitespace and [`CHILD`] where each child is. Text with a quote in it
+    /// keeps its whitespace, which is part of what a string says. A node a lowering made up is
+    /// written with nothing.
     fn own_text(&self, node: &Node) -> Result<String, String> {
         let Some(span) = node.span.as_ref() else {
             return Ok(String::new());
@@ -213,7 +218,8 @@ impl<'r, 'a> Twins<'r, 'a> {
 
         let (mut text, mut at) = (String::new(), span.start);
         for child in inside {
-            text.push_str(self.text(span, at, child.start.max(at))?);
+            let gap = self.text(span, at, child.start.max(at))?;
+            text.push_str(&format!("{gap}{CHILD}"));
             at = child.end.max(at);
         }
         text.push_str(self.text(span, at, span.end)?);

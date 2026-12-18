@@ -758,6 +758,18 @@ fn a_branch_a_macro_wrote_is_not_compared() {
     );
 }
 
+/// `slices.py`, where only the last condition takes the same slice either way.
+fn slices() -> Value {
+    serde_json::from_str(include_str!("../cpg/testdata/slices-py.cpg.json")).unwrap()
+}
+
+#[test]
+fn slices_bounded_on_different_sides_of_the_colon_are_not_the_same_code() {
+    let report = report_of(vec![slices()], &Config::default());
+    assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+    assert_eq!(found_at(&report), [(16, "identical_branches", false)]);
+}
+
 #[test]
 fn strings_that_differ_in_whitespace_are_not_the_same_code() {
     let mut document = identical_branches();
