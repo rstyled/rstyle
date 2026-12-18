@@ -1,7 +1,7 @@
 //! The destination of a back edge is the first operand reached on entry.
 //! Resolve these forward references only after lowering the entire tree.
 
-use super::{Node, NodeKind, stored::SumSlot};
+use super::{Node, NodeKind, returning::TupleReturn, stored::SumSlot};
 use crate::cpg::model::Function;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +37,7 @@ pub(super) enum Action<'a> {
     Branch(&'a Node, Edge<'a>),
     Pattern(&'a Node, Option<&'a Node>, Edge<'a>),
     StoreSum(Option<&'a Node>, bool),
+    Tuple(&'a Node, &'a Node, Edge<'a>),
     ReadSum(&'a Node, Edge<'a>),
     EndGuard,
     Declare(&'a Node, &'a Node),
@@ -47,6 +48,7 @@ pub(super) enum Action<'a> {
 #[derive(Default)]
 pub(super) struct Program<'a> {
     steps: BTreeMap<&'a str, (Action<'a>, Edge<'a>)>,
+    pub(super) tuple_return: Option<TupleReturn<'a>>,
     pub(super) local_sum: Option<SumSlot<'a>>,
     pub(super) scopes: Vec<&'a Node>,
     pub(super) heads: BTreeMap<&'a str, &'a str>,
@@ -123,9 +125,10 @@ impl<'a> Program<'a> {
             }
             let (action, next) = self.instruction(at)?;
             let alternative = match action {
-                Action::Branch(_, yes) | Action::Pattern(_, _, yes) | Action::ReadSum(_, yes) => {
-                    Some(yes)
-                }
+                Action::Branch(_, yes)
+                | Action::Pattern(_, _, yes)
+                | Action::ReadSum(_, yes)
+                | Action::Tuple(_, _, yes) => Some(yes),
                 Action::Divergent => return None,
                 _ => None,
             };

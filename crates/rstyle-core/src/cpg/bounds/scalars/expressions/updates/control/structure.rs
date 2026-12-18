@@ -152,6 +152,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if node.kind == NodeKind::ExpressionStatement && node.ty.is_none() {
             return self.effect_statement(node, next, plan, depth);
         }
+        if node.kind == NodeKind::Return {
+            return self.return_binding(node, plan, depth);
+        }
         self.typed_effect(node, next, plan, depth)
     }
 
@@ -337,7 +340,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
             kind: "false",
             role: (owner.kind == NodeKind::While).then_some("loop_exit"),
         };
-        if self.guarded_control() {
+        if plan.tuple_return.is_some() {
+            self.tuple_test(guard, (yes, no), plan, depth)
+        } else if self.guarded_control() {
             self.guard_chain(guard, (yes, no), plan, depth)
         } else {
             self.eager(guard, (Action::Branch(guard, yes), no), plan, depth)

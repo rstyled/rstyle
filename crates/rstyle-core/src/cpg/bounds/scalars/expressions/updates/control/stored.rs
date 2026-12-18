@@ -62,6 +62,16 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 };
                 (binding, value, yes)
             }
+            Action::Tuple(pattern, subject, yes) => {
+                let Scalar::Tuple(items) = self.scrutinee(subject, depth)? else {
+                    return None;
+                };
+                return Some(if self.match_tuple(pattern, subject, &items)? {
+                    yes
+                } else {
+                    next
+                });
+            }
             Action::ReadSum(binding, yes) => {
                 let value = match frame.stored.as_ref()? {
                     Payload::Empty => None,

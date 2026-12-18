@@ -54,6 +54,7 @@ single_payload = ["rust:Option"]
 [pure_expressions.structured_control]
 guarded_patterns = true
 local_sum_guards = true
+tuple_guard_returns = true
 modifiers = ["const"]
 bottom_coercion = "rust:never-to-any"
 while_lowering = "while"

@@ -28,6 +28,7 @@ fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) 
         structured_control: Some(StructuredControl {
             guarded_patterns: enabled,
             local_sum_guards: stored,
+            tuple_guard_returns: false,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".into(),
             while_lowering: "example:pretest".into(),

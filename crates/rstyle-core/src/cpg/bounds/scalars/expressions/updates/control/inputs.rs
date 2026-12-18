@@ -35,12 +35,16 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
+        let tuple = self.tuple_return(root, &exit.id);
         for node in &function.nodes {
-            if node.id == cfg.entry || node.id == exit.id || !self.control_node(node) {
+            let alias = tuple.is_some_and(|flow| flow.alias.id == node.id);
+            if node.id == cfg.entry || node.id == exit.id || !self.control_node(node, alias) {
                 return None;
             }
         }
-        if guarded {
+        if tuple.is_some() {
+            plan.tuple_return = tuple;
+        } else if guarded {
             self.guard_storage(function, plan)?;
         } else {
             self.control_storage(function)?;
@@ -48,7 +52,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(&exit.id)
     }
 
-    fn control_node(&self, node: &Node) -> bool {
+    fn control_node(&self, node: &Node, alias: bool) -> bool {
         let label = node.label.as_ref().is_none_or(|name| {
             !name.is_empty()
                 && matches!(
@@ -72,13 +76,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && (node.operator.is_none()
                 || matches!(node.kind, NodeKind::CompoundAssignment | NodeKind::Operator))
             && (node.kind == NodeKind::Identifier
+                || alias
                 || self.facts.reference(node).is_none()
                 || (self.guards_enabled()
                     && matches!(node.kind, NodeKind::Call | NodeKind::PatternConstructor)))
             && (!self.facts.adjusted_of(node) || self.bottom_to_unit(node) == Some(true))
     }
 
-    fn bottom_to_unit(&self, node: &Node) -> Option<bool> {
+    pub(super) fn bottom_to_unit(&self, node: &Node) -> Option<bool> {
         let [adjustment] = node.adjustments.as_deref()? else {
             return None;
         };
@@ -162,9 +167,21 @@ impl<'a> Evaluator<'_, '_, 'a> {
         parent: &Node,
         symbol: &Symbol,
     ) -> Option<AccessMode> {
+        if self.facts.local(node)? != symbol.id {
+            return None;
+        }
+        self.plain_reference(node, symbol)?;
+        let left = parent.children.first()? == &node.id;
+        Some(match parent.kind {
+            NodeKind::Assignment if left => AccessMode::Write,
+            NodeKind::CompoundAssignment if left => AccessMode::ReadWrite,
+            _ => AccessMode::Read,
+        })
+    }
+
+    pub(super) fn plain_reference(&self, node: &Node, symbol: &Symbol) -> Option<()> {
         let reference = self.facts.reference(node)?;
-        if self.facts.local(node)? != symbol.id
-            || node.ty != symbol.ty
+        if node.ty != symbol.ty
             || !node.children.is_empty()
             || reference.status != RefStatus::Resolved
             || reference.dispatch.is_some()
@@ -185,12 +202,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        let left = parent.children.first()? == &node.id;
-        Some(match parent.kind {
-            NodeKind::Assignment if left => AccessMode::Write,
-            NodeKind::CompoundAssignment if left => AccessMode::ReadWrite,
-            _ => AccessMode::Read,
-        })
+        Some(())
     }
 
     /// Only the declared synthetic false-arm scaffold can follow the two

@@ -298,6 +298,9 @@ pub struct StructuredControl {
     /// A directly reassigned single-payload local can supply a loop condition.
     #[serde(default)]
     pub local_sum_guards: bool,
+    /// A successful tuple alternative may return its binding from a pre-test loop.
+    #[serde(default)]
+    pub tuple_guard_returns: bool,
     pub modifiers: std::collections::BTreeSet<String>,
     pub bottom_coercion: String,
     pub while_lowering: String,

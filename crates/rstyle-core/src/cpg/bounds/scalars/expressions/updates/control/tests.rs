@@ -1,6 +1,7 @@
 mod examples;
 mod fixtures;
 mod guards;
+mod returning;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
 use crate::cpg::bounds::scalars::test_support::with_facts;
@@ -17,6 +18,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         structured_control: enabled.then(|| StructuredControl {
             guarded_patterns: false,
             local_sum_guards: false,
+            tuple_guard_returns: false,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".to_owned(),
             while_lowering: "example:pretest".to_owned(),

@@ -5,6 +5,7 @@
 mod graph;
 mod guards;
 mod inputs;
+mod returning;
 mod stored;
 mod structure;
 
@@ -69,7 +70,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 frame.store(self, input, initial, depth)?;
                 next
             }
-            Action::Pattern(_, _, _) | Action::ReadSum(_, _) => {
+            Action::Pattern(_, _, _) | Action::ReadSum(_, _) | Action::Tuple(_, _, _) => {
                 self.execute_pattern((action, next), frame, depth)?
             }
             Action::EndGuard => next,
