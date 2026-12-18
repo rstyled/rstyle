@@ -4,7 +4,7 @@
 //! A function's key is the sha256 of:
 //! - the facts' schema, the rstyle build that derived them and what the run asks of each function;
 //! - the document's own fields and its unit's; for analyses that evaluate local calls, also the unit's function bodies;
-//! - the document's tables: its definitions but where each is written, its types, and what its
+//! - the document's tables: its definitions but where each is written, its types, the declaration values a query reads, and what its
 //!   files table says of each file but its text;
 //! - the function as it serializes, offsets included, so a function that moved derives again;
 //! - for each file its spans lie in, its text from the comment lines core searches above the first
@@ -757,7 +757,17 @@ impl<'a> Keys<'a> {
         let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
         let profiles = contracts.profiles(&unit.language.name, &document.producer);
         let values = demand.bounds || demand.values;
-        if (values && profiles.scalar.is_some()) || (demand.flow && profiles.flow.is_some()) {
+        let pure = profiles.pure_expressions.filter(|_| values);
+        if pure.is_some_and(|p| p.named_constants) {
+            shared
+                .write(&unit.values)
+                .expect("declaration values serialize");
+        }
+        let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
+        if invokes
+            || (values && profiles.scalar.is_some())
+            || (demand.flow && profiles.flow.is_some())
+        {
             shared
                 .write(&functions)
                 .expect("the unit's functions serialize");
@@ -944,8 +954,8 @@ impl Write for Hashing {
 }
 
 /// What every function of a document reads of the document beyond its tables and functions:
-/// its own fields and its unit's. Core reads none of the unit's namespaces, imports, values or
-/// instances.
+/// its own fields and its unit's. The shared key separately covers declaration values
+/// and callee bodies for analyses that consult them.
 fn own_fields(document: &Document) -> String {
     let Document {
         schema_version,

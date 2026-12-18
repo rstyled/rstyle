@@ -251,6 +251,7 @@ pub struct PureExpressions {
     pub float_bits: std::collections::BTreeSet<String>,
     pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
+    pub leaf_calls: Option<LeafCalls>,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
@@ -260,6 +261,14 @@ pub struct PureExpressions {
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,
+}
+
+/// Direct calls to functions with a closed body and by-value scalar parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeafCalls {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub bottom_coercion: String,
 }
 
 /// Concrete target measurements and the static operations that select them.

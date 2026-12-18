@@ -43,6 +43,10 @@ casts = [
     "integer_to_float", "float_to_float", "float_to_saturating_integer",
 ]
 
+[pure_expressions.leaf_calls]
+modifiers = ["const"]
+bottom_coercion = "rust:never-to-any"
+
 [pure_expressions.layout]
 facts = "rust:type-layouts"
 size = "rust:core::mem::size_of"

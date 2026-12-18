@@ -110,6 +110,9 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
+        if symbol.kind == "parameter" {
+            return self.parameters.get(&symbol.id).cloned();
+        }
         self.locals.get(symbol.node.as_ref()?).cloned()
     }
 

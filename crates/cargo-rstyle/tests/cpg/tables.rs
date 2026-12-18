@@ -113,3 +113,50 @@ fn a_type_first_met_under_a_late_bound_lifetime_is_judged_as_any_other() {
         assert!(modifiers.contains(&json!("rust:copy")), "{record:#}");
     }
 }
+
+#[test]
+fn saved_results_follow_callee_edits_and_declaration_values() {
+    use rstyle_core::cpg::bounds::ExactValue;
+    use rstyle_core::cpg::model::Document;
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::cpg::store::facts::FunctionFacts;
+
+    let source = "const OFFSET: i32 = 1;\nconst fn combine(x:i32, y:i32)->i32 { x-y }\npub fn probe()->i32 { combine(5,3) + OFFSET }\n";
+    let mut documents = emitted(source);
+    assert_eq!(documents.len(), 1);
+    let mut doc: Document = serde_json::from_value(documents.pop().unwrap()).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let check = |doc: &Document, expected: &str, reused: bool| {
+        let demand = Demand {
+            values: true,
+            ..Demand::default()
+        };
+        let facts = FunctionFacts::new(store.path(), "test-build", demand, false);
+        let rows = facts.records(doc, None).unwrap();
+        let caller = rows.iter().find(|r| r.name == "probe").unwrap();
+        let exact = caller.exact_values.as_ref().unwrap().get(&caller.root);
+        assert_eq!(exact, Some(&ExactValue::Integer(expected.into())));
+        let hits = facts.finish().unwrap().reused;
+        assert_eq!(hits, if reused { rows.len() } else { 0 });
+    };
+    check(&doc, "3", false);
+    check(&doc, "3", true);
+
+    // Hold every source span and the entire caller fixed. Only one dependency changes.
+    let functions = doc.unit.as_mut().unwrap().functions.as_mut().unwrap();
+    let callee = functions.iter_mut().find(|f| f.name == "combine").unwrap();
+    let op = callee
+        .nodes
+        .iter_mut()
+        .find(|n| n.operator.as_deref() == Some("sub"))
+        .unwrap();
+    op.operator = Some("add".into());
+    check(&doc, "9", false);
+    check(&doc, "9", true);
+
+    let constants = &mut doc.unit.as_mut().unwrap().values;
+    assert_eq!(constants.len(), 1);
+    constants[0].value.value = Some("2".into());
+    check(&doc, "10", false);
+    check(&doc, "10", true);
+}

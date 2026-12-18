@@ -4,6 +4,7 @@
 
 mod bytes;
 mod layout;
+mod leaf;
 mod locals;
 mod magnitudes;
 mod methods;
@@ -31,6 +32,7 @@ struct Evaluator<'b, 'f, 'a> {
     facts: &'b Facts<'f, 'a>,
     profile: &'b PureExpressions,
     locals: std::collections::BTreeMap<String, Scalar>,
+    parameters: std::collections::BTreeMap<String, Scalar>,
 }
 
 pub(in crate::cpg::bounds) fn result(
@@ -42,6 +44,7 @@ pub(in crate::cpg::bounds) fn result(
         facts,
         profile,
         locals: Default::default(),
+        parameters: Default::default(),
     };
     let exact = match (eval.kind(root)?, eval.value(root, 32)?) {
         (Kind::Bool, Scalar::Bool(b)) => ExactValue::Boolean(b),
@@ -106,7 +109,8 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
-            (NodeKind::Call, [_]) => self.call(node, depth)?,
+            (NodeKind::Call, [_]) => self.call(node, depth).or_else(|| self.leaf(node, depth))?,
+            (NodeKind::Call, [_, _, ..]) => self.leaf(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
