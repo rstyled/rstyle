@@ -179,19 +179,23 @@ impl Frame<'_> {
             .collect()
     }
 
+    fn implicit_sources(&self, slots: &[ResultSlot]) -> Option<Vec<ResultSource>> {
+        if !self.roles.rules.contains(&CallRule::ImplicitSlotReturns) {
+            return None;
+        }
+        slots
+            .iter()
+            .map(|slot| {
+                Some(ResultSource::Binding {
+                    symbol: slot.symbol.clone()?,
+                })
+            })
+            .collect()
+    }
+
     fn sources(&self, node: &Node, slots: &[ResultSlot]) -> Option<Vec<ResultSource>> {
         if node.children.is_empty() {
-            if !self.roles.rules.contains(&CallRule::ImplicitSlotReturns) {
-                return None;
-            }
-            return slots
-                .iter()
-                .map(|s| {
-                    Some(ResultSource::Binding {
-                        symbol: s.symbol.clone()?,
-                    })
-                })
-                .collect();
+            return self.implicit_sources(slots);
         }
         let expr = self.body.node(node.children.first()?).ok()?;
         if expr.kind == NodeKind::Tuple && expr.original_kind == self.roles.results.expression_list
