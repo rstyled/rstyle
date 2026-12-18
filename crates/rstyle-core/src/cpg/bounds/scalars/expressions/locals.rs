@@ -137,6 +137,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let value = match init.kind {
+            NodeKind::Tuple if self.empty_product(init) && self.plain(init) => {
+                Scalar::Tuple(Vec::new())
+            }
             NodeKind::Tuple if self.profile.tuple_locals => {
                 let Scalar::Tuple(values) = self.scrutinee(init, depth)? else {
                     return None;
@@ -154,17 +157,35 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(())
     }
 
-    /// Only explicit destructuring and projection may read the stored items.
-    /// General tuple matching also needs the initializer's child nodes.
+    fn empty_product(&self, node: &Node) -> bool {
+        self.profile.tuple_locals
+            && self.profile.tuple_patterns
+            && self.profile.unit_tuple
+            && node.children.is_empty()
+            && self.facts.ty(node).is_some_and(|ty| {
+                ty.kind == TypeKind::Unit
+                    && ty.items.is_none()
+                    && ty.definition.is_none()
+                    && ty.modifiers.is_empty()
+            })
+    }
+
+    /// A local carries the values of its initializer, but has no child nodes
+    /// for the ordinary element-by-element pattern matcher.
     pub(super) fn tuple_local(&self, node: &Node) -> Option<Vec<Scalar>> {
         let ty = self.facts.ty(node)?;
-        if !self.profile.tuple_locals || ty.kind != TypeKind::Tuple {
+        if !self.profile.tuple_locals || !self.profile.tuple_patterns {
             return None;
         }
         let Scalar::Tuple(values) = self.aggregate_local(node)? else {
             return None;
         };
-        (ty.items.as_ref()?.len() == values.len()).then_some(values)
+        let width = match ty.kind {
+            TypeKind::Unit if self.empty_product(node) => 0,
+            TypeKind::Tuple => ty.items.as_ref()?.len(),
+            _ => return None,
+        };
+        (width == values.len()).then_some(values)
     }
 
     pub(super) fn aggregate_local(&self, node: &Node) -> Option<Scalar> {
@@ -252,6 +273,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
 #[cfg(test)]
 mod record_reads;
+#[cfg(test)]
+mod rest;
 #[cfg(test)]
 mod tuple_reads;
 

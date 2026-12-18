@@ -246,6 +246,9 @@ pub struct PureExpressions {
     /// Immutable bindings preserve their tuple components for typed reads.
     #[serde(default)]
     pub tuple_locals: bool,
+    /// A childless tuple construction with unit type is the empty product.
+    #[serde(default)]
+    pub unit_tuple: bool,
     pub constructors: Option<SumConstructors>,
     pub tuple_payloads: Option<TuplePayloads>,
     /// Exact declaration values have the type and identity of the referenced constant.
@@ -386,6 +389,8 @@ pub struct LayoutQueries {
     pub facts: String,
     pub size: String,
     pub alignment: String,
+    /// Measure a sized value through an identity reborrow of a shared reference.
+    pub borrowed_size: Option<String>,
 }
 
 /// Shared byte views of decoded literals and their standard operations.

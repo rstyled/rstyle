@@ -5,6 +5,7 @@ use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, fits};
 
 enum Scrutinee<'a> {
     Value(Scalar),
+    LocalTuple,
     Unit(&'a str),
     Product(super::destructure::Payload<'a>),
     Nested(super::constructors::Nested<'a>),
@@ -13,6 +14,10 @@ enum Scrutinee<'a> {
 impl<'a> Evaluator<'_, '_, 'a> {
     fn match_subject(&self, subject: &Node, depth: usize) -> Option<Scrutinee<'a>> {
         match (subject.kind, self.facts.ty(subject)?.kind) {
+            (NodeKind::Identifier, TypeKind::Tuple | TypeKind::Unit) => {
+                self.tuple_local(subject)?;
+                Some(Scrutinee::LocalTuple)
+            }
             (NodeKind::RecordConstruction, _) => {
                 self.record_subject(subject, depth).map(Scrutinee::Value)
             }
@@ -53,6 +58,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             let mut scope = self.clone();
             let matched = match &value {
                 Scrutinee::Value(value) => scope.select_pattern(pattern, subject, value)?,
+                Scrutinee::LocalTuple => scope.entire_tuple(pattern, subject)?,
                 Scrutinee::Product(payload) => scope.match_product(pattern, subject, payload)?,
                 Scrutinee::Nested(payload) => scope.match_nested(pattern, subject, payload)?,
                 Scrutinee::Unit(tag) if pattern.ty == subject.ty => {
@@ -70,6 +76,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return scope.value(body, depth);
         }
         None
+    }
+
+    // A childless pattern alone does not prove a gap. The producer must
+    // explicitly observe a single rest at the beginning, including at width zero.
+    fn entire_tuple(&self, pattern: &Node, subject: &Node) -> Option<bool> {
+        let fields = self.field_observation(pattern)?;
+        (pattern.kind == NodeKind::PatternTuple
+            && pattern.ty == subject.ty
+            && pattern.children.is_empty()
+            && pattern.members.is_none()
+            && self.plain(pattern)
+            && fields.len() == 1
+            && fields.get("rest_index")?.as_u64()? == 0)
+            .then_some(true)
     }
 
     fn select_pattern(&mut self, pattern: &Node, subject: &Node, value: &Scalar) -> Option<bool> {

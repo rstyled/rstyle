@@ -125,8 +125,7 @@ impl Evaluator<'_, '_, '_> {
                 self.tuple_condition(node, parts, depth)
                     .or_else(|| self.constructor_condition(node, parts, depth))?
             }
-            (NodeKind::Call, [_]) => self.call(node, depth).or_else(|| self.leaf(node, depth))?,
-            (NodeKind::Call, [_, _, ..]) => self.leaf(node, depth)?,
+            (NodeKind::Call, [_, ..]) => self.call_value(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
@@ -139,6 +138,15 @@ impl Evaluator<'_, '_, '_> {
             _ => return None,
         };
         fits(&value, kind).then_some(value)
+    }
+
+    fn call_value(&self, node: &Node, depth: usize) -> Option<Scalar> {
+        let intrinsic = match node.children.as_slice() {
+            [_] => self.call(node, depth),
+            [_, _] => self.layout_query(node),
+            _ => None,
+        };
+        intrinsic.or_else(|| self.leaf(node, depth))
     }
 
     fn operation(&self, node: &Node, kind: Kind, depth: usize) -> Option<Scalar> {

@@ -38,6 +38,7 @@ inert_items = true
 ordered_patterns = true
 tuple_patterns = true
 tuple_locals = true
+unit_tuple = true
 record_locals = true
 named_constants = true
 modular_literals = true
@@ -92,6 +93,7 @@ variant_constructor = "Ctor(Variant, Fn)"
 facts = "rust:type-layouts"
 size = "rust:core::mem::size_of"
 alignment = "rust:core::mem::align_of"
+borrowed_size = "rust:core::mem::size_of_val"
 
 [pure_expressions.discarded_aggregates]
 modifiers = ["const"]

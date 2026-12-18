@@ -137,6 +137,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
         .then_some(value)
     }
 
+    pub(super) fn reborrowed_target(&self, node: &Node) -> Option<&'a Type> {
+        self.shared_target(node, Use::Receiver)
+    }
+
     /// A receiver reborrows the same referent. Indexing stops after the dereference.
     fn shared_target(&self, node: &Node, usage: Use) -> Option<&'a Type> {
         let reference = self.facts.ty(node)?;

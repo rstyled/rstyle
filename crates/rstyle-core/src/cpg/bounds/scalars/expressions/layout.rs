@@ -7,9 +7,7 @@ use crate::cpg::model::{Definition, Dispatch, Ref, RefStatus, Scope, TargetKind}
 impl Evaluator<'_, '_, '_> {
     pub(super) fn layout_query(&self, node: &Node) -> Option<Scalar> {
         let role = self.profile.layout.as_ref()?;
-        let [callee] = node.children.as_slice() else {
-            return None;
-        };
+        let (callee, operands) = node.children.split_first()?;
         let call = self.facts.reference(node)?;
         let definition = self
             .facts
@@ -33,18 +31,30 @@ impl Evaluator<'_, '_, '_> {
         }
 
         let callee = self.facts.body.node(callee).ok()?;
-        self.check_query(callee, definition, &result.id)?;
+        self.check_query(callee, definition, node)?;
         let (size, alignment) = self.layout_measurements(node, &role.facts, argument)?;
         let operation = definition.operation.as_deref()?;
-        match (operation == role.size, operation == role.alignment) {
-            (true, false) => Some(Scalar::Int(i128::from(size))),
-            (false, true) => Some(Scalar::Int(i128::from(alignment))),
+        let borrowed = role.borrowed_size.as_deref() == Some(operation);
+        match (
+            operation == role.size,
+            operation == role.alignment,
+            borrowed,
+            operands,
+        ) {
+            (true, false, false, []) => Some(Scalar::Int(i128::from(size))),
+            (false, true, false, []) => Some(Scalar::Int(i128::from(alignment))),
+            (false, false, true, [_]) => {
+                self.borrowed_product(node, callee, definition)?;
+                Some(Scalar::Int(i128::from(size)))
+            }
             _ => None,
         }
     }
 
     // A computed function operand could run arbitrary code before the query.
-    fn check_query(&self, callee: &Node, definition: &Definition, result: &str) -> Option<()> {
+    fn check_query(&self, callee: &Node, definition: &Definition, call: &Node) -> Option<()> {
+        let result = call.ty.as_deref()?;
+        let arity = call.children.len().checked_sub(1)?;
         let reference = self.facts.reference(callee)?;
         let signature = definition.callable.as_ref()?;
         let ty = self.facts.ty(callee)?;
@@ -59,7 +69,7 @@ impl Evaluator<'_, '_, '_> {
             || ty.kind != TypeKind::Function
             || ty.definition.as_ref()? != &definition.id
             || ty.result.as_deref()? != result
-            || !ty.parameters.as_ref()?.is_empty()
+            || ty.parameters.as_ref()?.len() != arity
         {
             return None;
         }
@@ -67,9 +77,48 @@ impl Evaluator<'_, '_, '_> {
             && definition.scope == Scope::Library
             && signature.generics == 1
             && signature.receiver.is_none()
-            && signature.parameters.is_empty()
+            && signature.parameters.len() == arity
             && signature.result == result)
             .then_some(())
+    }
+
+    // The reference must reborrow the very same closed product. Even a known
+    // target layout cannot justify skipping a computed argument or callback.
+    fn borrowed_product(&self, call: &Node, callee: &Node, definition: &Definition) -> Option<()> {
+        let reference = self.facts.reference(call)?;
+        let argument = self.facts.body.child(call, 1).ok()?;
+        let [base] = argument.children.as_slice() else {
+            return None;
+        };
+        let base = self.facts.body.node(base).ok()?;
+        let target = self.reborrowed_target(argument)?;
+        let function = self.facts.ty(callee)?;
+        if !function.modifiers.is_empty()
+            || callee.label.is_some()
+            || callee.definition.is_some()
+            || callee.value.is_some()
+            || reference.signature.is_some()
+            || reference.arguments.is_some()
+            || reference.drives.is_some()
+            || reference.calls_back.as_ref()?.runs.is_some()
+            || reference.instance_arguments.as_deref()? != std::slice::from_ref(&target.id)
+            || argument.kind != NodeKind::Reference
+            || argument.value.is_some()
+            || self.facts.reference(argument).is_some()
+            || argument.ty.as_ref()? != function.parameters.as_ref()?.first()?
+            || base.ty.as_ref()? != &target.id
+        {
+            return None;
+        }
+        self.tuple_local(base)?;
+        let formal = definition.callable.as_ref()?.parameters.first()?;
+        let parameter = self.facts.type_of(formal)?;
+        let generic = self.facts.type_of(parameter.target.as_deref()?)?;
+        (parameter.kind == TypeKind::Reference
+            && parameter.mode.as_deref()? == "shared"
+            && generic.kind == TypeKind::Parameter
+            && generic.index == Some(0))
+        .then_some(())
     }
 
     fn layout_measurements(&self, node: &Node, key: &str, argument: &str) -> Option<(u64, u64)> {
@@ -162,6 +211,7 @@ mod tests {
             facts: "example:layouts".into(),
             size: "example:size".into(),
             alignment: "example:align".into(),
+            borrowed_size: None,
         });
         let parsed: Document = serde_json::from_value(doc).unwrap();
         with_facts(&parsed, "top", |facts| {
