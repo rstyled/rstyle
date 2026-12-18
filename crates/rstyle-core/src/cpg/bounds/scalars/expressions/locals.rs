@@ -48,7 +48,7 @@ impl Evaluator<'_, '_, '_> {
         self.bind(pattern, value)
     }
 
-    fn inert_item(&self, node: &Node) -> bool {
+    pub(super) fn inert_item(&self, node: &Node) -> bool {
         self.profile.inert_items
             && node.children.is_empty()
             && node.ty.is_none()

@@ -33,6 +33,7 @@ operators = [
 ]
 projections = ["record_field", "tuple_field", "array_index", "array_repeat"]
 local_bindings = true
+mutable_locals = true
 inert_items = true
 ordered_patterns = true
 named_constants = true

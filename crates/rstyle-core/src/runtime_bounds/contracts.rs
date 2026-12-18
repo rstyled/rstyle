@@ -255,6 +255,10 @@ pub struct PureExpressions {
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
+    /// Direct local writes have nonescaping places, RHS-before-place evaluation
+    /// and a linear runtime path that omits inert item declarations.
+    #[serde(default)]
+    pub mutable_locals: bool,
     /// Childless item declarations outside executable control flow have no runtime effects.
     #[serde(default)]
     pub inert_items: bool,
