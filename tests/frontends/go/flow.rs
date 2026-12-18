@@ -237,6 +237,28 @@ fn malformed_channel_types_cannot_prove_delivery_observations_or_defaults() {
 }
 
 #[test]
+fn an_unknown_channel_operand_type_only_removes_the_affected_sites() {
+    let mut raw = CAPTURE.clone();
+    let events = &FLOWS["buffered"].communications;
+    let observations = &FLOWS["observed"].channel_observations;
+    let (site, event) = events.first_key_value().unwrap();
+    let (read, observation) = observations.first_key_value().unwrap();
+    for (name, id) in [
+        ("buffered", &event.channel),
+        ("observed", &observation.channel),
+    ] {
+        node(function(&mut raw, name), "id", id)["type"] = json!("unresolved-type");
+    }
+    let flows = derive(raw);
+    let remaining = &flows["buffered"].communications;
+    assert!(!remaining.contains_key(site));
+    assert_eq!(remaining.len(), events.len() - 1);
+    let known = &flows["observed"].channel_observations;
+    assert!(!known.contains_key(read));
+    assert_eq!(known.len(), observations.len() - 1);
+}
+
+#[test]
 fn channel_metadata_cannot_override_an_integer_result_default() {
     let mut raw = CAPTURE.clone();
     let integer = &FLOWS["delayed"].result_slots[0];
