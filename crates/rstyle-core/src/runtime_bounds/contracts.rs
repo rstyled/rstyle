@@ -243,6 +243,9 @@ pub struct PureExpressions {
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,
+    /// Convert source integer magnitudes modulo the destination width.
+    #[serde(default)]
+    pub modular_literals: bool,
     pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
     /// Block declarations bind evaluated values to lexical symbols in order.

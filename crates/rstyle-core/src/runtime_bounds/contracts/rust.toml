@@ -35,6 +35,7 @@ projections = ["tuple_field", "array_index", "array_repeat"]
 local_bindings = true
 ordered_patterns = true
 named_constants = true
+modular_literals = true
 casts = [
     "integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char",
     "integer_to_float", "float_to_float", "float_to_saturating_integer",

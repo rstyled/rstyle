@@ -5,6 +5,7 @@
 mod bytes;
 mod layout;
 mod locals;
+mod magnitudes;
 mod named;
 mod patterns;
 mod projections;
@@ -89,6 +90,11 @@ impl Evaluator<'_, '_, '_> {
         let kind = self.kind(node)?;
         let child = |id: &String| self.facts.body.node(id).ok();
         let value = match (node.kind, node.children.as_slice()) {
+            (NodeKind::Literal, [])
+                if self.profile.modular_literals && matches!(kind, Kind::Int(_)) =>
+            {
+                magnitudes::integer_literal(node, kind, false)?
+            }
             (NodeKind::Literal, []) => literal(node, kind)?,
             (NodeKind::Block, [tail]) if child(tail)?.ty == node.ty => {
                 self.value(child(tail)?, depth)?
@@ -124,6 +130,9 @@ impl Evaluator<'_, '_, '_> {
                 // The magnitude of a signed minimum is only in range after negation.
                 let input =
                     if op == "neg" && arg.kind == NodeKind::Literal && arg.children.is_empty() {
+                        if self.profile.modular_literals && matches!(kind, Kind::Int(_)) {
+                            return magnitudes::integer_literal(arg, kind, true);
+                        }
                         literal(arg, kind)?
                     } else {
                         self.value(arg, depth)?
