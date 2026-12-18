@@ -237,6 +237,9 @@ pub struct PureExpressions {
     pub types: std::collections::BTreeSet<String>,
     pub operators: std::collections::BTreeSet<String>,
     pub casts: std::collections::BTreeSet<String>,
+    /// Permitted direct projections from fully evaluated aggregates.
+    #[serde(default)]
+    pub projections: std::collections::BTreeSet<String>,
 }
 
 /// Trusted roles for the optional extended flow analyses. The capture supplies

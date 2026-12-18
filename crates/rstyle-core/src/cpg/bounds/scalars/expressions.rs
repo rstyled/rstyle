@@ -2,6 +2,8 @@
 //! Only publish the root. A statically reducible operand can still be skipped
 //! by short circuiting. Never infer that the skipped node executed.
 
+mod projections;
+
 use super::operations::{compare, integers, narrow};
 use super::{Facts, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::bounds::ExactValue;
@@ -74,6 +76,7 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [tail]) if child(tail)?.ty == node.ty => {
                 self.value(child(tail)?, depth)?
             }
+            (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self.projection(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
@@ -225,7 +228,7 @@ mod tests {
     use crate::cpg::model::Document;
     use serde_json::{Value, json};
 
-    fn profile() -> PureExpressions {
+    pub(super) fn profile() -> PureExpressions {
         toml::from_str(
             r#"
             producer = { name = "example", versions = ["1"] }
@@ -237,7 +240,7 @@ mod tests {
         .unwrap()
     }
 
-    fn expression(op: &str, a: i32, b: i32) -> Value {
+    pub(super) fn expression(op: &str, a: i32, b: i32) -> Value {
         let mut doc: Value =
             serde_json::from_str(include_str!("../../testdata/example.cpg.json")).unwrap();
         let ty = &mut doc["unit"]["types"][1];
