@@ -354,9 +354,8 @@ mod tests {
         assert!(path.direct_handlers.is_empty());
 
         for tag in caller.nodes.iter_mut().filter_map(|n| n.extension.as_mut()) {
-            if *tag == old {
-                *tag = "stage:finally".into();
-            }
+            assert_eq!(*tag, old, "unexpected registration in this fixture");
+            *tag = "stage:finally".into();
         }
         let matched = unwind(&tables, &caller);
         assert_eq!(matched.scheduled_calls.len(), 2);

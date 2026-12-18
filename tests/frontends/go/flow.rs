@@ -1101,3 +1101,27 @@ fn a_reference_to_a_slice_is_not_a_rangeable_array_pointer() {
     assert_eq!(indexed.len(), 1);
     assert_eq!(json!(indexed[0].items), json!([["0", "7"], ["1", "4"]]));
 }
+
+#[test]
+fn generic_comparisons_require_the_callee_and_both_static_and_dynamic_types() {
+    for (name, kind) in [("boxed", "literal"), ("compare", "identifier")] {
+        let mut raw = CAPTURE.clone();
+        node(function(&mut raw, name), "kind", kind)["type"] = json!("unavailable");
+        let flows = derive(raw);
+        assert!(flows["boxed"].generic_comparisons.is_empty());
+        assert_eq!(
+            flows["genericSafe"].generic_comparisons.is_empty(),
+            name == "compare"
+        );
+    }
+
+    // The target remains a valid definition, but its body lives in another unit.
+    let mut raw = CAPTURE.clone();
+    raw["unit"]["functions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["name"] != "compare");
+    let flows = derive(raw);
+    assert!(flows["genericSafe"].generic_comparisons.is_empty());
+    assert!(flows["boxed"].generic_comparisons.is_empty());
+}

@@ -348,9 +348,11 @@ mod tests {
             .iter_mut()
             .filter_map(|n| n.operator.as_mut())
         {
-            if let Some((_, token)) = replacements.iter().find(|(old, _)| old == op.as_str()) {
-                *op = (*token).into();
-            }
+            let (_, token) = replacements
+                .iter()
+                .find(|(old, _)| old == op.as_str())
+                .expect("buffered fixture contains only send and receive operators");
+            *op = (*token).into();
         }
         let ordered = buffered(&unit, &contracts);
         assert_eq!(ordered.len(), 4);
