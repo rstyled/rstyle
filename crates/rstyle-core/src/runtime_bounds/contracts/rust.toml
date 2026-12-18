@@ -22,7 +22,7 @@ namespace = "rust"
 [pure_expressions]
 producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 types = [
-    "rust:bool", "rust:char",
+    "rust:bool", "rust:char", "rust:f32", "rust:f64",
     "rust:i8", "rust:i16", "rust:i32", "rust:i64", "rust:i128", "rust:isize",
     "rust:u8", "rust:u16", "rust:u32", "rust:u64", "rust:u128", "rust:usize",
 ]
@@ -35,7 +35,10 @@ projections = ["tuple_field", "array_index", "array_repeat"]
 local_bindings = true
 ordered_patterns = true
 named_constants = true
-casts = ["integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char"]
+casts = [
+    "integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char",
+    "integer_to_float", "float_to_float", "float_to_saturating_integer",
+]
 
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.
 # Cleanup positions include the receiver at 0; arity counts only arguments after it.

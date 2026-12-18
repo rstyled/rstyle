@@ -83,7 +83,7 @@ enum Operation {
     Divide,
 }
 
-fn binary(op: &str, (a, b): (f64, f64), bits: u32, rounded: bool) -> Option<f64> {
+pub(super) fn binary(op: &str, (a, b): (f64, f64), bits: u32, rounded: bool) -> Option<f64> {
     let (out, operation) = match (bits, op) {
         (32, "add") => (f64::from(a as f32 + b as f32), Operation::Add),
         (32, "sub") => (f64::from(a as f32 - b as f32), Operation::Subtract),
@@ -148,7 +148,7 @@ fn integer(v: f64, ty: Integer) -> Option<i128> {
         .then_some(v as i128)
 }
 
-fn converted_integer(n: i128, bits: u32) -> Option<f64> {
+pub(super) fn converted_integer(n: i128, bits: u32) -> Option<f64> {
     match bits {
         32 => Some(f64::from(n as f32)),
         64 => Some(n as f64),
@@ -156,7 +156,7 @@ fn converted_integer(n: i128, bits: u32) -> Option<f64> {
     }
 }
 
-fn component(s: &str, bits: u32) -> Option<f64> {
+pub(super) fn component(s: &str, bits: u32) -> Option<f64> {
     if s.len() > 4096 {
         return None;
     }

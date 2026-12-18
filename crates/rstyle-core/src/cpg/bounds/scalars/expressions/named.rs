@@ -23,6 +23,16 @@ impl Evaluator<'_, '_, '_> {
             .facts
             .tables
             .constant(target.id.as_deref()?, node.ty.as_deref()?)?;
+        if let Kind::Real(bits) = kind {
+            if constant.kind != "float"
+                || constant.items.is_some()
+                || constant.fields.is_some()
+                || constant.variant.is_some()
+            {
+                return None;
+            }
+            return super::reals::constant(constant.value.as_deref()?, bits);
+        }
         decode(constant, kind)
     }
 }

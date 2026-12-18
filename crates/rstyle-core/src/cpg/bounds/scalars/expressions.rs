@@ -6,6 +6,7 @@ mod locals;
 mod named;
 mod patterns;
 mod projections;
+mod reals;
 
 use super::operations::{compare, integers, narrow};
 use super::{Facts, Node, NodeKind, Scalar, TypeKind};
@@ -18,6 +19,7 @@ enum Kind {
     Bool,
     Char,
     Int(Integer),
+    Real(u32),
 }
 
 #[derive(Clone)]
@@ -62,6 +64,7 @@ impl Evaluator<'_, '_, '_> {
         match ty.kind {
             TypeKind::Bool => Some(Kind::Bool),
             TypeKind::Char => Some(Kind::Char),
+            TypeKind::Float => ty.bits.filter(|w| matches!(w, 32 | 64)).map(Kind::Real),
             TypeKind::Integer if ty.bits == Some(128) && ty.pointer_sized != Some(true) => {
                 Some(Kind::Int(Integer {
                     bits: 128,
@@ -146,6 +149,7 @@ fn decode(literal: &crate::cpg::model::Literal, kind: Kind) -> Option<Scalar> {
     }
     let content = literal.value.as_deref()?;
     match (kind, literal.kind.as_str()) {
+        (Kind::Real(bits), "float") => reals::literal(content, bits),
         (Kind::Bool, "bool") => Some(Scalar::Bool(content.parse().ok()?)),
         (Kind::Char, "char") => Some(Scalar::Int(content.parse::<char>().ok()? as i128)),
         (Kind::Int(_), "integer") => Some(Scalar::Int(content.parse().ok()?)),
@@ -155,6 +159,7 @@ fn decode(literal: &crate::cpg::model::Literal, kind: Kind) -> Option<Scalar> {
 
 fn fits(value: &Scalar, kind: Kind) -> bool {
     match (value, kind) {
+        (Scalar::Real(x), Kind::Real(bits)) => reals::fits(*x, bits),
         (Scalar::Int(n), Kind::Int(ty)) if ty.bits == 128 => ty.signed || *n >= 0,
         (Scalar::Int(n), Kind::Int(ty)) => narrow(*n, ty) == *n,
         (Scalar::Int(n), Kind::Char) => u32::try_from(*n).ok().and_then(char::from_u32).is_some(),
@@ -164,6 +169,9 @@ fn fits(value: &Scalar, kind: Kind) -> bool {
 }
 
 fn convert(profile: &PureExpressions, value: Scalar, from: Kind, to: Kind) -> Option<Scalar> {
+    if matches!(from, Kind::Real(_)) || matches!(to, Kind::Real(_)) {
+        return reals::convert(profile, value, from, to);
+    }
     let (role, n) = match (value, from, to) {
         (Scalar::Int(n), Kind::Int(_), Kind::Int(_)) => ("integer_to_integer", n),
         (Scalar::Bool(b), Kind::Bool, Kind::Int(_)) => ("bool_to_integer", i128::from(b)),
@@ -184,6 +192,7 @@ fn convert(profile: &PureExpressions, value: Scalar, from: Kind, to: Kind) -> Op
 
 fn unary(op: &str, input: Scalar, kind: Kind) -> Option<Scalar> {
     match (op, input, kind) {
+        ("neg", Scalar::Real(n), Kind::Real(_)) => Some(Scalar::Real(-n)),
         ("not", Scalar::Bool(b), Kind::Bool) => Some(Scalar::Bool(!b)),
         ("not", Scalar::Int(n), Kind::Int(ty)) if ty.bits < 128 => {
             Some(Scalar::Int(narrow(!n, ty)))
@@ -205,6 +214,9 @@ fn binary(
         return None;
     }
     match operands {
+        (Scalar::Real(a), Scalar::Real(b)) if left == right => {
+            reals::binary(op, (a, b), left, result)
+        }
         (Scalar::Bool(a), Scalar::Bool(b)) => Some(Scalar::Bool(match op {
             "bit_and" | "and" => a && b,
             "bit_or" | "or" => a || b,
