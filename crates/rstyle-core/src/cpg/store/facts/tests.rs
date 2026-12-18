@@ -711,6 +711,36 @@ fn a_pool_takes_a_document_its_store_kept_whole_without_parsing_it() {
     assert!(twice.contains("appears more than once in a run"), "{twice}");
 }
 
+/// The facts manifest `name` in `store`.
+fn kept_manifest(store: &Path, name: &str) -> Value {
+    let path = Objects::new(&store.join("objects")).path(name).unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_run_s_facts_manifest_names_the_build_whose_keys_find_its_facts() {
+    let store = tempfile::tempdir().unwrap();
+    let one = document(&example());
+    let old = FunctionFacts::new(store.path(), "old build", ALL, false);
+    old.records(&one, Some("sha256:one")).unwrap();
+    let kept = old.finish().unwrap();
+    assert_eq!(
+        kept_manifest(store.path(), &kept.manifest)["build"],
+        "old build"
+    );
+
+    // Another build finds none of those facts, and its manifest says it's another build.
+    let new = FunctionFacts::new(store.path(), "new build", ALL, false);
+    assert!(new.kept_document("sha256:one").is_none());
+    new.records(&one, None).unwrap();
+    let kept = new.finish().unwrap();
+    assert_eq!((kept.reused, kept.derived > 0), (0, true));
+    assert_eq!(
+        kept_manifest(store.path(), &kept.manifest)["build"],
+        "new build"
+    );
+}
+
 #[test]
 fn a_run_s_facts_manifest_names_only_what_it_read_or_wrote() {
     let store = tempfile::tempdir().unwrap();
