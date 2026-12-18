@@ -6,7 +6,7 @@
 //!    `fn_def`, `param`, `call`, `ext_call`, `callback_edge`, `effect`, `mutation`,
 //!    `mutates_type`, `guard_clause`.
 //! 3. **Intra-procedural CPG/CFG/PDG**: `cfg_edge`, `cfg_exit`, `pdg_node`, `pdg_edge`,
-//!    `place_access`, `call_ref`, `cpg_node`.
+//!    `place_access`, `call_ref`, `cpg_node`, closure metadata and graph membership.
 //! 4. **Flow-sensitive, defect, and taint contract facts** (`emit_flow`).
 
 use std::borrow::Cow;
@@ -24,29 +24,32 @@ use serde::Serialize;
 
 /// Bitmask selecting which CPG fact layers to derive and emit for a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EmitLayers(u16);
+pub struct EmitLayers(u32);
 
 impl EmitLayers {
-    pub const UNIT: u16 = 1 << 0;
-    pub const FN_DEF: u16 = 1 << 1;
-    pub const FN_DETAILS: u16 = 1 << 2;
-    pub const PDG: u16 = 1 << 3;
-    pub const CPG_CFG: u16 = 1 << 4;
-    pub const FLOW_DATA: u16 = 1 << 5;
-    pub const FLOW_CTRL: u16 = 1 << 6;
-    pub const WRITES: u16 = 1 << 7;
-    pub const RESULTS: u16 = 1 << 8;
-    pub const VALUE_FLOWS: u16 = 1 << 9;
-    pub const CALLBACKS: u16 = 1 << 10;
-    pub const CFG: u16 = 1 << 11;
-    pub const FLOW_ORDER: u16 = 1 << 12;
-    pub const SYNTAX: u16 = 1 << 13;
-    pub const CALL_NODES: u16 = 1 << 14;
-    const ALL_BITS: u16 = (1 << 15) - 1;
-    pub(crate) const DERIVED_FLOW: u16 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
-    pub(crate) const RECORD_FLOW: u16 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
-    const KEPT_BITS: u16 = Self::FN_DEF | Self::FN_DETAILS | Self::PDG | Self::RECORD_FLOW;
-    const NEEDS_RECORDS: u16 = Self::KEPT_BITS | Self::WRITES | Self::CALL_NODES;
+    pub const UNIT: u32 = 1 << 0;
+    pub const FN_DEF: u32 = 1 << 1;
+    pub const FN_DETAILS: u32 = 1 << 2;
+    pub const PDG: u32 = 1 << 3;
+    pub const CPG_CFG: u32 = 1 << 4;
+    pub const FLOW_DATA: u32 = 1 << 5;
+    pub const FLOW_CTRL: u32 = 1 << 6;
+    pub const WRITES: u32 = 1 << 7;
+    pub const RESULTS: u32 = 1 << 8;
+    pub const VALUE_FLOWS: u32 = 1 << 9;
+    pub const CALLBACKS: u32 = 1 << 10;
+    pub const CFG: u32 = 1 << 11;
+    pub const FLOW_ORDER: u32 = 1 << 12;
+    pub const SYNTAX: u32 = 1 << 13;
+    pub const CALL_NODES: u32 = 1 << 14;
+    pub const CLOSURES: u32 = 1 << 15;
+    pub const FLOW_MEMBERS: u32 = 1 << 16;
+    const ALL_BITS: u32 = (1 << 17) - 1;
+    const GRAPHS: u32 = Self::CFG | Self::FLOW_MEMBERS;
+    pub(crate) const DERIVED_FLOW: u32 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
+    pub(crate) const RECORD_FLOW: u32 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
+    const KEPT_BITS: u32 = Self::FN_DEF | Self::FN_DETAILS | Self::PDG | Self::RECORD_FLOW;
+    const NEEDS_RECORDS: u32 = Self::KEPT_BITS | Self::WRITES | Self::CALL_NODES;
 
     pub const fn all() -> Self {
         Self(Self::ALL_BITS)
@@ -56,7 +59,7 @@ impl EmitLayers {
         Self(0)
     }
 
-    pub const fn has(self, mask: u16) -> bool {
+    pub const fn has(self, mask: u32) -> bool {
         (self.0 & mask) != 0
     }
 
@@ -135,7 +138,7 @@ macro_rules! define_relations {
                 $( $flow_name, )*
             ];
 
-            const LAYERS: &[(&str, u16)] = &[
+            const LAYERS: &[(&str, u32)] = &[
                 $( ($base_name, $base_layer), )*
                 $( ($flow_name, $flow_layer), )*
             ];
@@ -144,7 +147,7 @@ macro_rules! define_relations {
                 Self::NAMES[self as usize]
             }
 
-            pub(crate) fn layer_of(name: &str) -> Option<u16> {
+            pub(crate) fn layer_of(name: &str) -> Option<u32> {
                 Self::LAYERS
                     .iter()
                     .find(|(n, _)| *n == name)
@@ -181,6 +184,11 @@ define_relations! {
         Mutation("mutation", "(FnId, Root, FieldPath, Line, Escapes, Delegated)", EmitLayers::FN_DETAILS),
         MutatesType("mutates_type", "(FnId, TypeId)", EmitLayers::FN_DETAILS),
         GuardClause("guard_clause", "(FnId, Line, NestedStatements)", EmitLayers::FN_DETAILS),
+        Closure("closure", "(FnId, ClosureNode) — syntax identity, even without a separate body CFG", EmitLayers::CLOSURES),
+        ClosureEntry("closure_entry", "(FnId, ClosureNode, Entry) — separate body CFG, when recorded", EmitLayers::CLOSURES),
+        FlowMember("flow_member", "(FnId, Entry, NodeId) — outer or closure CFG vertex including boundaries", EmitLayers::FLOW_MEMBERS),
+        ClosureCapture("closure_capture", "(FnId, ClosureNode, SymbolId, Mode)", EmitLayers::CLOSURES),
+        ClosureInvoke("closure_invoke", "(FnId, CallNode, ClosureNode, Kind) — direct or callback", EmitLayers::CLOSURES),
         CfgEdge("cfg_edge", "(FnId, SourceNode, TargetNode, Kind, LoopRole)", EmitLayers::CFG),
         CfgExit("cfg_exit", "(FnId, NodeId, Kind)", EmitLayers::CFG),
         PdgNode("pdg_node", "(FnId, NodeIdx, Kind, CalleeId, Detail, Line)", EmitLayers::PDG),
@@ -439,7 +447,7 @@ fn emit_unit_cpg_and_flow(
 ) {
     let need_cpg = layers.has(EmitLayers::CPG_CFG);
     let need_cb = layers.has(EmitLayers::CALLBACKS) && unit_has_callbacks(unit);
-    let need_cfg = layers.has(EmitLayers::CFG | EmitLayers::SYNTAX);
+    let need_cfg = layers.has(EmitLayers::GRAPHS | EmitLayers::SYNTAX | EmitLayers::CLOSURES);
     let need_lines = need_cpg || need_cb || layers.has(EmitLayers::WRITES);
     let lines = need_lines.then(|| LineTable::new(unit));
     let defs: HashMap<&str, &Definition> = if need_lines || need_cfg {
@@ -478,8 +486,11 @@ fn emit_unit_cfg(
         let fn_id = defs
             .get(function.definition.as_str())
             .map_or(function.name.as_str(), |d| d.stable_identity.as_str());
-        if layers.has(EmitLayers::CFG) {
-            emit_function_cfg(emitter, fn_id, function);
+        if layers.has(EmitLayers::GRAPHS) {
+            crate::emit_cfg::emit_graphs(emitter, fn_id, &function.cfg, layers);
+        }
+        if layers.has(EmitLayers::CLOSURES) {
+            crate::emit_closures::emit_closures(emitter, fn_id, function);
         }
         if layers.has(EmitLayers::SYNTAX) {
             crate::emit_syntax::emit_syntax(emitter, fn_id, function);
@@ -842,28 +853,6 @@ fn emit_function_nodes(emitter: &mut Emitter, ctx: &FnCtx<'_>, function: &Functi
                 Arg::Str(&node.original_kind),
                 Arg::Int(ctx.lines.line_of(node.span.as_ref())),
             ],
-        );
-    }
-}
-
-fn emit_function_cfg(emitter: &mut Emitter, fn_id: &str, function: &Function) {
-    for edge in &function.cfg.edges {
-        emitter.row(
-            Rel::CfgEdge,
-            &[
-                Arg::Str(fn_id),
-                Arg::Str(&edge.source),
-                Arg::Str(&edge.target),
-                Arg::Str(&edge.kind),
-                Arg::Str(edge.loop_role.as_deref().unwrap_or("")),
-            ],
-        );
-    }
-
-    for exit in &function.cfg.exits {
-        emitter.row(
-            Rel::CfgExit,
-            &[Arg::Str(fn_id), Arg::Str(&exit.id), Arg::Str(&exit.kind)],
         );
     }
 }

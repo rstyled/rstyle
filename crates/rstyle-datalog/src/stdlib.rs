@@ -12,11 +12,11 @@ macro_rules! define_stdlib {
             $( ($name, $sig), )*
         ];
 
-        const STDLIB_LAYERS: &[(&str, u16)] = &[
+        const STDLIB_LAYERS: &[(&str, u32)] = &[
             $( ($name, $layer), )*
         ];
 
-        pub(crate) fn layer_of(name: &str) -> Option<u16> {
+        pub(crate) fn layer_of(name: &str) -> Option<u32> {
             STDLIB_LAYERS
                 .iter()
                 .find(|(n, _)| *n == name)
