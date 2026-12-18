@@ -3,6 +3,8 @@
 //! named field must first resolve its declaration index and initializer name.
 
 mod shapes;
+#[cfg(test)]
+mod tests;
 
 use super::{
     AccessMode, BTreeSet, Cursor, Evaluator, Kind, LIMIT, Node, NodeKind, PlaceMode, RefStatus,
