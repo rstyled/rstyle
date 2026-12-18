@@ -413,13 +413,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
     /// Literals, paths and aggregate values.
     fn value_shape(&mut self, expr: &'tcx Expr<'tcx>) -> Shape {
         match expr.kind {
-            ExprKind::Lit(literal) => {
-                let mut shape = shape("literal", vec![]);
-                if let Some(value) = literal_value(&literal.node) {
-                    shape.fields.insert("value".into(), value);
-                }
-                shape
-            }
+            ExprKind::Lit(literal) => literal_shape("literal", &literal.node, false),
             ExprKind::Path(_) => shape("identifier", vec![]),
             ExprKind::Tup(values) => shape("tuple", self.exprs(values)),
             ExprKind::Array(values) => shape("array", self.exprs(values)),
@@ -815,7 +809,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 shape("pattern_binding", children)
             }
             PatKind::Wild => shape("pattern_wildcard", vec![]),
-            PatKind::Expr(_) => shape("pattern_literal", vec![]),
+            PatKind::Expr(expr) => pattern_literal(expr),
             PatKind::Range(start, end, ending) => self.range_pattern((start, end), ending),
             PatKind::Or(pats) => shape("pattern_or", self.each(pats, Self::pat)),
             PatKind::Tuple(pats, _) => shape("pattern_tuple", self.each(pats, Self::pat)),
@@ -856,7 +850,8 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         Some(id)
     }
 
-    /// A range pattern: its present bounds, and whether its end is included.
+    /// Bounds are in source order. A lone bound needs its role to distinguish
+    /// an open start from an open end without consulting the source text.
     fn range_pattern(
         &mut self,
         (start, end): (
@@ -868,10 +863,16 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         let bounds = start.into_iter().chain(end);
         let children = bounds.map(|bound| self.range_bound(bound)).collect();
         let mut shape = shape("pattern_range", children);
-        if end.is_some() && matches!(ending, rustc_hir::RangeEnd::Included) {
-            shape
-                .fields
-                .insert("modifiers".into(), json!(["inclusive"]));
+        let inclusive = matches!(ending, hir::RangeEnd::Included);
+        let modifiers: &[&str] = match (start.is_some(), end.is_some(), inclusive) {
+            (true, false, _) => &["lower_only"],
+            (false, true, false) => &["upper_only"],
+            (false, true, true) => &["upper_only", "inclusive"],
+            (true, true, true) => &["inclusive"],
+            _ => &[],
+        };
+        if !modifiers.is_empty() {
+            shape.fields.insert("modifiers".into(), json!(modifiers));
         }
 
         shape
@@ -902,7 +903,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design
     /// A range pattern's bound: a literal, or a path with what it resolves to.
     fn range_bound(&mut self, bound: &'tcx rustc_hir::PatExpr<'tcx>) -> String {
-        let id = self.node(bound.hir_id, bound.span, shape("pattern_literal", vec![]));
+        let id = self.node(bound.hir_id, bound.span, pattern_literal(bound));
         if let rustc_hir::PatExprKind::Path(ref qpath) = bound.kind
             && let Some(mut record) =
                 self.path_reference(self.typeck.qpath_res(qpath, bound.hir_id))
@@ -1487,19 +1488,39 @@ fn assigned_place<'tcx>(stmt: &'tcx Stmt<'tcx>) -> Option<(HirId, &'tcx Expr<'tc
     }
 }
 
-/// A literal's value as the language parses it, for text, numbers, bools and chars.
-fn literal_value(literal: &rustc_ast::LitKind) -> Option<Value> {
+/// A path has a reference instead of a literal payload. Unlike expressions,
+/// pattern literals carry their sign on the HIR literal itself.
+fn pattern_literal(expr: &hir::PatExpr<'_>) -> Shape {
+    match expr.kind {
+        hir::PatExprKind::Lit { lit, negated } => {
+            literal_shape("pattern_literal", &lit.node, negated)
+        }
+        hir::PatExprKind::Path(_) => shape("pattern_literal", vec![]),
+    }
+}
+
+/// Keep the parsed magnitude unsigned until the sign is applied so that even
+/// the minimum signed integer can be represented exactly.
+fn literal_shape(kind: &'static str, literal: &rustc_ast::LitKind, negated: bool) -> Shape {
     use rustc_ast::LitKind;
-    Some(match literal {
+    let mut shape = shape(kind, vec![]);
+    let sign = if negated { "-" } else { "" };
+    let value = match literal {
         LitKind::Str(text, _) => json!({"kind": "string", "value": text.as_str()}),
-        LitKind::Int(value, _) => json!({"kind": "integer", "value": value.get().to_string()}),
+        LitKind::Int(value, _) => {
+            json!({"kind": "integer", "value": format!("{sign}{}", value.get())})
+        }
         LitKind::Byte(value) => json!({"kind": "integer", "value": value.to_string()}),
-        LitKind::Float(text, _) => json!({"kind": "float", "value": text.as_str()}),
+        LitKind::Float(text, _) => {
+            json!({"kind": "float", "value": format!("{sign}{}", text.as_str())})
+        }
         LitKind::Bool(value) => json!({"kind": "bool", "value": value.to_string()}),
         LitKind::Char(value) => json!({"kind": "char", "value": value.to_string()}),
         LitKind::ByteStr(..) | LitKind::CStr(..) => json!({"kind": "string"}),
-        LitKind::Err(_) => return None,
-    })
+        LitKind::Err(_) => return shape,
+    };
+    shape.fields.insert("value".into(), value);
+    shape
 }
 
 fn construct_name(kind: DesugaringKind) -> &'static str {

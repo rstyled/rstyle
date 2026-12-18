@@ -835,6 +835,73 @@ fn a_method_a_trait_declares_without_a_body_is_marked_abstract() {
     assert_eq!(modifiers("single::Shape::twice"), json!([]));
 }
 
+#[test]
+fn rust_patterns_preserve_signed_literals_and_range_endpoints() {
+    let dir = one_crate(
+        r#"const END: i8 = 7;
+pub fn minimum(x: i8) -> bool { matches!(x, -128i8) }
+pub fn lower(x: i8) -> bool { matches!(x, 8..) }
+pub fn upper(x: i8) -> bool { matches!(x, ..8) }
+pub fn through(x: i8) -> bool { match x { ..=8 => true, _ => false } }
+pub fn closed(x: i8) -> bool { matches!(x, -7i8..=-2i8) }
+pub fn named(x: i8) -> bool { matches!(x, -7..END) }
+"#,
+    );
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let minimum = function(&documents, "minimum")["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["kind"] == "pattern_literal")
+            .unwrap();
+        assert_eq!(minimum["value"], json!({"kind":"integer","value":"-128"}));
+        check_range(&documents, "lower", json!(["lower_only"]), &[Some("8")]);
+        check_range(&documents, "upper", json!(["upper_only"]), &[Some("8")]);
+        check_range(
+            &documents,
+            "through",
+            json!(["upper_only", "inclusive"]),
+            &[Some("8")],
+        );
+        check_range(
+            &documents,
+            "closed",
+            json!(["inclusive"]),
+            &[Some("-7"), Some("-2")],
+        );
+        check_range(&documents, "named", Value::Null, &[Some("-7"), None]);
+    }
+}
+
+fn check_range(documents: &[Value], name: &str, modifiers: Value, bounds: &[Option<&str>]) {
+    let body = function(documents, name);
+    let nodes = body["nodes"].as_array().unwrap();
+    let range = nodes
+        .iter()
+        .find(|node| node["kind"] == "pattern_range")
+        .unwrap();
+    assert_eq!(range["modifiers"], modifiers, "{name}");
+    let children = range["children"].as_array().unwrap();
+    assert_eq!(children.len(), bounds.len());
+
+    for (id, expected) in children.iter().zip(bounds) {
+        let bound = nodes.iter().find(|node| node["id"] == *id).unwrap();
+        assert_eq!(bound["kind"], "pattern_literal");
+        if let Some(value) = expected {
+            assert_eq!(bound["value"], json!({"kind":"integer","value":value}));
+        } else {
+            assert!(bound.get("value").is_none());
+            assert!(body["refs"].as_array().unwrap().iter().any(|reference| {
+                reference["node"] == *id
+                    && reference["status"] == "resolved"
+                    && reference["target"]["kind"] == "definition"
+            }));
+        }
+    }
+}
+
 const VARIADIC_FUNCTIONS: &str = r#"pub unsafe extern "C" fn all(args: ...) { let _ = &args; }
 pub unsafe extern "C" fn prefixed(n: i32, mut rest: ...) { let _ = (n, &mut rest); }
 pub unsafe extern "C" fn ordinary(n: i32) { let _ = n; }
