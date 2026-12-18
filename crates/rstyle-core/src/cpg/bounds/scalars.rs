@@ -30,7 +30,7 @@ mod unsafe_memory;
 use super::super::model::{DefinitionKind, Literal, Node, NodeKind, RefStatus, TypeKind};
 use super::facts::Facts;
 use crate::runtime_bounds::Arithmetic;
-use crate::runtime_bounds::contracts::ScalarProfile;
+use crate::runtime_bounds::contracts::{ScalarProfile, ScalarRule};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -156,6 +156,7 @@ impl<'a> Walk<'_, '_, 'a> {
 
     fn for_storage(&self, place: &Node, value: Scalar) -> Option<Scalar> {
         let ty = self.facts.ty(place)?;
+        self.storage_model(ty)?;
         match (&value, ty.kind) {
             (Scalar::ReflectedType(_), TypeKind::Interface)
                 if self.standard_type(ty, &self.profile.reflect.type_object) =>
@@ -286,7 +287,10 @@ impl<'a> Walk<'_, '_, 'a> {
             return self.value(self.child(node, 0)?, depth + 1);
         }
         match self.named_return {
-            Some(symbol) => self.local_value(symbol),
+            Some(symbol) => {
+                self.profile.require(ScalarRule::ImplicitSlotReturns)?;
+                self.local_value(symbol)
+            }
             None if !self.inside_literal
                 && self
                     .facts

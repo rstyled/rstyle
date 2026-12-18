@@ -3,6 +3,7 @@
 use super::Derived;
 use crate::cpg::model::{FileSpan, Function, NodeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CallRule;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
@@ -83,7 +84,11 @@ fn assignments_agree(
 }
 
 pub(crate) fn derive(tables: &Tables<'_>, function: &Function) -> Option<Readiness> {
-    let init = &tables.flow_profile()?.calls.initialization;
+    let calls = &tables.flow_profile()?.calls;
+    if !calls.rules.contains(&CallRule::EarliestReadyInitializer) {
+        return None;
+    }
+    let init = &calls.initialization;
     if !function.signature.modifiers.contains(&init.modifier) {
         return None;
     }

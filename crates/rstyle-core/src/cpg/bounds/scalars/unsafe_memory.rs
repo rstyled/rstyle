@@ -3,12 +3,13 @@
 //! allocation boundary do not yield a scalar fact.
 use super::pointers::Address;
 use super::storage::View;
-use super::{Node, Scalar, TypeKind, Walk};
+use super::{Node, Scalar, ScalarRule, TypeKind, Walk};
 use crate::cpg::model::Type;
 
 impl<'a> Walk<'_, '_, 'a> {
     pub(super) fn raw_type(&self, ty: &Type) -> bool {
-        ty.kind == TypeKind::Pointer
+        self.profile.rules.contains(&ScalarRule::ByteAddressedViews)
+            && ty.kind == TypeKind::Pointer
             && ty.mode.as_deref() == Some("raw")
             && ty
                 .target
@@ -122,6 +123,7 @@ impl<'a> Walk<'_, '_, 'a> {
     }
 
     pub(super) fn memory_call(&mut self, node: &'a Node, op: &str, depth: usize) -> Option<Scalar> {
+        self.profile.require(ScalarRule::ByteAddressedViews)?;
         let arg = self.child(node, 1)?;
         let source = self.facts.ty(arg)?;
         let target = self.facts.ty(node)?;

@@ -5,7 +5,7 @@
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{Function, Literal, Node, NodeKind, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::{FlowProfile, IterationRoles};
+use crate::runtime_bounds::contracts::{FlowProfile, IterationRoles, IterationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,7 +83,15 @@ impl<'a> RangeContext<'a> {
         self.values.get(n.id.as_str()).copied()
     }
 
-    fn is_null(&self, n: &Node) -> bool {
+    fn empty_null_collection(&self, n: &Node) -> bool {
+        if !self
+            .profile
+            .iteration
+            .rules
+            .contains(&IterationRule::NullCollectionsAreEmpty)
+        {
+            return false;
+        }
         let operand = if n.kind == NodeKind::Cast && n.children.len() == 1 {
             self.body.node(&n.children[0]).ok()
         } else {
@@ -149,7 +157,7 @@ impl<'a> RangeContext<'a> {
     }
 
     fn positions(&self, n: &Node, ty: &Type) -> Option<Vec<Vec<String>>> {
-        if ty.fixed == Some(false) && self.is_null(n) {
+        if ty.fixed == Some(false) && self.empty_null_collection(n) {
             return Some(Vec::new());
         }
         let owner = if n.kind == NodeKind::Reference {
@@ -179,7 +187,7 @@ impl<'a> RangeContext<'a> {
     }
 
     fn entries(&self, n: &Node) -> Option<Vec<Vec<String>>> {
-        if self.is_null(n) {
+        if self.empty_null_collection(n) {
             return Some(Vec::new());
         }
         if n.kind != NodeKind::Array || n.children.len() > ITEM_LIMIT {
@@ -232,24 +240,38 @@ impl<'a> RangeContext<'a> {
         self.type_name(ch["element"].as_str())
     }
 
-    fn result(&self, site: &RangeSite<'_>) -> Option<RangeItems> {
-        let n = site.source;
-        let mut ty = self.tables.ty(n.ty.as_deref()?).ok()?;
-        if ty.kind == TypeKind::Reference {
-            ty = self.tables.ty(ty.target.as_deref()?).ok()?;
-            if ty.kind != TypeKind::Sequence || ty.fixed != Some(true) {
-                return None;
-            }
+    fn source_type(&self, n: &Node) -> Option<&Type> {
+        let ty = self.tables.ty(n.ty.as_deref()?).ok()?;
+        if ty.kind != TypeKind::Reference {
+            return Some(ty);
         }
+        if !self
+            .profile
+            .iteration
+            .rules
+            .contains(&IterationRule::FixedSequenceReferences)
+        {
+            return None;
+        }
+        let target = self.tables.ty(ty.target.as_deref()?).ok()?;
+        (target.kind == TypeKind::Sequence && target.fixed == Some(true)).then_some(target)
+    }
+
+    fn result(&self, graph: &Flow<'_>, site: &RangeSite<'_>) -> Option<RangeItems> {
+        let n = site.source;
+        let ty = self.source_type(n)?;
         let roles = &self.profile.iteration;
+        let rules = &roles.rules;
         let (order, components, items) = match ty.kind {
-            TypeKind::Integer => ("ascending", vec![ty.spelling.clone()], self.integer(n)),
-            TypeKind::String => (
+            TypeKind::Integer if rules.contains(&IterationRule::ZeroBasedCount) => {
+                ("ascending", vec![ty.spelling.clone()], self.integer(n))
+            }
+            TypeKind::String if rules.contains(&IterationRule::Utf8ByteOffsets) => (
                 "byte_offset",
                 vec![roles.index_type.clone(), roles.code_point_type.clone()],
                 self.strings(n),
             ),
-            TypeKind::Sequence => (
+            TypeKind::Sequence if rules.contains(&IterationRule::IndexedSequences) => (
                 "ascending",
                 vec![
                     roles.index_type.clone(),
@@ -257,7 +279,7 @@ impl<'a> RangeContext<'a> {
                 ],
                 self.positions(n, ty),
             ),
-            TypeKind::Map => (
+            TypeKind::Map if rules.contains(&IterationRule::UnorderedMapPairs) => (
                 "unspecified",
                 vec![
                     self.type_name(ty.key_type.as_deref())?,
@@ -265,13 +287,18 @@ impl<'a> RangeContext<'a> {
                 ],
                 self.entries(n),
             ),
-            _ => {
+            TypeKind::Opaque if rules.contains(&IterationRule::ChannelReceives) => {
                 let element = self.received_type(ty)?;
                 ("receive", vec![element], None)
             }
+            _ => return None,
         };
         Some(RangeItems {
-            map_updates: BTreeMap::new(),
+            map_updates: if ty.kind == TypeKind::Map {
+                super::map_updates::derive(self, graph, site)
+            } else {
+                BTreeMap::new()
+            },
             load_element: (ty.kind == TypeKind::Sequence).then(|| self.loads_element(site.binding)),
             order: order.into(),
             components,
@@ -314,10 +341,7 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
             let Some(site) = RangeSite::at(graph, &body, head) else {
                 continue;
             };
-            if let Some(mut result) = ranges.result(&site) {
-                if result.order == "unspecified" {
-                    result.map_updates = super::map_updates::derive(&ranges, graph, &site);
-                }
+            if let Some(result) = ranges.result(graph, &site) {
                 own.range_items.insert(head.id.clone(), result);
             }
         }
@@ -327,7 +351,131 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cpg::model::Document;
+    use crate::cpg::flow::{
+        attach_generic_equality, attach_iterator_calls, attach_type_switches, iteration_storage,
+    };
+    use crate::cpg::model::{Document, Unit};
+    use crate::cpg::test_captures::{FLOW, contract};
+    use crate::runtime_bounds::contracts::Contracts;
+
+    fn sample() -> Unit {
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let mut unit = doc.unit.unwrap();
+        unit.language.name = "stream".into();
+        unit
+    }
+
+    fn analyze(unit: &Unit, name: &str, rules: &[&str]) -> Derived {
+        let mut profile = contract();
+        profile.insert("namespace".into(), unit.language.name.clone().into());
+        let roles = &mut profile.get_mut("flow").unwrap()["iteration"];
+        if rules.is_empty() {
+            roles.as_table_mut().unwrap().remove("rules").unwrap();
+        } else {
+            roles["rules"] = toml::Value::Array(rules.iter().map(|s| (*s).into()).collect());
+        }
+        let contracts = Contracts::parse_all(&[&toml::to_string(&profile).unwrap()]).unwrap();
+        let tables = Tables::with_contracts(unit, &contracts).unwrap();
+        let function = unit
+            .functions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap();
+        let graph = Flow::of(function).unwrap();
+        let mut flow = Derived::default();
+        (flow.iteration_storage, flow.iteration_phases) =
+            iteration_storage::derive(&tables, function, &graph, &graph.dominators());
+        attach(&tables, function, &mut flow);
+        attach_generic_equality(&tables, function, &mut flow);
+        attach_iterator_calls(&tables, function, &mut flow);
+        attach_type_switches(&tables, function, &mut flow);
+        flow
+    }
+
+    #[test]
+    fn ranges_require_the_specific_source_and_mutation_semantics() {
+        let unit = sample();
+        assert!(analyze(&unit, "ranges", &[]).range_items.is_empty());
+        let text = analyze(&unit, "ranges", &["utf8_byte_offsets"]);
+        assert_eq!(text.range_items.len(), 1);
+        assert_eq!(
+            text.range_items.values().next().unwrap().order,
+            "byte_offset"
+        );
+        let indexed = analyze(&unit, "ranges", &["indexed_sequences"]);
+        assert_eq!(indexed.range_items.len(), 2);
+        let arrays = analyze(
+            &unit,
+            "ranges",
+            &["indexed_sequences", "fixed_sequence_references"],
+        );
+        assert_eq!(arrays.range_items.len(), indexed.range_items.len() + 1);
+        let sparse = analyze(&unit, "sparse", &["indexed_sequences"]);
+        assert_eq!(sparse.range_items.len(), 2);
+        assert!(sparse.range_items.values().all(|r| r.items.is_none()));
+
+        let maps = ["unordered_map_pairs", "live_map_updates"];
+        let plain = analyze(&unit, "updates", &maps[..1]);
+        let live = analyze(&unit, "updates", &maps);
+        let (site, row) = plain.range_items.iter().next().unwrap();
+        assert!(row.map_updates.is_empty());
+        assert_eq!(live.range_items[site].map_updates.len(), 2);
+    }
+
+    #[test]
+    fn type_and_callback_effects_require_independent_guarantees() {
+        let unit = sample();
+        assert!(analyze(&unit, "stop", &[]).range_callbacks.is_empty());
+        let stop = analyze(&unit, "stop", &["stop_on_false_with_reentry_panic"]);
+        assert!(
+            stop.range_callbacks
+                .values()
+                .flat_map(|c| c.yields.values())
+                .any(|y| !y.on_false.reentry_panics.is_empty())
+        );
+        assert!(
+            analyze(&unit, "genericFault", &[])
+                .generic_comparisons
+                .is_empty()
+        );
+        let boxed = analyze(&unit, "genericFault", &["boxed_type_equality"]);
+        let row = boxed.generic_comparisons.values().next().unwrap();
+        assert_eq!(row.outcome, "runtime_panic");
+
+        assert!(analyze(&unit, "main", &[]).type_switches.is_empty());
+        let cases = ["concrete_type_cases", "reference_is_pointer"];
+        let distinct = analyze(&unit, "main", &cases[..1]);
+        assert!(!distinct.type_switches.is_empty());
+        let unified = analyze(&unit, "main", &cases);
+        assert!(unified.type_switches.len() > distinct.type_switches.len());
+    }
+
+    #[test]
+    fn copying_a_loop_capture_does_not_share_the_binding() {
+        let mut unit = sample();
+        let rules = ["binding_lifetimes"];
+        assert!(analyze(&unit, "counted", &[]).iteration_storage.is_empty());
+        let shared = analyze(&unit, "counted", &rules);
+        assert_eq!(shared.iteration_storage.len(), 1);
+        let site = &shared.iteration_storage[0].site;
+        let node = unit
+            .functions
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f.name == "counted")
+            .unwrap()
+            .nodes
+            .iter_mut()
+            .find(|n| &n.id == site)
+            .unwrap();
+        node.captures.as_mut().unwrap()[0].mode = "value".into();
+        let copied = analyze(&unit, "counted", &rules);
+        assert!(copied.iteration_storage.is_empty());
+        assert_eq!(copied.iteration_phases.len(), 1);
+    }
 
     #[test]
     fn a_map_range_requires_both_operands_and_a_vertex_in_the_current_graph() {

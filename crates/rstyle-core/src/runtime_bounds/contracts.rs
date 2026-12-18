@@ -14,13 +14,15 @@ mod iteration;
 mod iteration_roles;
 mod loops;
 mod ranges;
+mod scalar_rules;
 mod state;
 
 pub use allocation::{Allocation, Storage};
-pub use call_roles::CallRoles;
-pub use communication_roles::CommunicationRoles;
+pub use call_roles::{CallRoles, CallRule};
+pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
-pub use iteration_roles::IterationRoles;
+pub use iteration_roles::{IterationRoles, IterationRule, MemberRelation};
+pub use scalar_rules::{QuotedAttributes, ScalarRule};
 pub use state::{StateArgument, StateCallbackFree};
 
 pub use extension::{Control, Extension, Implicit};
@@ -136,6 +138,8 @@ struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScalarProfile {
+    #[serde(default)]
+    pub rules: std::collections::BTreeSet<ScalarRule>,
     pub true_constant: String,
     pub false_constant: String,
     pub unary_plus: String,
@@ -148,7 +152,6 @@ pub struct ScalarProfile {
     pub slice_roles: [String; 3],
     pub ignored_field: String,
     pub channel_directions: Vec<String>,
-    pub type_parameter_binding: String,
     pub capacity: String,
     pub make: String,
     pub new_variable: String,
@@ -188,17 +191,30 @@ pub struct ScalarProfile {
     pub spread_arguments: String,
     pub counted_loop_header: String,
     pub named_results: String,
-    pub lexical_bindings: String,
+    pub lexical_bindings: LexicalBindings,
     pub primitive_aliases: BTreeMap<String, String>,
     pub nil: String,
     pub minimum: String,
     pub maximum: String,
 }
 
+/// A declaration is keyed by its file ID, the separator, and the decimal
+/// start offset. The kind distinguishes type parameters from other bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LexicalBindings {
+    pub extension: String,
+    pub key_separator: String,
+    pub kind_field: String,
+    pub type_field: String,
+    pub type_parameter: String,
+}
+
 /// Standard reflection definitions and the frontend's raw per-field tag table.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReflectionProfile {
+    pub lookup: Option<QuotedAttributes>,
     pub type_for: String,
     pub type_field: String,
     pub tag_get: String,

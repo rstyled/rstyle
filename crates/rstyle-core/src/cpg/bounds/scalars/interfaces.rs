@@ -92,13 +92,14 @@ impl<'a> Walk<'_, '_, 'a> {
         source: &Node,
         value: Scalar,
     ) -> Option<Scalar> {
-        if value == Scalar::Nil {
-            return Some(Scalar::Interface(None));
-        }
         if matches!(value, Scalar::ReflectedType(_)) {
             return (self.standard_type(target, &self.profile.reflect.type_object)
                 && self.standard_type(self.facts.ty(source)?, &self.profile.reflect.type_object))
             .then_some(value);
+        }
+        self.profile.require(super::ScalarRule::BoxedMethodSets)?;
+        if value == Scalar::Nil {
+            return Some(Scalar::Interface(None));
         }
         let boxed = match value {
             v @ Scalar::Interface(None) => return Some(v),
@@ -116,6 +117,7 @@ impl<'a> Walk<'_, '_, 'a> {
     }
 
     pub(super) fn assert_type(&self, source: Scalar, to: &Type) -> Option<(Scalar, bool)> {
+        self.profile.require(super::ScalarRule::BoxedMethodSets)?;
         let Scalar::Interface(contents) = source else {
             return None;
         };

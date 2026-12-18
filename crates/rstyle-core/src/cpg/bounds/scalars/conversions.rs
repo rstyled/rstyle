@@ -1,5 +1,5 @@
 //! Conversions between integer code points, byte strings and independent byte or rune slices.
-use super::{Node, Scalar, TypeKind, Walk};
+use super::{Node, Scalar, ScalarRule, TypeKind, Walk};
 use crate::runtime_bounds::Integer;
 
 fn rune(n: i128) -> char {
@@ -86,6 +86,7 @@ impl<'a> Walk<'_, '_, 'a> {
                 Some(v)
             }
             (Scalar::Int(n), TypeKind::String) => {
+                self.profile.require(ScalarRule::Utf8TextConversions)?;
                 Some(Scalar::Text(rune(n).to_string().into_bytes()))
             }
             (Scalar::Text(bytes), TypeKind::Sequence) if to.fixed == Some(false) => {
@@ -178,6 +179,7 @@ impl<'a> Walk<'_, '_, 'a> {
         value
     }
     fn text_slice(&mut self, bytes: Vec<u8>, to: &crate::cpg::model::Type) -> Option<Scalar> {
+        self.profile.require(ScalarRule::Utf8TextConversions)?;
         let element = self
             .facts
             .integer(self.facts.type_of(to.element.as_deref()?))?;
@@ -204,6 +206,7 @@ impl<'a> Walk<'_, '_, 'a> {
         view: super::storage::View,
         from: &crate::cpg::model::Type,
     ) -> Option<Scalar> {
+        self.profile.require(ScalarRule::Utf8TextConversions)?;
         let element = self
             .facts
             .integer(self.facts.type_of(from.element.as_deref()?))?;

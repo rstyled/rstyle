@@ -3,7 +3,7 @@
 use super::{Derived, Flow, channel_buffers};
 use crate::cpg::model::{AccessMode, Dispatch, Function, Node, Ref};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::CommunicationRoles;
+use crate::runtime_bounds::contracts::{CommunicationRoles, CommunicationRule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -49,6 +49,18 @@ impl Frame<'_, '_> {
         self.body.function.extensions.as_ref()?.get(name)?.get(site)
     }
 
+    fn on_close(&self, send: bool) -> Option<String> {
+        let (rule, effect) = if send {
+            (CommunicationRule::ClosedSendPanics, "panic")
+        } else {
+            (
+                CommunicationRule::ClosedReceiveDrainsThenZero,
+                "buffer_then_zero",
+            )
+        };
+        self.roles.rules.contains(&rule).then(|| effect.into())
+    }
+
     fn event(&self, n: &Node) -> Option<(bool, Communication)> {
         let (ch, val) = operands(self.roles, n)?;
         let send = val.is_some();
@@ -80,7 +92,7 @@ impl Frame<'_, '_> {
                 binding: binding.map(str::to_owned),
                 capacity,
                 completion: String::new(),
-                on_close: if send { "panic" } else { "buffer_then_zero" }.into(),
+                on_close: self.on_close(send)?,
             },
         ))
     }
@@ -131,6 +143,9 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         return;
     };
     let roles = &profile.communication;
+    if !roles.rules.contains(&CommunicationRule::BlockingChannels) {
+        return;
+    }
     let Some(types) = tables.extension(&roles.channel_types) else {
         return;
     };
@@ -163,7 +178,9 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
                 own.channel_observations.insert(n.id.clone(), row);
             }
         }
-        channel_buffers::attach(f, graph, own);
+        if roles.rules.contains(&CommunicationRule::FifoDelivery) {
+            channel_buffers::attach(f, graph, own);
+        }
     });
 }
 
@@ -215,9 +232,69 @@ fn observations(tables: &Tables<'_>, frame: &Frame<'_, '_>, n: &Node) -> Option<
 #[cfg(test)]
 mod tests {
     use super::{Communication, Derived, Tables, attach};
+    use crate::cpg::flow::{attach_evaluation_order, attach_select_cases};
     use crate::cpg::model::{Document, Unit};
     use crate::cpg::test_captures::{FLOW, contract};
     use crate::runtime_bounds::contracts::Contracts;
+
+    fn with_rules(rules: &[&str]) -> Contracts {
+        let mut profile = contract();
+        profile.insert("namespace".into(), "pipe".into());
+        let roles = &mut profile.get_mut("flow").unwrap()["communication"];
+        if rules.is_empty() {
+            roles.as_table_mut().unwrap().remove("rules").unwrap();
+        } else {
+            roles["rules"] = toml::Value::Array(rules.iter().map(|s| (*s).into()).collect());
+        }
+        Contracts::parse_all(&[&toml::to_string(&profile).unwrap()]).unwrap()
+    }
+
+    #[test]
+    fn delivery_requires_separate_close_and_queue_guarantees() {
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let mut unit = doc.unit.unwrap();
+        unit.language.name = "pipe".into();
+        let rules = [
+            "blocking_channels",
+            "closed_send_panics",
+            "closed_receive_drains_then_zero",
+            "fifo_delivery",
+        ];
+        assert!(buffered(&unit, &with_rules(&[])).is_empty());
+        let sends = buffered(&unit, &with_rules(&rules[..2]));
+        assert_eq!(sends.len(), 2);
+        assert!(sends.iter().all(|e| e.sent_value.is_some()));
+
+        let unordered = buffered(&unit, &with_rules(&rules[..3]));
+        assert_eq!(unordered.len(), 4);
+        assert!(unordered.iter().all(|e| e.queued_value_source.is_none()));
+        let fifo = buffered(&unit, &with_rules(&rules));
+        assert_eq!(fifo.len(), 4);
+        assert!(fifo[0].sent_value.is_some());
+        assert_eq!(fifo[2].queued_value_source, fifo[0].sent_value);
+    }
+
+    #[test]
+    fn selection_and_operand_order_are_independent_of_channel_spelling() {
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let mut unit = doc.unit.unwrap();
+        unit.language.name = "pipe".into();
+        let functions = unit.functions.as_ref().unwrap();
+        let read = functions.iter().find(|f| f.name == "read").unwrap();
+        let choice = functions.iter().find(|f| f.name == "two").unwrap();
+        for rule in ["blocking_selection", "lexical_effects"] {
+            let contracts = with_rules(&[rule]);
+            let tables = Tables::with_contracts(&unit, &contracts).unwrap();
+            let mut flow = Derived::default();
+            attach_select_cases(&tables, choice, &mut flow);
+            attach_evaluation_order(&tables, read, &mut flow);
+            assert_eq!(!flow.select_cases.is_empty(), rule == "blocking_selection");
+            assert_eq!(
+                !flow.evaluation_orders.is_empty(),
+                rule == "lexical_effects"
+            );
+        }
+    }
 
     fn buffered(unit: &Unit, contracts: &Contracts) -> Vec<Communication> {
         let tables = Tables::with_contracts(unit, contracts).unwrap();

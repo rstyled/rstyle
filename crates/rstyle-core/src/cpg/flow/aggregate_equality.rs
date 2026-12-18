@@ -3,7 +3,7 @@
 use super::Derived;
 use crate::cpg::model::{FileSpan, Function, Node, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::IterationRoles;
+use crate::runtime_bounds::contracts::{IterationRoles, MemberRelation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -96,12 +96,11 @@ impl<'a> Equality<'a> {
             {
                 return None;
             }
-            let stop = match s.relation.as_str() {
-                "equal" => None,
-                "unequal" => Some(invert.to_string()),
-                "incomparable" => Some("runtime_panic".into()),
-                "unknown" => Some("unknown".into()),
-                _ => return None,
+            let stop = match self.roles.member_relations.get(&s.relation)? {
+                MemberRelation::Equal => None,
+                MemberRelation::Unequal => Some(invert.to_string()),
+                MemberRelation::Incomparable => Some("runtime_panic".into()),
+                MemberRelation::Unknown => Some("unknown".into()),
             };
             compared.push(s);
             if let Some(outcome) = stop {
@@ -139,4 +138,61 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Body, Equality, Tables};
+    use crate::cpg::model::Document;
+    use crate::cpg::test_captures::{FLOW, contract};
+    use crate::runtime_bounds::contracts::Contracts;
+
+    fn renamed_relations() -> Contracts {
+        let mut profile = contract();
+        let iteration = &mut profile.get_mut("flow").unwrap()["iteration"];
+        iteration["member_relations"] = toml::from_str(
+            r#"
+            match = "equal"
+            mismatch = "unequal"
+            fault = "incomparable"
+            unresolved = "unknown"
+            "#,
+        )
+        .unwrap();
+        Contracts::parse_all(&[&toml::to_string(&profile).unwrap()]).unwrap()
+    }
+
+    #[test]
+    fn member_relations_follow_the_contract_and_stop_at_the_first_decisive_pair() {
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let unit = doc.unit.unwrap();
+        let contracts = renamed_relations();
+        let tables = Tables::with_contracts(&unit, &contracts).unwrap();
+        let equality = Equality::of(&tables).unwrap();
+        let function = unit
+            .functions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| f.name == "same")
+            .unwrap();
+        let body = Body::new(function).unwrap();
+        let cases = &function.extensions.as_ref().unwrap()[&equality.roles.aggregate_comparisons];
+        let (site, raw) = cases.as_object().unwrap().iter().next().unwrap();
+        let node = body.node(site).unwrap();
+        assert!(equality.aggregate(&body, node, raw).is_none());
+
+        let mut pair = raw.clone();
+        pair[1]["relation"] = "fault".into();
+        for (tag, outcome, count) in [
+            ("match", "runtime_panic", 2),
+            ("mismatch", "false", 1),
+            ("unresolved", "unknown", 1),
+        ] {
+            pair[0]["relation"] = tag.into();
+            let result = equality.aggregate(&body, node, &pair).unwrap();
+            assert_eq!(result.outcome, outcome);
+            assert_eq!(result.evaluated.len(), count);
+        }
+    }
 }

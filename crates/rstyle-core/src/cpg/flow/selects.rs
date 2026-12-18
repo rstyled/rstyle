@@ -5,7 +5,7 @@
 use super::{Derived, channels::operands};
 use crate::cpg::model::{Function, Node, NodeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::CommunicationRoles;
+use crate::runtime_bounds::contracts::{CommunicationRoles, CommunicationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -143,6 +143,9 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
         return;
     };
     let roles = &profile.communication;
+    if !roles.rules.contains(&CommunicationRule::BlockingSelection) {
+        return;
+    }
     let heads: Vec<_> = function
         .nodes
         .iter()

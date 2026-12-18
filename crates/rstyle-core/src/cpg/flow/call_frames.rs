@@ -4,7 +4,7 @@
 use super::{Derived, Flow};
 use crate::cpg::model::{Exit, Function, Node, NodeKind, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::CallRoles;
+use crate::runtime_bounds::contracts::{CallRoles, CallRule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -60,6 +60,7 @@ impl Frame<'_> {
                 .captures
                 .iter()
                 .flatten()
+                .filter(|c| matches!(c.mode.as_str(), "shared" | "exclusive" | "unique"))
                 .map(|c| c.symbol.clone())
                 .collect();
             return Some(target(Flow::of_closure(arm)?, &arm.exits, shared));
@@ -79,6 +80,13 @@ impl Frame<'_> {
         graph: &Flow<'_>,
         reached: &HashSet<&str>,
     ) -> Option<Invocation> {
+        if !self
+            .roles
+            .rules
+            .contains(&CallRule::SaveOperandsAtRegistration)
+        {
+            return None;
+        }
         let mode = self.roles.scheduled_mode(node.extension.as_deref())?;
         let call = self.body.node(node.children.first()?).ok()?;
         if call.kind != NodeKind::Call
@@ -117,7 +125,7 @@ impl Frame<'_> {
         };
         let ty = self.tables.ty(result).ok()?;
         match ty.kind {
-            TypeKind::Tuple => ty
+            TypeKind::Tuple if self.roles.rules.contains(&CallRule::SplitTupleResults) => ty
                 .items
                 .as_ref()?
                 .iter()
@@ -130,33 +138,31 @@ impl Frame<'_> {
 
     fn initial_value(&self, ty: &Type) -> Option<&str> {
         let results = &self.roles.results;
-        match ty.kind {
-            TypeKind::Integer | TypeKind::Float | TypeKind::Char => Some(&results.numeric_default),
-            TypeKind::Bool => Some(&results.boolean_default),
-            TypeKind::String => Some(&results.string_default),
-            TypeKind::Sequence if ty.fixed == Some(false) => Some(&results.null_default),
-            TypeKind::Interface
-            | TypeKind::Reference
-            | TypeKind::Pointer
-            | TypeKind::Map
-            | TypeKind::Function => Some(&results.null_default),
-            _ => self
-                .tables
-                .extension(self.channel_types)?
-                .get(&ty.id)
-                .map(|_| results.null_default.as_str()),
+        if self
+            .tables
+            .extension(self.channel_types)
+            .and_then(|types| types.get(&ty.id))
+            .is_some()
+        {
+            return results.channel_default.as_deref();
         }
+        if ty.kind == TypeKind::Sequence && ty.fixed == Some(false) {
+            return results.dynamic_sequence_default.as_deref();
+        }
+        results.defaults.get(&ty.kind).map(String::as_str)
     }
 
     fn slots(&self, owner: Option<&str>) -> Option<Vec<ResultSlot>> {
+        let types = self.result_types(owner)?;
         let names = self
             .function
             .extensions
             .as_ref()
             .and_then(|m| m.get(&self.roles.results.named_slots))
             .and_then(|m| m.get(owner.unwrap_or(&self.function.id)))
-            .and_then(|s| s.as_array());
-        self.result_types(owner)?
+            .and_then(|s| s.as_array())
+            .filter(|names| names.len() == types.len());
+        types
             .into_iter()
             .enumerate()
             .map(|(i, t)| {
@@ -175,6 +181,9 @@ impl Frame<'_> {
 
     fn sources(&self, node: &Node, slots: &[ResultSlot]) -> Option<Vec<ResultSource>> {
         if node.children.is_empty() {
+            if !self.roles.rules.contains(&CallRule::ImplicitSlotReturns) {
+                return None;
+            }
             return slots
                 .iter()
                 .map(|s| {
@@ -338,7 +347,7 @@ mod tests {
         let unmatched = unwind(&tables, &caller);
         assert!(unmatched.scheduled_calls.is_empty());
         let path = unmatched.panic_paths.values().next().unwrap();
-        assert!(path.direct_recovers.is_empty());
+        assert!(path.direct_handlers.is_empty());
 
         for tag in caller.nodes.iter_mut().filter_map(|n| n.extension.as_mut()) {
             if *tag == old {
@@ -355,7 +364,123 @@ mod tests {
         );
         let path = matched.panic_paths.values().next().unwrap();
         assert_eq!(path.payload, "provided");
-        assert_eq!(path.defers.len(), 2);
-        assert_eq!(path.direct_recovers.len(), 1);
+        assert_eq!(path.cleanups.len(), 2);
+        assert_eq!(path.direct_handlers.len(), 1);
+    }
+
+    fn with_rules_removed(removed: &[&str], check: impl FnOnce(&Tables<'_>, &[Function])) {
+        let mut profile = contract();
+        profile.insert("namespace".into(), "stage".into());
+        let calls = &mut profile.get_mut("flow").unwrap()["calls"];
+        let rules = calls["rules"].as_array_mut().unwrap();
+        for name in removed {
+            let index = rules.iter().position(|v| v.as_str() == Some(name)).unwrap();
+            rules.remove(index);
+        }
+        let defaults = calls["results"]["defaults"].as_table_mut().unwrap();
+        defaults.remove("reference").unwrap();
+        defaults.insert("integer".into(), "unset".into());
+        let contracts = Contracts::parse_all(&[&toml::to_string(&profile).unwrap()]).unwrap();
+        let document: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let mut unit = document.unit.unwrap();
+        unit.language.name = "stage".into();
+        let tables = Tables::with_contracts(&unit, &contracts).unwrap();
+        check(&tables, unit.functions.as_deref().unwrap());
+    }
+
+    fn named<'a>(functions: &'a [Function], name: &str) -> &'a Function {
+        functions.iter().find(|f| f.name == name).unwrap()
+    }
+
+    #[test]
+    fn detached_failure_and_reporting_are_independent_of_registration() {
+        with_rules_removed(&["fatal_detached_failure"], |tables, f| {
+            let flow = unwind(tables, named(f, "main"));
+            assert!(!flow.scheduled_calls.is_empty());
+            assert!(flow.async_panics.is_empty());
+            assert!(flow.panic_paths.values().next().unwrap().report_payload);
+        });
+        with_rules_removed(&["report_unhandled_payload"], |tables, f| {
+            let flow = unwind(tables, named(f, "main"));
+            for path in [&flow.async_panics, &flow.panic_paths] {
+                let failure = path.values().next().unwrap();
+                assert!(failure.unhandled_program_exit && !failure.report_payload);
+            }
+            let json = serde_json::to_value(&flow).unwrap();
+            assert_eq!(json["async_panics"].as_object().unwrap().len(), 1);
+            let restored: Derived = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.async_panics.len(), 1);
+        });
+    }
+
+    #[test]
+    fn matching_registration_nodes_do_not_imply_saved_operands_or_recovery() {
+        with_rules_removed(&["save_operands_at_registration"], |tables, f| {
+            let flow = unwind(tables, named(f, "main"));
+            assert!(flow.scheduled_calls.is_empty());
+            assert!(flow.async_panics.is_empty());
+            assert!(flow.panic_paths.is_empty());
+            assert!(
+                unwind(tables, named(f, "ordered"))
+                    .inactive_handlers
+                    .is_empty()
+            );
+        });
+        with_rules_removed(&["direct_cleanup_handlers"], |tables, f| {
+            let flow = unwind(tables, named(f, "ordered"));
+            assert_eq!(flow.scheduled_calls.len(), 2);
+            let path = flow.panic_paths.values().next().unwrap();
+            assert_eq!(path.cleanups.len(), 2);
+            assert!(path.direct_handlers.is_empty());
+            assert!(
+                unwind(tables, named(f, "main"))
+                    .inactive_handlers
+                    .is_empty()
+            );
+        });
+    }
+
+    #[test]
+    fn copying_a_capture_cannot_share_the_result_slot() {
+        with_rules_removed(&[], |tables, f| {
+            let mut caller = named(f, "delayed").clone();
+            let shared = |fun: &Function| {
+                let flow = unwind(tables, fun);
+                let invocation = flow.scheduled_calls.values().next().unwrap();
+                invocation.target.as_ref().unwrap().shared_bindings.len()
+            };
+            assert_eq!(shared(&caller), 1);
+            for capture in caller
+                .nodes
+                .iter_mut()
+                .flat_map(|n| n.captures.iter_mut().flatten())
+            {
+                capture.mode = "value".into();
+            }
+            assert_eq!(shared(&caller), 0);
+        });
+    }
+
+    #[test]
+    fn result_and_initialization_policies_do_not_follow_from_type_shape() {
+        with_rules_removed(
+            &["implicit_slot_returns", "earliest_ready_initializer"],
+            |tables, f| {
+                let flow = unwind(tables, named(f, "zeros"));
+                assert!(flow.return_sources.is_empty());
+                assert_eq!(flow.result_slots[0].initial.as_deref(), Some("unset"));
+                assert!(flow.result_slots[2].initial.is_none());
+                assert!(
+                    crate::cpg::flow::package_init::derive(tables, named(f, "$package.init"))
+                        .is_none()
+                );
+            },
+        );
+        with_rules_removed(&["split_tuple_results"], |tables, f| {
+            let flow = unwind(tables, named(f, "forward"));
+            assert_eq!(flow.result_slots.len(), 1);
+            assert!(flow.result_slots[0].initial.is_none());
+            assert!(flow.result_slots[0].symbol.is_none());
+        });
     }
 }

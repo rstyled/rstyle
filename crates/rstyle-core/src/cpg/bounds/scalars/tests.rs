@@ -1,3 +1,5 @@
+mod rules;
+
 use super::pointers::Address;
 use super::test_support::{node, with_capture, with_document, with_walk};
 use super::*;

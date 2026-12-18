@@ -817,14 +817,13 @@ pub struct Derived {
     pub program_return_exits: BTreeMap<String, String>,
     /// Asynchronous registrations with a forced unhandled panic from their entry function.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[serde(rename = "goroutine_panics")]
     pub async_panics: BTreeMap<String, panics::PanicPath>,
     /// Forced panic sources and the reachable outcomes of unwinding this frame.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub panic_paths: BTreeMap<String, panics::PanicPath>,
-    /// Ordinary calls of a function containing a direct recover, which returns nil in this invocation.
+    /// Calls outside cleanup in which a direct handler cannot intercept an unwind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub ordinary_recovers: BTreeMap<String, Vec<String>>,
+    pub inactive_handlers: BTreeMap<String, Vec<String>>,
     /// Language-guaranteed ordering of events within an operand expression.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub evaluation_orders: BTreeMap<String, evaluation_order::EvaluationOrder>,

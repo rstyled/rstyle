@@ -3,6 +3,7 @@
 use super::{Derived, aggregate_equality::Equality};
 use crate::cpg::model::{Dispatch, Function, Node, NodeKind, Ref, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::IterationRule;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -133,7 +134,12 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
     let Some(equality) = Equality::of(tables) else {
         return;
     };
-    if !f.refs.iter().any(|r| r.instance_arguments.is_some()) {
+    if !equality
+        .roles
+        .rules
+        .contains(&IterationRule::BoxedTypeEquality)
+        || !f.refs.iter().any(|r| r.instance_arguments.is_some())
+    {
         return;
     }
     let Ok(caller) = Body::new(f) else { return };

@@ -5,6 +5,7 @@ use super::{
     range_items::{RangeContext, RangeSite},
 };
 use crate::cpg::model::{AccessMode, Node, NodeKind};
+use crate::runtime_bounds::contracts::IterationRule;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -79,6 +80,14 @@ pub(super) fn derive(
     let body = ranges.body;
     let f = body.function;
     let mut out = BTreeMap::new();
+    if !ranges
+        .profile
+        .iteration
+        .rules
+        .contains(&IterationRule::LiveMapUpdates)
+    {
+        return out;
+    }
     let Some(binding) = f
         .extensions
         .as_ref()

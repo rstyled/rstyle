@@ -4,7 +4,7 @@
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{AccessMode, Dispatch, Function, Node, NodeKind, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::IterationRoles;
+use crate::runtime_bounds::contracts::{IterationRoles, IterationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -245,6 +245,12 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
         return;
     };
     let roles = &profile.iteration;
+    if !roles
+        .rules
+        .contains(&IterationRule::StopOnFalseWithReentryPanic)
+    {
+        return;
+    }
     let heads = super::range_items::heads(function, roles);
     if heads.is_empty() {
         return;

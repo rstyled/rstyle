@@ -15,6 +15,8 @@ impl<'a> Walk<'_, '_, 'a> {
         if ty.kind != TypeKind::Opaque {
             return None;
         }
+        self.profile
+            .require(super::ScalarRule::ClosableFifoChannels)?;
         let fact = self
             .facts
             .tables

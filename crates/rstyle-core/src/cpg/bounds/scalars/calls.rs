@@ -114,9 +114,8 @@ impl<'a> Walk<'_, '_, 'a> {
     }
 
     fn standard_call(&mut self, node: &'a Node, op: &str, depth: usize) -> Option<Scalar> {
-        // A native constant fact for one of these resolved standard operations
-        // establishes that the operand is not evaluated, even if its selector
-        // would dereference a nil array pointer when evaluated at run time.
+        // A folded result can bypass its operand only when the contract
+        // guarantees that the query never evaluates it in this case.
         let ty = self.facts.ty(node)?;
         let extent = (op == self.profile.byte_length || op == self.profile.capacity)
             && self.facts.integer(Some(ty)).is_some_and(|n| n.signed);
@@ -132,6 +131,12 @@ impl<'a> Walk<'_, '_, 'a> {
             && fact.ty == node.ty
             && fact.value.kind == "integer"
         {
+            let rule = if extent {
+                super::ScalarRule::UnevaluatedConstantExtents
+            } else {
+                super::ScalarRule::UnevaluatedConstantLayouts
+            };
+            self.profile.require(rule)?;
             return self.literal(node, &fact.value);
         }
         if op == self.profile.complex_value
@@ -259,6 +264,8 @@ impl<'a> Walk<'_, '_, 'a> {
         if expected == ty.id && self.transferable(&value) {
             return Some(value);
         }
+        self.profile
+            .require(super::ScalarRule::ImplicitReceiverAdjustment)?;
         if ty.target.as_deref() == Some(expected) && ty.kind == TypeKind::Reference {
             let Scalar::Pointer(Some(addr)) = value else {
                 return None;

@@ -1,7 +1,7 @@
 //! Known, bounded aggregate storage. A slice is a view into one backing buffer; copying
 //! a fixed array creates independent storage. An append with insufficient capacity has
 //! an implementation-chosen new capacity, which remains unknown.
-use super::{Node, NodeKind, Scalar, Walk};
+use super::{Node, NodeKind, Scalar, ScalarRule, Walk};
 use crate::cpg::model::{Type, TypeKind};
 use std::sync::Arc;
 
@@ -69,12 +69,26 @@ impl View {
 pub(super) const MAX_ITEMS: usize = 256;
 
 impl<'a> Walk<'_, '_, 'a> {
+    pub(super) fn storage_model(&self, ty: &Type) -> Option<()> {
+        let rule = match ty.kind {
+            TypeKind::Map => ScalarRule::SharedMapsWithZeroDefault,
+            TypeKind::Sequence => ScalarRule::ArrayCopiesAndSliceViews,
+            TypeKind::Interface if !self.standard_type(ty, &self.profile.reflect.type_object) => {
+                ScalarRule::BoxedMethodSets
+            }
+            _ => return Some(()),
+        };
+        self.profile.require(rule)
+    }
+
     pub(super) fn zero(&self, ty: &Type) -> Option<Scalar> {
+        self.profile.require(ScalarRule::ZeroInitialization)?;
         let mut remaining = MAX_ITEMS;
         self.zero_at(ty, 0, &mut remaining)
     }
 
     fn zero_at(&self, ty: &Type, depth: usize, remaining: &mut usize) -> Option<Scalar> {
+        self.storage_model(ty)?;
         *remaining = remaining.checked_sub(1)?;
         if depth > 32 {
             return None;
@@ -346,9 +360,11 @@ impl<'a> Walk<'_, '_, 'a> {
         if op == self.profile.new_variable {
             return self.new_variable(node, arg, depth);
         }
-        let dispatch = if self.channel_element(self.facts.ty(arg)?).is_some() {
+        let ty = self.facts.ty(arg)?;
+        self.storage_model(ty)?;
+        let dispatch = if self.channel_element(ty).is_some() {
             Self::channel_builtin
-        } else if self.facts.ty(arg)?.kind == TypeKind::Map {
+        } else if ty.kind == TypeKind::Map {
             Self::map_builtin
         } else {
             Self::sequence_builtin
@@ -535,11 +551,13 @@ impl<'a> Walk<'_, '_, 'a> {
             Scalar::Slice(v) => (0..v.len.min(dest.len))
                 .map(|i| self.element(v, i).cloned())
                 .collect::<Option<Vec<_>>>()?,
-            Scalar::Text(s) => s
-                .into_iter()
-                .take(dest.len)
-                .map(|b| Scalar::Int(i128::from(b)))
-                .collect(),
+            Scalar::Text(s) => {
+                self.profile.require(ScalarRule::Utf8TextConversions)?;
+                s.into_iter()
+                    .take(dest.len)
+                    .map(|b| Scalar::Int(i128::from(b)))
+                    .collect()
+            }
             _ => return None,
         };
         let count = items.len();
@@ -601,6 +619,7 @@ impl<'a> Walk<'_, '_, 'a> {
                         == Some(crate::runtime_bounds::Integer::unsigned(8))
                         && bytes.len() <= MAX_ITEMS =>
                 {
+                    self.profile.require(ScalarRule::Utf8TextConversions)?;
                     bytes
                         .into_iter()
                         .map(|b| Scalar::Int(i128::from(b)))

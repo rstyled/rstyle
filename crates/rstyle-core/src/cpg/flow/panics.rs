@@ -3,7 +3,7 @@
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{Dispatch, Exit, Function, Ref};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::CallRoles;
+use crate::runtime_bounds::contracts::{CallRoles, CallRule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -16,10 +16,10 @@ pub struct PanicPath {
     pub payload: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub argument: Option<String>,
-    pub defers: BTreeSet<String>,
-    pub callee_defers: Vec<String>,
+    pub cleanups: BTreeSet<String>,
+    pub callee_cleanups: Vec<String>,
     /// Candidate direct recovery sites in the first applicable deferred call.
-    pub direct_recovers: BTreeMap<String, String>,
+    pub direct_handlers: BTreeMap<String, String>,
     pub exits: BTreeMap<String, String>,
     pub unhandled_program_exit: bool,
     /// The runtime reports this panic payload when it escapes the top-level task.
@@ -50,9 +50,9 @@ fn direct(f: &Function, id: &str, roles: &CallRoles) -> Option<PanicPath> {
             .get(&unwind.argument_field)
             .and_then(Value::as_str)
             .map(str::to_owned),
-        defers: BTreeSet::new(),
-        callee_defers: Vec::new(),
-        direct_recovers: BTreeMap::new(),
+        cleanups: BTreeSet::new(),
+        callee_cleanups: Vec::new(),
+        direct_handlers: BTreeMap::new(),
         exits: BTreeMap::new(),
         unhandled_program_exit: false,
         report_payload: false,
@@ -109,7 +109,7 @@ fn escaping(tables: &Tables<'_>, f: &Function, roles: &CallRoles) -> Option<Pani
         if !seen.insert(id) || !preserves_unwind(tables, body.reference(id)?, roles) {
             return None;
         }
-        path.callee_defers.push(id.into());
+        path.callee_cleanups.push(id.into());
         cursor = *next;
     }
 }
@@ -165,26 +165,28 @@ struct Frame<'a> {
 }
 
 impl PanicPath {
-    fn record_exit(&mut self, exit: &Exit, entry: bool, active: bool) {
+    fn record_exit(&mut self, exit: &Exit, entry: bool, report: bool) {
         self.exits.insert(exit.id.clone(), exit.kind.clone());
-        self.unhandled_program_exit |= entry && exit.kind == "exceptional";
-        self.report_payload |= self.unhandled_program_exit && active;
+        let escaped = entry && exit.kind == "exceptional";
+        self.unhandled_program_exit |= escaped;
+        self.report_payload |= escaped && report;
     }
 }
 
 impl Frame<'_> {
     fn visit_cleanup(&self, path: &mut PanicPath, id: &str, active: bool) -> bool {
-        path.defers.insert(id.into());
+        path.cleanups.insert(id.into());
         if !active {
             return false;
         }
         let Some(reference) = self.body.reference(id) else {
             return false;
         };
-        if let Some(sites) = handler(self.tables, self.function, reference, self.roles)
+        if self.roles.rules.contains(&CallRule::DirectCleanupHandlers)
+            && let Some(sites) = handler(self.tables, self.function, reference, self.roles)
             && let [single] = sites.as_slice()
         {
-            path.direct_recovers.insert(id.into(), single.clone());
+            path.direct_handlers.insert(id.into(), single.clone());
         }
         // A handler may consume this panic or start another. Avoid carrying
         // the same payload through an unmodelled deferred invocation.
@@ -217,7 +219,11 @@ impl Frame<'_> {
             }
             let id = graph.id(v);
             if let Some(exit) = terminals.get(id) {
-                path.record_exit(exit, self.entry && graph.closure.is_none(), active);
+                path.record_exit(
+                    exit,
+                    self.entry && graph.closure.is_none(),
+                    active && self.roles.rules.contains(&CallRule::ReportUnhandledPayload),
+                );
             }
             let active = if cleanups.contains(id) {
                 self.visit_cleanup(path, id, active)
@@ -245,7 +251,8 @@ impl Frame<'_> {
             }
         }
         for (site, registered) in &own.scheduled_calls {
-            if registered.mode == self.roles.detached.mode
+            if self.roles.rules.contains(&CallRule::FatalDetachedFailure)
+                && registered.mode == self.roles.detached.mode
                 && let Some(mut path) = self
                     .body
                     .reference(&registered.call)
@@ -253,7 +260,7 @@ impl Frame<'_> {
                     .and_then(|f| escaping(self.tables, f, self.roles))
             {
                 path.unhandled_program_exit = true;
-                path.report_payload = true;
+                path.report_payload = self.roles.rules.contains(&CallRule::ReportUnhandledPayload);
                 own.async_panics.insert(site.clone(), path);
             }
         }
@@ -280,14 +287,15 @@ impl Frame<'_> {
         for id in reached {
             let Some(at) = graph.vertex(id) else { continue };
             let target = self.body.reference(id).and_then(|r| callee(self.tables, r));
-            if !scheduled.contains(id)
+            if self.roles.rules.contains(&CallRule::DirectCleanupHandlers)
+                && !scheduled.contains(id)
                 && let Some(t) = target
                 && fact(t, &self.roles.unwind.recovery_sites).is_some()
                 && let Some(g) = Flow::of(t)
             {
                 let sites = recovers(t, &g, self.roles);
                 if !sites.is_empty() {
-                    own.ordinary_recovers.insert(id.into(), sites);
+                    own.inactive_handlers.insert(id.into(), sites);
                 }
             }
             if !forced(graph, at) {
@@ -308,6 +316,15 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         return;
     };
     let roles = &profile.calls;
+    // Without registration semantics a cleanup could be mistaken for an
+    // ordinary call, or a handler could be skipped when tracing a payload.
+    if !roles.rules.contains(&CallRule::SaveOperandsAtRegistration)
+        && f.nodes
+            .iter()
+            .any(|n| roles.scheduled_mode(n.extension.as_deref()).is_some())
+    {
+        return;
+    }
     let entry = is_entry(tables, f, roles);
     if !(entry
         || fact(f, &roles.unwind.causes).is_some()
@@ -329,4 +346,40 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         entry,
     };
     super::each_reached(f, derived, |g, r, own| frame.attach(g, r, own));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Exit, PanicPath};
+
+    #[test]
+    fn a_normal_exit_cannot_report_another_paths_lost_payload() {
+        let mut path = PanicPath {
+            cause: "fault".into(),
+            origin_function: "entry".into(),
+            origin_node: "source".into(),
+            payload: "input".into(),
+            argument: None,
+            cleanups: Default::default(),
+            callee_cleanups: Vec::new(),
+            direct_handlers: Default::default(),
+            exits: Default::default(),
+            unhandled_program_exit: false,
+            report_payload: false,
+        };
+        let exceptional = Exit {
+            id: "first".into(),
+            kind: "exceptional".into(),
+        };
+        let normal = Exit {
+            id: "second".into(),
+            kind: "normal".into(),
+        };
+        path.record_exit(&exceptional, true, false);
+        path.record_exit(&normal, true, true);
+        assert!(path.unhandled_program_exit);
+        assert!(!path.report_payload);
+        path.record_exit(&exceptional, true, true);
+        assert!(path.report_payload);
+    }
 }

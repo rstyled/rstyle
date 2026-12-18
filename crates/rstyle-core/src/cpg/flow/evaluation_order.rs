@@ -3,7 +3,7 @@
 use super::Derived;
 use crate::cpg::model::{AccessMode, Function, Node, NodeKind, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::CommunicationRoles;
+use crate::runtime_bounds::contracts::{CommunicationRoles, CommunicationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -162,6 +162,9 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         return;
     };
     let roles = &profile.communication;
+    if !roles.rules.contains(&CommunicationRule::LexicalEffects) {
+        return;
+    }
     if !f.nodes.iter().any(|n| {
         n.original_kind == roles.call_expression
             || n.original_kind == roles.map_entry

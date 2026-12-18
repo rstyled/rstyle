@@ -2,9 +2,9 @@
 //! the calling instantiation. A missing row makes no assertion about that type.
 
 use super::{Derived, Flow};
-use crate::cpg::model::{Dispatch, Function, Node, NodeKind, Ref, RefStatus, TypeKind};
+use crate::cpg::model::{Dispatch, Function, Node, NodeKind, Ref, RefStatus, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::IterationRoles;
+use crate::runtime_bounds::contracts::{IterationRoles, IterationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,6 +34,20 @@ struct TypeCases<'a> {
 }
 
 impl TypeCases<'_> {
+    fn named(&self, ty: &Type, definition: &str) -> Option<String> {
+        if ty
+            .spelling
+            .contains(self.roles.type_arguments_open.as_str())
+        {
+            return None;
+        }
+        ty.arguments
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+            .then(|| definition.to_owned())
+    }
+
     // Materialize concrete identities, excluding interfaces, whose implementation
     // sets require a different query. A depth bound also handles malformed cycles.
     fn concrete(&self, id: &str, args: &[String], depth: u8) -> Option<String> {
@@ -43,18 +57,7 @@ impl TypeCases<'_> {
             return None;
         }
         if let Some(def) = &ty.definition {
-            if ty
-                .spelling
-                .contains(self.roles.type_arguments_open.as_str())
-            {
-                return None;
-            }
-            return ty
-                .arguments
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-                .then(|| def.clone());
+            return self.named(ty, def);
         }
         match ty.kind {
             TypeKind::Parameter => self.concrete(args.get(ty.index? as usize)?, &[], next),
@@ -69,6 +72,14 @@ impl TypeCases<'_> {
                     "{}{length}{}{element}",
                     self.roles.sequence_open, self.roles.sequence_close
                 ))
+            }
+            TypeKind::Reference
+                if !self
+                    .roles
+                    .rules
+                    .contains(&IterationRule::ReferenceIsPointer) =>
+            {
+                None
             }
             TypeKind::Reference | TypeKind::Pointer => self
                 .concrete(ty.target.as_deref()?, args, next)
@@ -155,6 +166,13 @@ pub(crate) fn attach(tables: &Tables<'_>, caller: &Function, flow: &mut Derived)
     let Some(profile) = tables.flow_profile() else {
         return;
     };
+    if !profile
+        .iteration
+        .rules
+        .contains(&IterationRule::ConcreteTypeCases)
+    {
+        return;
+    }
     let cases = TypeCases {
         tables,
         roles: &profile.iteration,

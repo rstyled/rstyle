@@ -5,7 +5,7 @@
 use super::{Flow, Tree, Vertex};
 use crate::cpg::model::{AccessMode, Capture, Function, NodeKind};
 use crate::cpg::tree::Tables;
-use crate::runtime_bounds::contracts::IterationRoles;
+use crate::runtime_bounds::contracts::{IterationRoles, IterationRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -62,7 +62,9 @@ enum StorageUse<'a> {
 impl StorageUse<'_> {
     fn references(&self, symbol: &str) -> bool {
         match self {
-            Self::Closure(captures) => captures.iter().any(|c| c.symbol == symbol),
+            Self::Closure(captures) => captures.iter().any(|c| {
+                c.symbol == symbol && matches!(c.mode.as_str(), "shared" | "exclusive" | "unique")
+            }),
             Self::Address(binding) => *binding == symbol,
         }
     }
@@ -72,6 +74,9 @@ fn bindings<'a>(
     function: &'a Function,
     roles: &IterationRoles,
 ) -> Option<BTreeMap<&'a str, LoopBindings<'a>>> {
+    if !roles.rules.contains(&IterationRule::BindingLifetimes) {
+        return None;
+    }
     let facts = function
         .extensions
         .as_ref()

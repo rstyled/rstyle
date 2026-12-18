@@ -182,17 +182,17 @@ fn recovery_runs_inside_the_deferred_frame_and_stops_propagation() {
     let caller = only(&FLOWS["ordered"].panic_paths);
     assert_eq!(caller.origin_node, inner.origin_node);
     assert_eq!(
-        caller.callee_defers,
-        inner.defers.iter().cloned().collect::<Vec<_>>()
+        caller.callee_cleanups,
+        inner.cleanups.iter().cloned().collect::<Vec<_>>()
     );
-    assert_eq!(caller.defers.len(), 2);
-    assert_eq!(caller.direct_recovers.len(), 1);
+    assert_eq!(caller.cleanups.len(), 2);
+    assert_eq!(caller.direct_handlers.len(), 1);
     assert_eq!(only(&caller.exits), "normal");
     assert!(!caller.unhandled_program_exit);
     let nil = only(&FLOWS["nilPanic"].panic_paths);
     assert_eq!(nil.payload, "panic_nil_error");
-    assert_eq!(nil.direct_recovers.len(), 1);
-    assert_eq!(only(&FLOWS["main"].ordinary_recovers).len(), 1);
+    assert_eq!(nil.direct_handlers.len(), 1);
+    assert_eq!(only(&FLOWS["main"].inactive_handlers).len(), 1);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn goroutine_and_main_report_escaping_panics() {
     assert!(guarded.async_panics.is_empty());
     assert_eq!(
         only(&FLOWS["guardedPanic"].panic_paths)
-            .direct_recovers
+            .direct_handlers
             .len(),
         1
     );
@@ -639,10 +639,10 @@ fn no_proof_of_recovery_from_a_defer_without_a_recover_site() {
         .unwrap();
     let flows = derive(raw);
     let caller = only(&flows["ordered"].panic_paths);
-    assert_eq!(caller.defers.len(), 2);
-    assert!(caller.direct_recovers.is_empty());
+    assert_eq!(caller.cleanups.len(), 2);
+    assert!(caller.direct_handlers.is_empty());
     assert_eq!(
-        only(&flows["nilPanic"].panic_paths).direct_recovers.len(),
+        only(&flows["nilPanic"].panic_paths).direct_handlers.len(),
         1
     );
 }
@@ -906,7 +906,7 @@ fn an_ambiguous_unwind_cannot_be_propagated_as_a_single_defer_chain() {
         direct["target"] = terminal;
         edges.push(direct);
         let flows = derive(raw);
-        assert_eq!(only(&flows["inner"].panic_paths).defers.len(), 1);
+        assert_eq!(only(&flows["inner"].panic_paths).cleanups.len(), 1);
         assert!(flows["ordered"].panic_paths.is_empty());
         assert!(flows["main"].async_panics.is_empty());
     }
@@ -925,7 +925,7 @@ fn a_defer_without_a_resolved_target_cannot_prove_the_cause_of_a_caller_panic() 
             call["dispatch"] = json!("function_value");
         }
         let flows = derive(raw);
-        assert_eq!(only(&flows["inner"].panic_paths).defers.len(), 1);
+        assert_eq!(only(&flows["inner"].panic_paths).cleanups.len(), 1);
         assert!(flows["ordered"].panic_paths.is_empty());
         assert!(flows["main"].async_panics.is_empty());
     }

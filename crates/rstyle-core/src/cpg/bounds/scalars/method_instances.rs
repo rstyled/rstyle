@@ -2,10 +2,25 @@
 //! Receiver and method parameters have separate numbering, so key the map by
 //! the source parameter's type identity rather than its position alone.
 use super::{Node, Scalar, TypeKind, Walk};
-use crate::cpg::model::{Function, Ref, Type};
+use crate::cpg::model::{FileSpan, Function, Ref, Type};
+use crate::runtime_bounds::contracts::LexicalBindings;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 type Substitutions = BTreeMap<String, String>;
+
+fn parameter_type<'a>(
+    declarations: &'a Value,
+    span: &FileSpan,
+    roles: &LexicalBindings,
+) -> Option<&'a str> {
+    let key = format!("{}{}{}", span.file, roles.key_separator, span.start);
+    let declaration = declarations.get(key)?;
+    if declaration.get(&roles.kind_field)?.as_str()? != roles.type_parameter {
+        return None;
+    }
+    declaration.get(&roles.type_field)?.as_str()
+}
 
 fn receiver_args(formal: &Type, actual: &Type) -> Option<Substitutions> {
     if formal.definition.is_none() || formal.definition != actual.definition {
@@ -27,16 +42,12 @@ impl<'a> Walk<'_, '_, 'a> {
         if xs.len() != func.signature.generics.len() {
             return None;
         }
-        let decls = self
-            .facts
-            .tables
-            .extension(&self.profile.lexical_bindings)?;
+        let roles = &self.profile.lexical_bindings;
+        let decls = self.facts.tables.extension(&roles.extension)?;
         for (i, (generic, actual)) in func.signature.generics.iter().zip(xs).enumerate() {
             let span = generic.span.as_ref()?;
-            let decl = decls.get(format!("{}:{}", span.file, span.start))?;
-            let ty = decl.get("type")?.as_str()?;
-            if decl.get("kind")?.as_str()? != self.profile.type_parameter_binding
-                || generic.position != Some(i as u32)
+            let ty = parameter_type(decls, span, roles)?;
+            if generic.position != Some(i as u32)
                 || self.facts.type_of(ty)?.kind != TypeKind::Parameter
                 || subst.insert(ty.to_owned(), actual.clone()).is_some()
             {
@@ -142,5 +153,37 @@ impl<'a> Walk<'_, '_, 'a> {
             return None;
         }
         self.invoke_method((node, 1), (&frame, value), depth)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileSpan, LexicalBindings, parameter_type};
+    use serde_json::json;
+
+    #[test]
+    fn type_parameters_use_the_registered_location_and_declaration_fields() {
+        let mut roles: LexicalBindings = toml::from_str(
+            r#"
+            extension = "stage:definitions"
+            key_separator = "@"
+            kind_field = "category"
+            type_field = "identity"
+            type_parameter = "generic"
+            "#,
+        )
+        .unwrap();
+        let span = FileSpan {
+            file: "source".into(),
+            start: 12,
+            end: 15,
+        };
+        let mut bindings = json!({"source@12": {"category": "generic", "identity": "T"}});
+        assert_eq!(parameter_type(&bindings, &span, &roles), Some("T"));
+        roles.key_separator = "/".into();
+        assert_eq!(parameter_type(&bindings, &span, &roles), None);
+        roles.key_separator = "@".into();
+        bindings["source@12"]["category"] = json!("local");
+        assert_eq!(parameter_type(&bindings, &span, &roles), None);
     }
 }

@@ -1,11 +1,34 @@
 //! Frontend roles for function boundaries, registration, and unwinding.
 //! Operation keys and source kinds are local to the declaring frontend.
+use crate::cpg::model::TypeKind;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Each rule authorizes one inference beyond the operations and edges in a capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallRule {
+    /// Evaluate all operands now and discard a later invocation's result.
+    SaveOperandsAtRegistration,
+    /// The return type is a list of results, rather than a single tuple.
+    SplitTupleResults,
+    /// A return with no expression reads the frame's named result bindings.
+    ImplicitSlotReturns,
+    /// A handler can intercept an unwind only from the directly invoked cleanup.
+    DirectCleanupHandlers,
+    /// An escaping failure in an independent task terminates the process.
+    FatalDetachedFailure,
+    /// An unhandled failure at the program boundary reports its original value.
+    ReportUnhandledPayload,
+    /// Start the earliest declared initializer whose prerequisites are satisfied.
+    EarliestReadyInitializer,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallRoles {
+    #[serde(default)]
+    pub rules: BTreeSet<CallRule>,
     pub synchronous_calls: BTreeSet<String>,
     pub detached: ScheduledCall,
     pub cleanup: ScheduledCall,
@@ -40,10 +63,11 @@ pub struct Results {
     pub named_slots: String,
     pub return_statement: String,
     pub expression_list: String,
-    pub numeric_default: String,
-    pub boolean_default: String,
-    pub string_default: String,
-    pub null_default: String,
+    /// Omit a type when its slot has no guaranteed initial value.
+    #[serde(default)]
+    pub defaults: BTreeMap<TypeKind, String>,
+    pub dynamic_sequence_default: Option<String>,
+    pub channel_default: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

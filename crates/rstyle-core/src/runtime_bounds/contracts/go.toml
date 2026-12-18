@@ -12,6 +12,20 @@ schema = "rstyle.library-contracts/1"
 namespace = "go"
 
 [scalar]
+rules = [
+    "zero_initialization",
+    "shared_maps_with_zero_default",
+    "boxed_method_sets",
+    "implicit_receiver_adjustment",
+    "implicit_slot_returns",
+    "closable_fifo_channels",
+    "array_copies_and_slice_views",
+    "byte_addressed_views",
+    "utf8_text_conversions",
+    "field_tags_affect_identity",
+    "unevaluated_constant_extents",
+    "unevaluated_constant_layouts",
+]
 true_constant = "go:true"
 false_constant = "go:false"
 unary_plus = "go:plus"
@@ -23,7 +37,6 @@ slice_bounds = "go:slice-bounds"
 slice_roles = ["low", "high", "max"]
 ignored_field = "_"
 channel_directions = ["both", "send", "receive"]
-type_parameter_binding = "type_parameter"
 capacity = "go:cap"
 make = "go:make"
 new_variable = "go:new"
@@ -62,11 +75,17 @@ channel_types = "go:channel-types"
 spread_arguments = "go:spread-arguments"
 counted_loop_header = "for.header"
 named_results = "go:named-results"
-lexical_bindings = "go:lexical-bindings"
 primitive_aliases = { byte = "uint8", rune = "int32" }
 nil = "go:nil"
 minimum = "go:min"
 maximum = "go:max"
+
+[scalar.lexical_bindings]
+extension = "go:lexical-bindings"
+key_separator = ":"
+kind_field = "kind"
+type_field = "type"
+type_parameter = "type_parameter"
 
 [scalar.reflect]
 type_for = "go:reflect.TypeFor"
@@ -78,11 +97,22 @@ struct_tag = "go:reflect.StructTag"
 tags = "go:field-tags"
 tag_member = "Tag"
 
+[scalar.reflect.lookup]
+separator = " "
+assignment = ":"
+quote = '"'
+escape = '\'
+
 [flow]
 permanent_blocks = "go:permanent-blocks"
 blocking_reasons = ["nil_channel", "isolated_channel", "no_enabled_select_case"]
 
 [flow.calls]
+rules = [
+    "save_operands_at_registration", "split_tuple_results", "implicit_slot_returns",
+    "direct_cleanup_handlers", "fatal_detached_failure", "report_unhandled_payload",
+    "earliest_ready_initializer",
+]
 synchronous_calls = ["CallExpr", "PackageInit.call", "ProgramStart.call"]
 detached = { extension = "go:go", mode = "goroutine" }
 cleanup = { extension = "go:defer", mode = "defer" }
@@ -91,10 +121,20 @@ cleanup = { extension = "go:defer", mode = "defer" }
 named_slots = "go:named-results"
 return_statement = "ReturnStmt"
 expression_list = "ExprList"
-numeric_default = "0"
-boolean_default = "false"
-string_default = ""
-null_default = "nil"
+dynamic_sequence_default = "nil"
+channel_default = "nil"
+
+[flow.calls.results.defaults]
+integer = "0"
+float = "0"
+char = "0"
+bool = "false"
+string = ""
+interface = "nil"
+reference = "nil"
+pointer = "nil"
+map = "nil"
+function = "nil"
 
 [flow.calls.initialization]
 modifier = "go:package-initialization"
@@ -125,6 +165,10 @@ transparent_operations = ["go:print", "go:println"]
 "go:println" = { separator = " ", terminator = "\n" }
 
 [flow.communication]
+rules = [
+    "blocking_channels", "closed_send_panics", "closed_receive_drains_then_zero",
+    "fifo_delivery", "blocking_selection", "lexical_effects",
+]
 channel_types = "go:channel-types"
 channel_operands = "go:channel-operands"
 channel_availability = "go:channel-availability"
@@ -151,6 +195,12 @@ logical_or = "or"
 dereference = "deref"
 
 [flow.iteration]
+rules = [
+    "zero_based_count", "utf8_byte_offsets", "indexed_sequences", "fixed_sequence_references",
+    "unordered_map_pairs", "live_map_updates", "null_collections_are_empty", "channel_receives",
+    "binding_lifetimes", "stop_on_false_with_reentry_panic", "boxed_type_equality",
+    "concrete_type_cases", "reference_is_pointer",
+]
 range_statement = "RangeStmt"
 omitted_pattern = "RangeStmt.range"
 max_yield_arity = 2
@@ -178,6 +228,12 @@ conversion = "CallExpr.conversion"
 statement_wrapper = "Stmt"
 equal = "eq"
 unequal = "ne"
+
+[flow.iteration.member_relations]
+equal = "equal"
+unequal = "unequal"
+incomparable = "incomparable"
+unknown = "unknown"
 
 [[allocation]]
 basis = "The built-in allocator creates a fresh native slice header and backing storage with exactly the requested length; replacing an element invokes no setter and leaves the header's length unchanged. The type operand is static; length evaluation and allocation costs remain separate."

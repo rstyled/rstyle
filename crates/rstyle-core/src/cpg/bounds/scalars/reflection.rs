@@ -2,6 +2,7 @@
 //! Unknown tag syntax, missing metadata and a nonstandard receiver stay unknown.
 use super::{DefinitionKind, Node, NodeKind, Scalar, TypeKind, Walk};
 use crate::cpg::model::{Definition, Dispatch, Type};
+use crate::runtime_bounds::contracts::QuotedAttributes;
 
 impl<'a> Walk<'_, '_, 'a> {
     pub(super) fn standard_type(&self, ty: &Type, operation: &str) -> bool {
@@ -20,6 +21,8 @@ impl<'a> Walk<'_, '_, 'a> {
         if at.definition != bt.definition {
             return Some(false);
         }
+        self.profile
+            .require(super::ScalarRule::FieldTagsAffectIdentity)?;
         let tags = self.facts.tables.extension(&self.profile.reflect.tags)?;
         (tags.get(a)? != tags.get(b)?).then_some(false)
     }
@@ -97,7 +100,8 @@ impl<'a> Walk<'_, '_, 'a> {
         let Scalar::Text(key) = self.value(self.child(node, 1)?, depth)? else {
             return None;
         };
-        Some(Scalar::Text(tag_get(&tag, &key)?.to_vec()))
+        let syntax = self.profile.reflect.lookup.as_ref()?;
+        Some(Scalar::Text(tag_get(syntax, &tag, &key)?.to_vec()))
     }
 
     fn metadata_field(&self, id: &str, index: usize) -> Option<Scalar> {
@@ -130,13 +134,23 @@ impl<'a> Walk<'_, '_, 'a> {
     }
 }
 
-// Follow unescaped name and quoted-value pairs.
-// An escape requires the producer’s string decoding rules, and malformed tags have unspecified Get results.
-fn tag_get<'a>(mut bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+// The frontend supplies a single-byte grammar and the lookup policy. Escapes
+// require producer-specific decoding, so an escaped or malformed field is unknown.
+fn tag_get<'a>(syntax: &QuotedAttributes, mut bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     std::str::from_utf8(bytes).ok()?;
+    let delimiters = [
+        syntax.separator,
+        syntax.assignment,
+        syntax.quote,
+        syntax.escape,
+    ];
+    if !delimiters.iter().all(char::is_ascii) {
+        return None;
+    }
+    let [separator, assignment, quote, escape] = delimiters.map(|c| c as u8);
     let mut found = None;
     loop {
-        while bytes.first() == Some(&b' ') {
+        while bytes.first() == Some(&separator) {
             bytes = &bytes[1..]
         }
         if bytes.is_empty() {
@@ -144,16 +158,16 @@ fn tag_get<'a>(mut bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
         }
         let n = bytes
             .iter()
-            .position(|b| *b <= b' ' || matches!(b, b':' | b'"' | 0x7f))?;
+            .position(|b| b.is_ascii_control() || [separator, assignment, quote].contains(b))?;
         let name = &bytes[..n];
-        if name.is_empty() || !bytes[n..].starts_with(b":\"") {
+        if name.is_empty() || !bytes[n..].starts_with(&[assignment, quote]) {
             return None;
         }
         let value = &bytes[n + 2..];
         let end = value
             .iter()
-            .position(|b| *b < b' ' || matches!(b, b'"' | b'\\'))?;
-        if value[end] != b'"' {
+            .position(|b| *b < 0x20 || *b == quote || *b == escape)?;
+        if value[end] != quote {
             return None;
         }
         if name == key && found.is_none() {
@@ -190,10 +204,31 @@ mod tests {
 
     #[test]
     fn only_known_well_formed_tags_yield_a_field_value() {
-        assert_eq!(tag_get(br#"k:"ab" k:"cd""#, b"k"), Some(&b"ab"[..]));
-        assert_eq!(tag_get(br#"k:"ab""#, b"absent"), Some(&b""[..]));
-        assert_eq!(tag_get(br#"k:"ab" bad:"#, b"k"), None);
-        assert_eq!(tag_get(br#"k:"a\t""#, b"k"), None);
+        let syntax = crate::cpg::test_captures::scalars()
+            .reflect
+            .lookup
+            .as_ref()
+            .unwrap();
+        assert_eq!(tag_get(syntax, br#"k:"ab" k:"cd""#, b"k"), Some(&b"ab"[..]));
+        assert_eq!(tag_get(syntax, br#"k:"ab""#, b"absent"), Some(&b""[..]));
+        assert_eq!(tag_get(syntax, br#"k:"ab" bad:"#, b"k"), None);
+        assert_eq!(tag_get(syntax, br#"k:"a\t""#, b"k"), None);
+    }
+
+    #[test]
+    fn the_lookup_contract_supplies_the_grammar() {
+        let mut syntax = super::QuotedAttributes {
+            separator: ';',
+            assignment: '=',
+            quote: '\'',
+            escape: '~',
+        };
+        let text = b"left='one';right='two'";
+        assert_eq!(tag_get(&syntax, text, b"right"), Some(&b"two"[..]));
+        assert_eq!(tag_get(&syntax, b"left='o~ne'", b"left"), None);
+        assert_eq!(tag_get(&syntax, br#"left:"one""#, b"left"), None);
+        syntax.separator = '↪';
+        assert_eq!(tag_get(&syntax, text, b"left"), None);
     }
 
     #[test]
