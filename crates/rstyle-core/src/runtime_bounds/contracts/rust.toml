@@ -32,6 +32,7 @@ operators = [
     "eq", "ne", "lt", "le", "gt", "ge", "and", "or",
 ]
 projections = ["tuple_field", "array_index", "array_repeat"]
+local_bindings = true
 casts = ["integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char"]
 
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.

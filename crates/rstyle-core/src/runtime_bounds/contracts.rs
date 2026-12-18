@@ -237,6 +237,9 @@ pub struct PureExpressions {
     pub types: std::collections::BTreeSet<String>,
     pub operators: std::collections::BTreeSet<String>,
     pub casts: std::collections::BTreeSet<String>,
+    /// Block declarations bind evaluated values to lexical symbols in order.
+    #[serde(default)]
+    pub local_bindings: bool,
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,

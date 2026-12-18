@@ -2,6 +2,7 @@
 //! Only publish the root. A statically reducible operand can still be skipped
 //! by short circuiting. Never infer that the skipped node executed.
 
+mod locals;
 mod projections;
 
 use super::operations::{compare, integers, narrow};
@@ -17,9 +18,11 @@ enum Kind {
     Int(Integer),
 }
 
+#[derive(Clone)]
 struct Evaluator<'b, 'f, 'a> {
     facts: &'b Facts<'f, 'a>,
     profile: &'b PureExpressions,
+    locals: std::collections::BTreeMap<String, Scalar>,
 }
 
 pub(in crate::cpg::bounds) fn result(
@@ -27,7 +30,11 @@ pub(in crate::cpg::bounds) fn result(
     profile: &PureExpressions,
 ) -> Option<(String, ExactValue)> {
     let root = facts.body.root().ok()?;
-    let eval = Evaluator { facts, profile };
+    let eval = Evaluator {
+        facts,
+        profile,
+        locals: Default::default(),
+    };
     let exact = match (eval.kind(root)?, eval.value(root, 32)?) {
         (Kind::Bool, Scalar::Bool(b)) => ExactValue::Boolean(b),
         (Kind::Int(_), Scalar::Int(i)) => ExactValue::Integer(i.to_string()),
@@ -41,7 +48,7 @@ impl Evaluator<'_, '_, '_> {
         let ty = self.facts.ty(node)?;
         if !self.profile.types.contains(ty.key.as_ref()?)
             || self.facts.adjusted_of(node)
-            || self.facts.reference(node).is_some()
+            || (node.kind != NodeKind::Identifier && self.facts.reference(node).is_some())
             || node.synthetic
             || node.label.is_some()
             || node.definition.is_some()
@@ -77,6 +84,8 @@ impl Evaluator<'_, '_, '_> {
                 self.value(child(tail)?, depth)?
             }
             (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self.projection(node, depth)?,
+            (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
+            (NodeKind::Identifier, []) => self.read(node)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
