@@ -39,14 +39,14 @@ impl EmitLayers {
     pub const VALUE_FLOWS: u16 = 1 << 9;
     pub const CALLBACKS: u16 = 1 << 10;
     pub const CFG: u16 = 1 << 11;
-    const ALL_BITS: u16 = (1 << 12) - 1;
-    const KEPT_BITS: u16 = Self::FN_DEF
-        | Self::FN_DETAILS
-        | Self::PDG
-        | Self::FLOW_DATA
-        | Self::FLOW_CTRL
-        | Self::RESULTS
-        | Self::VALUE_FLOWS;
+    pub const FLOW_ORDER: u16 = 1 << 12;
+    pub const SYNTAX: u16 = 1 << 13;
+    pub const CALL_NODES: u16 = 1 << 14;
+    const ALL_BITS: u16 = (1 << 15) - 1;
+    pub(crate) const DERIVED_FLOW: u16 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
+    pub(crate) const RECORD_FLOW: u16 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
+    const KEPT_BITS: u16 = Self::FN_DEF | Self::FN_DETAILS | Self::PDG | Self::RECORD_FLOW;
+    const NEEDS_RECORDS: u16 = Self::KEPT_BITS | Self::WRITES | Self::CALL_NODES;
 
     pub const fn all() -> Self {
         Self(Self::ALL_BITS)
@@ -96,7 +96,7 @@ impl EmitLayers {
             layers |= Self::PDG;
         }
         if demand.flow {
-            layers |= Self::FLOW_DATA | Self::FLOW_CTRL;
+            layers |= Self::DERIVED_FLOW;
         }
         if demand.defects {
             layers |= Self::RESULTS | Self::VALUE_FLOWS;
@@ -109,8 +109,8 @@ impl EmitLayers {
             values: false,
             graphs: self.has(Self::PDG),
             bounds: false,
-            flow: self.has(Self::FLOW_DATA | Self::FLOW_CTRL | Self::WRITES),
-            defects: self.has(Self::WRITES | Self::RESULTS | Self::VALUE_FLOWS),
+            flow: self.has(Self::DERIVED_FLOW | Self::WRITES),
+            defects: self.has(Self::WRITES | Self::RESULTS | Self::VALUE_FLOWS | Self::CALL_NODES),
         }
     }
 }
@@ -187,9 +187,18 @@ define_relations! {
         PdgEdge("pdg_edge", "(FnId, FromIdx, ToIdx, Kind, ArgPos)", EmitLayers::PDG),
         PlaceAccess("place_access", "(FnId, NodeId, RootName, Path, Access, Mode, Escapes, Line)", EmitLayers::CPG_CFG),
         CallRef("call_ref", "(FnId, NodeId, Target, Dispatch, Status, CallsBack, Line)", EmitLayers::CPG_CFG),
+        Operator("operator", "(FnId, NodeId, Op)", EmitLayers::SYNTAX),
+        Operand("operand", "(FnId, NodeId, Position, ChildNode) — zero-based", EmitLayers::SYNTAX),
+        BranchCondition("branch_condition", "(FnId, BranchNode, ConditionNode)", EmitLayers::SYNTAX),
+        BranchTaken("branch_taken", "(FnId, BranchNode, TargetNode, Truth) — true = 1, false = 0", EmitLayers::SYNTAX),
+        CallNode("call_node", "(FnId, CallIdx, NodeId) — joins flow_call to CPG nodes", EmitLayers::CALL_NODES),
+        CallArgument("call_argument", "(FnId, CallIdx, ArgPos, NodeId) — positions match flow_hop", EmitLayers::CALL_NODES),
         CpgNode("cpg_node", "(FnId, NodeId, Kind, OriginalKind, Line)", EmitLayers::CPG_CFG),
     }
     flow {
+        FlowIdom("flow_idom", "(FnId, Dominator, NodeId) — immediate, excludes entry", EmitLayers::FLOW_ORDER),
+        FlowIpdom("flow_ipdom", "(FnId, PostDominator, NodeId) — immediate, excludes virtual exit", EmitLayers::FLOW_ORDER),
+        FlowExecution("flow_execution", "(FnId, Before, After) — nearest required predecessor operation", EmitLayers::FLOW_ORDER),
         FlowDefUse("flow_def_use", "(FnId, WriteNode, ReadNode, Symbol, Approx)", EmitLayers::FLOW_DATA),
         FlowCtrlDep("flow_ctrl_dep", "(FnId, BranchNode, TargetNode, Kind)", EmitLayers::FLOW_CTRL),
         FlowLoop("flow_loop", "(FnId, HeadNode, MemberNode)", EmitLayers::FLOW_CTRL),
@@ -349,17 +358,7 @@ pub fn emit_documents_with_layers(
     if layers.has(EmitLayers::VALUE_FLOWS) {
         crate::emit_flow::emit_taint_contracts(&mut emitter);
     }
-    let needs_records = layers.has(
-        EmitLayers::FN_DEF
-            | EmitLayers::FN_DETAILS
-            | EmitLayers::PDG
-            | EmitLayers::FLOW_DATA
-            | EmitLayers::FLOW_CTRL
-            | EmitLayers::WRITES
-            | EmitLayers::RESULTS
-            | EmitLayers::VALUE_FLOWS,
-    );
-    let derived = if needs_records {
+    let derived = if layers.has(EmitLayers::NEEDS_RECORDS) {
         crate::emit_flow::derive_records_parallel(documents, layers.demand())
     } else {
         documents.iter().map(|_| Ok(Vec::new())).collect()
@@ -373,6 +372,9 @@ pub fn emit_documents_with_layers(
             .as_ref()
             .ok_or_else(|| "The document has no unit".to_owned())?;
         functions_loaded += emit_document(&mut emitter, doc, (unit, &records), layers);
+        if layers.has(EmitLayers::CALL_NODES) {
+            crate::emit_calls::emit_calls(&mut emitter, unit, &doc.producer, &records)?;
+        }
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
@@ -437,7 +439,7 @@ fn emit_unit_cpg_and_flow(
 ) {
     let need_cpg = layers.has(EmitLayers::CPG_CFG);
     let need_cb = layers.has(EmitLayers::CALLBACKS) && unit_has_callbacks(unit);
-    let need_cfg = layers.has(EmitLayers::CFG);
+    let need_cfg = layers.has(EmitLayers::CFG | EmitLayers::SYNTAX);
     let need_lines = need_cpg || need_cb || layers.has(EmitLayers::WRITES);
     let lines = need_lines.then(|| LineTable::new(unit));
     let defs: HashMap<&str, &Definition> = if need_lines || need_cfg {
@@ -449,20 +451,14 @@ fn emit_unit_cpg_and_flow(
         HashMap::new()
     };
     if need_cfg {
-        emit_unit_cfg(emitter, unit, &defs);
+        emit_unit_cfg(emitter, unit, &defs, layers);
     }
     if let Some(lines) = lines.as_ref()
         && (need_cpg || need_cb)
     {
         emit_unit_functions(emitter, unit, (&defs, lines), layers);
     }
-    if layers.has(
-        EmitLayers::FLOW_DATA
-            | EmitLayers::FLOW_CTRL
-            | EmitLayers::WRITES
-            | EmitLayers::RESULTS
-            | EmitLayers::VALUE_FLOWS,
-    ) {
+    if layers.has(EmitLayers::RECORD_FLOW | EmitLayers::WRITES) {
         crate::emit_flow::emit_document_flow(
             emitter,
             (unit, records),
@@ -472,12 +468,22 @@ fn emit_unit_cpg_and_flow(
     }
 }
 
-fn emit_unit_cfg(emitter: &mut Emitter, unit: &Unit, defs: &HashMap<&str, &Definition>) {
+fn emit_unit_cfg(
+    emitter: &mut Emitter,
+    unit: &Unit,
+    defs: &HashMap<&str, &Definition>,
+    layers: EmitLayers,
+) {
     for function in unit.functions.as_deref().unwrap_or_default() {
         let fn_id = defs
             .get(function.definition.as_str())
             .map_or(function.name.as_str(), |d| d.stable_identity.as_str());
-        emit_function_cfg(emitter, fn_id, function);
+        if layers.has(EmitLayers::CFG) {
+            emit_function_cfg(emitter, fn_id, function);
+        }
+        if layers.has(EmitLayers::SYNTAX) {
+            crate::emit_syntax::emit_syntax(emitter, fn_id, function);
+        }
     }
 }
 

@@ -766,6 +766,7 @@ mod tests {
             crate::IGNORED_RESULT_DL,
             "pdg_node(F, N, K, _, _, _)",
             "flow_ctrl_dep(F, A, B, C)",
+            "dominates(F, A, B)",
         ] {
             let error =
                 CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[query])
@@ -780,6 +781,40 @@ mod tests {
             CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &functions).unwrap();
         fs::remove_dir_all(store).unwrap();
         assert_eq!(rows(&basic, functions[0]), rows(&direct_fns, functions[0]));
+    }
+
+    #[test]
+    fn flow_only_packs_keep_order_but_refuse_document_joins() {
+        let demand = rstyle_core::cpg::records::Demand {
+            flow: true,
+            ..Default::default()
+        };
+        let (store, manifest) = taint_store("order", demand);
+        let load = |query| CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[query]);
+        let path = fixture("taint-go.cpg.json");
+        for query in [
+            "dominates(F, A, B)",
+            "post_dominates(F, A, B)",
+            "must_precede(F, A, B)",
+        ] {
+            let cached = load(query).unwrap();
+            let direct = CpgEngine::from_paths_for_query(&[&path], query).unwrap();
+            let result = cached.run(query).unwrap();
+            assert!(!result.tables[0].rows.is_empty());
+            assert_eq!(
+                result.tables[0].rows,
+                direct.run(query).unwrap().tables[0].rows
+            );
+        }
+        for query in [
+            "branch_condition(F, B, P)",
+            "operand(F, A, I, B)",
+            "call_node(F, I, N)",
+        ] {
+            let error = load(query).err().unwrap();
+            assert!(error.contains("pass the run's manifest"), "{error}");
+        }
+        fs::remove_dir_all(store).unwrap();
     }
 
     #[test]

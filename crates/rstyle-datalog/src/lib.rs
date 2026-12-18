@@ -1,7 +1,9 @@
 //! Prototype Datalog query engine over Rstyle `compat.cpg` documents.
 
 pub mod emit;
+mod emit_calls;
 pub mod emit_flow;
+mod emit_syntax;
 mod emit_writes;
 pub mod engine;
 pub mod rules;

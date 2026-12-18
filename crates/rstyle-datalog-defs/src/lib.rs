@@ -65,12 +65,23 @@ call_under_branch(Fn, BranchLine, Callee, CallLine) :-
 pub const STDLIB_RSFACT_DL: &str = stdlib_rsfact!();
 
 /// Full standard derived Datalog rules over `compat.cpg` documents (extends [`STDLIB_RSFACT_DL`]
-/// with `callback_edge` and intra-procedural CFG reachability/loops).
+/// with callbacks, control-flow reachability, loops and execution order).
 pub const STDLIB_FULL_DL: &str = concat!(
     stdlib_rsfact!(),
     r#"
 % Resolved higher-order callback edges (document-level).
 calls_direct(Caller, Callee) :- callback_edge(Caller, _, Callee, _).
+
+% Strict transitive closures. The core stores each tree as node -> parent.
+% The public relations put the dominator or earlier operation first.
+dominates(Fn, A, B) :- flow_idom(Fn, A, B).
+dominates(Fn, A, C) :- flow_idom(Fn, A, B), dominates(Fn, B, C).
+
+post_dominates(Fn, A, B) :- flow_ipdom(Fn, A, B).
+post_dominates(Fn, A, C) :- flow_ipdom(Fn, A, B), post_dominates(Fn, B, C).
+
+must_precede(Fn, A, B) :- flow_execution(Fn, A, B).
+must_precede(Fn, A, C) :- flow_execution(Fn, A, B), must_precede(Fn, B, C).
 
 % Intra-procedural CFG reachability.
 cfg_reaches(Fn, A, B) :-

@@ -9,7 +9,7 @@ use super::super::model::{
     Access, AccessMode, Definition, DefinitionKind, Node, NodeKind, RefStatus, Scope, TargetKind,
     Type, TypeKind,
 };
-use super::super::tree::{self, Argument, Tables};
+use super::super::tree::{self, Argument, Body, Tables};
 use super::Reading;
 use super::ignored_result::{declared_callee, returns_its_receiver};
 use crate::paths::strip_generics;
@@ -153,12 +153,6 @@ fn carries_no_text(ty: Option<&str>, reading: &Reading<'_>) -> bool {
     false
 }
 
-/// The calling convention both sides of a contract use: a receiver is 0, and otherwise the first
-/// argument is, after the callee. An argument is numbered by the parameter it binds to.
-fn operands<'a>(reading: &Reading<'a>, call: &Node) -> Result<Vec<Argument<'a>>, String> {
-    reading.body.arguments(call)
-}
-
 /// Each argument with a position, by it.
 fn placed<'o, 'a>(operands: &'o [Argument<'a>]) -> impl Iterator<Item = (usize, &'a Node)> + 'o {
     operands
@@ -279,7 +273,7 @@ impl<'a> Graph<'a> {
 
     /// A store at a map's key is where the key ends, as an argument to a call named `map key`.
     fn add_map_store(&mut self, node: &'a Node) -> Result<(), String> {
-        if let Some((index, key)) = map_store(self.reading, node)? {
+        if let Some((index, key)) = map_store(&self.reading.body, self.reading.tables, node)? {
             self.arguments
                 .insert(&index.id, vec![(Some(0), None, key.id.as_str())]);
         }
@@ -312,7 +306,7 @@ impl<'a> Graph<'a> {
     /// A call is where a step ends. What it's handed that it can write is where its value goes as
     /// well as its result: `b.WriteString(x)` leaves `x` in `b`.
     fn add_call(&mut self, node: &'a Node) -> Result<(), String> {
-        let operands = operands(self.reading, node)?;
+        let operands = self.reading.body.arguments(node)?;
         let mut written = Vec::new();
         for argument in &operands {
             written.extend(self.written_through(argument.value)?);
@@ -607,9 +601,9 @@ fn flow_call(
     reading: &Reading<'_>,
     node: &Node,
     definition: &Definition,
+    operands: &[Argument<'_>],
 ) -> Result<FlowCall, String> {
-    let operands = operands(reading, node)?;
-    let literals = placed(&operands)
+    let literals = placed(operands)
         .filter_map(|(at, passed)| Some((at, literal_text(passed)?)))
         .collect();
     let named = operands.iter().filter_map(named_literal).collect();
@@ -629,17 +623,18 @@ fn flow_call(
         line: tree::line(reading.sources, node)?,
         literals,
         named,
-        lists: lists_of(reading, &operands)?,
-        strings: strings_of(reading, &operands),
+        lists: lists_of(reading, operands)?,
+        strings: strings_of(reading, operands),
     })
 }
 
 /// The library variable a node reads, as `os.environ` is one.
 fn library_variable<'r>(
-    reading: &Reading<'r>,
+    body: &Body<'r>,
+    tables: &Tables<'r>,
     node: &Node,
 ) -> Result<Option<&'r Definition>, String> {
-    let reference = reading.body.reference(&node.id);
+    let reference = body.reference(&node.id);
     let resolved = reference.filter(|it| it.status == RefStatus::Resolved);
     let target = resolved.and_then(|it| it.target.as_ref());
     let defined = target.filter(|it| it.kind == TargetKind::Definition);
@@ -647,7 +642,7 @@ fn library_variable<'r>(
         return Ok(None);
     };
 
-    let definition = reading.tables.definition(id)?;
+    let definition = tables.definition(id)?;
     let variable = definition.kind == DefinitionKind::Static && definition.scope == Scope::Library;
     Ok(variable.then_some(definition))
 }
@@ -671,52 +666,36 @@ fn variable_read(
     })
 }
 
-/// What a node starts or ends a flow as: a call, or a read of a library's variable.
-fn flow_call_at(reading: &Reading<'_>, node: &Node) -> Result<Option<FlowCall>, String> {
-    if node.kind == NodeKind::Call {
-        let Some(definition) = declared_callee(reading, node)? else {
-            return Ok(None);
-        };
-        return flow_call(reading, node, definition).map(Some);
-    }
-    let Some(definition) = library_variable(reading, node)? else {
-        return Ok(None);
-    };
-    variable_read(reading, node, definition).map(Some)
-}
-
 /// What a store at a map's key is called, as a sink names it. No function can be.
 pub const MAP_KEY: &str = "map key";
 
 /// Whether a node reads a binding of the function's own, which ends when the call does.
-fn is_local(reading: &Reading<'_>, node: &Node) -> bool {
-    let target = reading
-        .body
-        .reference(&node.id)
-        .and_then(|it| it.target.as_ref());
+fn is_local(body: &Body<'_>, node: &Node) -> bool {
+    let target = body.reference(&node.id).and_then(|it| it.target.as_ref());
     let symbol = target.filter(|it| it.kind == TargetKind::Symbol);
-    let symbol = symbol.and_then(|it| reading.body.symbol(it.id.as_deref()?).ok());
+    let symbol = symbol.and_then(|it| body.symbol(it.id.as_deref()?).ok());
     symbol.is_some_and(|it| it.kind == "local")
 }
 
 /// The index an assignment stores at, and its key, where what's indexed is a map that outlives
 /// the call, as a field, a parameter or a package's variable does: `m[k] = v`.
 fn map_store<'a>(
-    reading: &Reading<'a>,
+    body: &Body<'a>,
+    tables: &Tables<'a>,
     node: &Node,
 ) -> Result<Option<(&'a Node, &'a Node)>, String> {
     if node.kind != NodeKind::Assignment {
         return Ok(None);
     }
-    let children = reading.body.children(node)?;
+    let children = body.children(node)?;
     let index = children.first().copied();
     let Some(index) = index.filter(|it| it.kind == NodeKind::IndexAccess) else {
         return Ok(None);
     };
-    let operands = reading.body.children(index)?;
-    let map = operands.first().filter(|map| !is_local(reading, map));
+    let operands = body.children(index)?;
+    let map = operands.first().filter(|map| !is_local(body, map));
     let ty = map.and_then(|map| map.ty.as_deref());
-    let is_map = ty.and_then(|id| reading.tables.ty(id).ok());
+    let is_map = ty.and_then(|id| tables.ty(id).ok());
     let is_map = is_map.is_some_and(|ty| ty.kind == TypeKind::Map);
     Ok(operands.get(1).filter(|_| is_map).map(|&key| (index, key)))
 }
@@ -736,23 +715,69 @@ fn map_key_store(reading: &Reading<'_>, index: &Node) -> Result<FlowCall, String
     })
 }
 
-/// Each call that can start or end a flow, each read of a library's variable, and each store at a
-/// map's key, by its node.
+/// A call's place in the document, including the operations modeled as calls.
+pub struct CallSite<'a> {
+    pub node: &'a Node,
+    pub arguments: Vec<Argument<'a>>,
+    kind: SiteKind<'a>,
+}
+
+enum SiteKind<'a> {
+    Call(&'a Definition),
+    Variable(&'a Definition),
+    MapKey,
+}
+
+/// The sites in exactly the order of [ValueFlows::calls]. A library variable is read at its
+/// reference, and a map store takes its key as argument zero at the index expression.
+pub fn call_sites<'a>(body: &Body<'a>, tables: &Tables<'a>) -> Result<Vec<CallSite<'a>>, String> {
+    let mut sites = Vec::new();
+    for node in &body.function.nodes {
+        if node.kind == NodeKind::Call {
+            if let Some(callee) = declared_callee(body, tables, node)? {
+                sites.push(CallSite {
+                    node,
+                    arguments: body.arguments(node)?,
+                    kind: SiteKind::Call(callee),
+                });
+            }
+        } else if let Some(variable) = library_variable(body, tables, node)? {
+            sites.push(CallSite {
+                node,
+                arguments: Vec::new(),
+                kind: SiteKind::Variable(variable),
+            });
+        }
+        if let Some((index, key)) = map_store(body, tables, node)? {
+            sites.push(CallSite {
+                node: index,
+                arguments: vec![Argument {
+                    node: key,
+                    value: key,
+                    position: Some(0),
+                    parameter: None,
+                }],
+                kind: SiteKind::MapKey,
+            });
+        }
+    }
+    Ok(sites)
+}
+
 fn flow_calls<'a>(
     reading: &Reading<'a>,
 ) -> Result<(Vec<FlowCall>, HashMap<&'a str, usize>), String> {
     let mut calls = Vec::new();
     let mut positions = HashMap::new();
 
-    for node in &reading.function.nodes {
-        if let Some(call) = flow_call_at(reading, node)? {
-            positions.insert(node.id.as_str(), calls.len());
-            calls.push(call);
-        }
-        if let Some((index, _)) = map_store(reading, node)? {
-            positions.insert(index.id.as_str(), calls.len());
-            calls.push(map_key_store(reading, index)?);
-        }
+    for site in call_sites(&reading.body, reading.tables)? {
+        let call = match site.kind {
+            SiteKind::Call(callee) => flow_call(reading, site.node, callee, &site.arguments)?,
+            SiteKind::Variable(variable) => variable_read(reading, site.node, variable)?,
+            SiteKind::MapKey => map_key_store(reading, site.node)?,
+        };
+        positions.insert(site.node.id.as_str(), calls.len());
+        calls.push(call);
     }
     Ok((calls, positions))
 }
