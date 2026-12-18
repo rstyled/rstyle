@@ -3,6 +3,10 @@ name = "rstyle-core"
 version.workspace = true
 edition.workspace = true
 
+[[test]]
+name = "frontend_contracts"
+path = "../../tests/frontends/contracts.rs"
+
 [dependencies]
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }

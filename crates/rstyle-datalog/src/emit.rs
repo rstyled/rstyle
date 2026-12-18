@@ -106,6 +106,7 @@ impl EmitLayers {
 
     pub(crate) fn demand(self) -> Demand {
         Demand {
+            values: false,
             graphs: self.has(Self::PDG),
             bounds: false,
             flow: self.has(Self::FLOW_DATA | Self::FLOW_CTRL | Self::WRITES),

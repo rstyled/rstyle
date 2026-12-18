@@ -6,6 +6,35 @@ mod late;
 mod results;
 pub use late::written_late;
 pub use results::ResultEdge;
+mod package_init;
+pub(crate) use package_init::attach as attach_package_readiness;
+mod call_returns;
+pub(crate) use call_returns::attach as attach_call_returns;
+mod output;
+pub(crate) use output::attach as attach_output;
+mod aggregate_equality;
+pub(crate) use aggregate_equality::attach as attach_aggregate_equality;
+mod generic_equality;
+pub(crate) use generic_equality::attach as attach_generic_equality;
+mod channel_buffers;
+mod channels;
+pub(crate) use channels::attach as attach_channels;
+mod evaluation_order;
+pub(crate) use evaluation_order::attach as attach_evaluation_order;
+mod call_frames;
+pub(crate) use call_frames::attach as attach_call_frames;
+mod iterator_calls;
+pub(crate) use iterator_calls::attach as attach_iterator_calls;
+mod panics;
+pub(crate) use panics::attach as attach_panic_paths;
+mod selects;
+pub(crate) use selects::attach as attach_select_cases;
+mod iteration_storage;
+mod map_updates;
+mod range_items;
+mod type_switch;
+pub(crate) use range_items::attach as attach_range_items;
+pub(crate) use type_switch::attach as attach_type_switches;
 
 use super::model::{
     AccessMode, CfgEdge, ClosureFlow, Coverage, Declarations, Exit, Function, NodeKind, Origin,
@@ -224,6 +253,11 @@ impl<'f> Flow<'f> {
             entry,
             exits,
         })
+    }
+
+    /// Source IDs reached by this flow, including immediate children of the entry.
+    fn reached(&self) -> HashSet<&'f str> {
+        self.order().into_iter().map(|v| self.id(v)).collect()
     }
 
     pub fn id(&self, vertex: Vertex) -> &'f str {
@@ -731,7 +765,7 @@ fn fixed_point(
 }
 
 /// How far a function's derived graph can be relied on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     /// Follows from what the frontend recorded.
@@ -739,6 +773,7 @@ pub enum Standing {
     /// Holds except where `reasons` say the recorded facts stop short.
     Approximated,
     /// The frontend records too little to say; coverage can make it known.
+    #[default]
     Unknown,
 }
 
@@ -773,8 +808,68 @@ pub struct ExecutionEdge {
 }
 
 /// A function's derived flow facts, in terms of the node IDs of its document.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Derived {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_readiness: Option<package_init::Readiness>,
+    /// Reachable returns at the program boundary and their effect on pending asynchronous calls.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub program_return_exits: BTreeMap<String, String>,
+    /// Asynchronous registrations with a forced unhandled panic from their entry function.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub async_panics: BTreeMap<String, panics::PanicPath>,
+    /// Forced panic sources and the reachable outcomes of unwinding this frame.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub panic_paths: BTreeMap<String, panics::PanicPath>,
+    /// Calls outside cleanup in which a direct handler cannot intercept an unwind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inactive_handlers: BTreeMap<String, Vec<String>>,
+    /// Language-guaranteed ordering of events within an operand expression.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub evaluation_orders: BTreeMap<String, evaluation_order::EvaluationOrder>,
+    /// Channel operations and their possible completion conditions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub communications: BTreeMap<String, channels::Communication>,
+    /// Channel length and capacity observations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channel_observations: BTreeMap<String, channels::Observation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub generic_comparisons: BTreeMap<String, generic_equality::Comparison>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aggregate_comparisons: BTreeMap<String, aggregate_equality::Comparison>,
+    /// Eligible communication alternatives and ordered receive destinations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub select_cases: BTreeMap<String, selects::Selection>,
+    /// Function-range callback argument transport and legal continuations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub range_callbacks: BTreeMap<String, iterator_calls::Callback>,
+    /// Deferred and asynchronous invocations, their saved operands and execution boundaries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scheduled_calls: BTreeMap<String, call_frames::Invocation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub output: BTreeMap<String, output::Output>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_returns: BTreeMap<String, call_returns::CallReturn>,
+    /// Result slots initialized on entry, and their explicit or implicit sources at return.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_slots: Vec<call_frames::ResultSlot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub return_sources: BTreeMap<String, Vec<call_frames::ResultSource>>,
+    /// Types and finite items offered by range iteration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub range_items: BTreeMap<String, range_items::RangeItems>,
+    /// Reachable operations with no successor because execution permanently blocks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub permanent_blocks: BTreeMap<String, String>,
+    /// Ordered concrete type-case matches for local static call sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_switches: Vec<type_switch::TypeSwitch>,
+    /// Counted loop declaration and renewal boundaries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iteration_phases: Vec<iteration_storage::IterationPhase>,
+    /// Address-taking and closure sites with a known loop binding lifetime.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iteration_storage: Vec<iteration_storage::IterationStorage>,
     pub standing: Standing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
@@ -804,18 +899,31 @@ pub struct Derived {
 impl Derived {
     fn unknown(reason: String) -> Self {
         Self {
-            standing: Standing::Unknown,
             reasons: vec![reason],
-            assumptions: Vec::new(),
-            dominators: BTreeMap::new(),
-            post_dominators: BTreeMap::new(),
-            data: None,
-            control: Vec::new(),
-            execution: Vec::new(),
-            results: Vec::new(),
-            loops: BTreeMap::new(),
-            closures: BTreeMap::new(),
+            ..Self::default()
         }
+    }
+}
+
+/// Apply a unit-level query to each separately executed flow, restricted to
+/// statements reachable from its own entry.
+fn each_reached<'f>(
+    function: &'f Function,
+    derived: &mut Derived,
+    mut apply: impl FnMut(&Flow<'f>, HashSet<&'f str>, &mut Derived),
+) {
+    if let Some(flow) = Flow::of(function) {
+        apply(&flow, flow.reached(), derived);
+    }
+    for closure in &function.cfg.closures {
+        let Some(flow) = Flow::of_closure(closure) else {
+            continue;
+        };
+        let Some(own) = derived.closures.get_mut(&closure.node) else {
+            continue;
+        };
+        let reached = flow.reached();
+        apply(&flow, reached, own);
     }
 }
 
@@ -1017,6 +1125,8 @@ fn derived_of(
     let read = (data.is_some(), capabilities, tables.wording());
     let mut reasons = limits((function, flow), read, (&aliased, &late));
     reasons.extend(too_large);
+    let (iteration_storage, iteration_phases) =
+        iteration_storage::derive(tables, function, flow, &dominators);
 
     Derived {
         standing: match reasons.is_empty() {
@@ -1034,8 +1144,11 @@ fn derived_of(
         control,
         execution: execution_edges(flow, &dominators),
         results: results::derive(function, flow, &dominators, &post),
+        iteration_storage,
+        iteration_phases,
         loops: loops(flow),
-        closures: BTreeMap::new(),
+        permanent_blocks: permanent_blocks(tables, function, flow),
+        ..Derived::default()
     }
 }
 
@@ -1156,6 +1269,34 @@ fn execution_edges(flow: &Flow<'_>, dominators: &Tree) -> Vec<ExecutionEdge> {
                 source: flow.id(source).to_owned(),
                 target: flow.id(vertex).to_owned(),
             })
+        })
+        .collect()
+}
+
+fn permanent_blocks(
+    tables: &Tables<'_>,
+    function: &Function,
+    flow: &Flow<'_>,
+) -> BTreeMap<String, String> {
+    let Some(profile) = tables.flow_profile() else {
+        return BTreeMap::new();
+    };
+    let Some(facts) = function
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get(&profile.permanent_blocks))
+        .and_then(|rows| rows.as_object())
+    else {
+        return BTreeMap::new();
+    };
+    facts
+        .iter()
+        .filter_map(|(id, why)| {
+            let node = flow.vertex(id)?;
+            let reason = why.as_str()?;
+            (flow.forward.successors[node].is_empty()
+                && profile.blocking_reasons.iter().any(|r| r == reason))
+            .then(|| (id.clone(), reason.to_owned()))
         })
         .collect()
 }

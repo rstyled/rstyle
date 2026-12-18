@@ -6,6 +6,7 @@ const ALL: Demand = Demand {
     graphs: true,
     bounds: true,
     flow: true,
+    values: false,
     defects: true,
 };
 
@@ -20,7 +21,7 @@ fn document(value: &Value) -> Document {
 fn keys(value: &Value) -> Vec<Option<String>> {
     let document = document(value);
     let unit = document.unit.as_ref().unwrap();
-    Keys::new(&document, unit, "scope").each(unit.functions.as_deref().unwrap())
+    Keys::new(&document, unit, "scope", ALL).each(unit.functions.as_deref().unwrap())
 }
 
 fn texts(records: &[Record]) -> Vec<String> {
@@ -160,7 +161,11 @@ fn another_build_or_demand_reads_none_of_them() {
         defects: false,
         ..ALL
     };
-    for (build, demand) in [("another", ALL), ("build", fewer)] {
+    let values = Demand {
+        values: true,
+        ..ALL
+    };
+    for (build, demand) in [("another", ALL), ("build", fewer), ("build", values)] {
         let other = FunctionFacts::new(store.path(), build, demand, false);
         let records = other.records(&document, None).unwrap();
         assert_eq!(
@@ -431,7 +436,7 @@ fn a_file_with_no_text_is_read_as_having_none() {
     let value = example();
     let document = document(&value);
     let unit = document.unit.as_ref().unwrap();
-    let keys = Keys::new(&document, unit, "scope");
+    let keys = Keys::new(&document, unit, "scope", ALL);
     assert!(
         keys.window("file:lib", None, (0, 1))
             .contains("has no content")
@@ -465,7 +470,7 @@ fn functions_that_share_an_identity_are_never_kept() {
     let document = layout::bundle(vec![unnamed]).unwrap();
     let unit = document.unit.as_ref().unwrap();
     let function = &unit.functions.as_deref().unwrap()[0];
-    assert_eq!(Keys::new(&document, unit, "scope").key(function), None);
+    assert_eq!(Keys::new(&document, unit, "scope", ALL).key(function), None);
 }
 
 #[test]
@@ -813,4 +818,56 @@ fn a_basic_query_releases_optional_analyses_without_changing_function_facts() {
         assert!(record.graph.is_none() && record.known_values.is_empty());
         assert!(record.signature_shapes.is_empty());
     }
+}
+
+#[test]
+fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
+    let before: Value = serde_json::from_str(crate::cpg::test_captures::FRAMES).unwrap();
+    let mut after = before.clone();
+    let functions = after["unit"]["functions"].as_array_mut().unwrap();
+    let callee = functions
+        .iter_mut()
+        .find(|f| f["name"] == "combine")
+        .unwrap();
+    let literal = callee["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["kind"] == "literal")
+        .unwrap();
+    literal["value"]["value"] = json!("2");
+    let key = |input: &Value, demand: Demand| {
+        let document = document(input);
+        let unit = document.unit.as_ref().unwrap();
+        let caller = unit
+            .functions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| f.name == "multi")
+            .unwrap();
+        Keys::new(&document, unit, "scope", demand)
+            .key(caller)
+            .unwrap()
+    };
+    for demand in [
+        Demand {
+            flow: true,
+            ..Default::default()
+        },
+        Demand {
+            values: true,
+            ..Default::default()
+        },
+        Demand {
+            bounds: true,
+            ..Default::default()
+        },
+    ] {
+        assert_ne!(key(&before, demand), key(&after, demand));
+    }
+    assert_eq!(
+        key(&before, Demand::default()),
+        key(&after, Demand::default())
+    );
 }

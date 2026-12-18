@@ -6,15 +6,23 @@
 //! The same files declare each operation's iteration and extent roles, so a frontend
 //! recognizes traversals by key instead of carrying its own method tables.
 mod allocation;
+mod call_roles;
+mod communication_roles;
 mod extension;
 mod invocation;
 mod iteration;
+mod iteration_roles;
 mod loops;
 mod ranges;
+mod scalar_rules;
 mod state;
 
 pub use allocation::{Allocation, Storage};
+pub use call_roles::{CallRoles, CallRule};
+pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
+pub use iteration_roles::{IterationRoles, IterationRule, MemberRelation};
+pub use scalar_rules::{QuotedAttributes, ScalarRule};
 pub use state::{StateArgument, StateCallbackFree};
 
 pub use extension::{Control, Extension, Implicit};
@@ -85,6 +93,8 @@ pub struct Contract {
 struct File {
     schema: String,
     namespace: String,
+    scalar: Option<ScalarProfile>,
+    flow: Option<FlowProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -121,10 +131,118 @@ struct Entry {
     operations: Vec<String>,
 }
 
+/// A frontend opting into fixed-width, two's-complement scalar evaluation supplies
+/// canonical operation keys. Division truncates toward zero, shifts do not mask their
+/// count, and string indices and lengths count bytes. Arithmetic also requires a
+/// unit that explicitly declares wrapping overflow.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScalarProfile {
+    #[serde(default)]
+    pub rules: std::collections::BTreeSet<ScalarRule>,
+    pub true_constant: String,
+    pub false_constant: String,
+    pub unary_plus: String,
+    pub byte_length: String,
+    pub byte_constants: String,
+    pub exact_integer_types: Vec<String>,
+    pub slice_expression: String,
+    pub slice_bounds: String,
+    /// Lower, upper and capacity operands, in the order they may occur.
+    pub slice_roles: [String; 3],
+    pub ignored_field: String,
+    pub channel_directions: Vec<String>,
+    pub capacity: String,
+    pub make: String,
+    pub new_variable: String,
+    pub unsafe_add: String,
+    pub unsafe_slice: String,
+    pub unsafe_slice_data: String,
+    pub unsafe_string: String,
+    pub unsafe_string_data: String,
+    pub arbitrary_pointee: String,
+    pub address_layouts: String,
+    pub reflect: ReflectionProfile,
+    pub constant_layout_queries: Vec<String>,
+    pub uintptr: String,
+    pub real_component: String,
+    pub imaginary_component: String,
+    pub complex_value: String,
+    pub type_assertion: String,
+    pub method_sets: String,
+    pub method_targets: String,
+    pub method_value: String,
+    pub interface_sets: String,
+    pub complex64: String,
+    pub complex128: String,
+    pub untyped_float: String,
+    pub not_a_number: String,
+    pub infinity: String,
+    pub sign_bit: String,
+    pub copy_sign: String,
+    pub append: String,
+    pub copy: String,
+    pub clear: String,
+    pub delete: String,
+    pub close: String,
+    pub send: String,
+    pub receive: String,
+    pub channel_types: String,
+    pub spread_arguments: String,
+    pub counted_loop_header: String,
+    pub named_results: String,
+    pub lexical_bindings: LexicalBindings,
+    pub primitive_aliases: BTreeMap<String, String>,
+    pub nil: String,
+    pub minimum: String,
+    pub maximum: String,
+}
+
+/// A declaration is keyed by its file ID, the separator, and the decimal
+/// start offset. The kind distinguishes type parameters from other bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LexicalBindings {
+    pub extension: String,
+    pub key_separator: String,
+    pub kind_field: String,
+    pub type_field: String,
+    pub type_parameter: String,
+}
+
+/// Standard reflection definitions and the frontend's raw per-field tag table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReflectionProfile {
+    pub lookup: Option<QuotedAttributes>,
+    pub type_for: String,
+    pub type_field: String,
+    pub tag_get: String,
+    pub type_object: String,
+    pub struct_field: String,
+    pub struct_tag: String,
+    pub tags: String,
+    pub tag_member: String,
+}
+
+/// Trusted roles for the optional extended flow analyses. The capture supplies
+/// evidence, never which interpretation of that evidence to use.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowProfile {
+    pub calls: CallRoles,
+    pub iteration: IterationRoles,
+    pub communication: CommunicationRoles,
+    pub permanent_blocks: String,
+    pub blocking_reasons: Vec<String>,
+}
+
 /// Contracts by namespaced operation key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contracts {
     operations: BTreeMap<String, Contract>,
+    scalar: BTreeMap<String, ScalarProfile>,
+    flow: BTreeMap<String, FlowProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -168,6 +286,14 @@ fn declare<'a, T: Clone>(
 }
 
 impl Contracts {
+    pub fn scalar(&self, namespace: &str) -> Option<&ScalarProfile> {
+        self.scalar.get(namespace)
+    }
+
+    pub fn flow(&self, namespace: &str) -> Option<&FlowProfile> {
+        self.flow.get(namespace)
+    }
+
     /// The contracts compiled into the engine.
     pub fn embedded() -> &'static Self {
         static CONTRACTS: OnceLock<Contracts> = OnceLock::new();
@@ -198,7 +324,29 @@ impl Contracts {
     fn extend(&mut self, text: &str) -> Result<(), String> {
         let file = File::parse(text)?;
 
+        self.extend_operations(&file)?;
+        self.extend_storage(&file)?;
+        self.extend_roles(&file)
+    }
+
+    fn extend_operations(&mut self, file: &File) -> Result<(), String> {
         let namespace = file.namespace.as_str();
+        if let Some(profile) = &file.scalar
+            && self
+                .scalar
+                .insert(namespace.into(), profile.clone())
+                .is_some()
+        {
+            return Err(format!("Duplicate scalar semantics for {namespace}"));
+        }
+        if let Some(profile) = &file.flow
+            && self
+                .flow
+                .insert(namespace.into(), profile.clone())
+                .is_some()
+        {
+            return Err(format!("Duplicate flow semantics for {namespace}"));
+        }
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {
                 steps: entry.steps.clone(),
@@ -206,9 +354,7 @@ impl Contracts {
             };
             Ok((&entry.operations[..], contract))
         });
-        declare(&mut self.operations, (namespace, "step"), steps)?;
-        self.extend_storage(&file)?;
-        self.extend_roles(&file)
+        declare(&mut self.operations, (namespace, "step"), steps)
     }
 
     fn extend_storage(&mut self, file: &File) -> Result<(), String> {
@@ -397,7 +543,7 @@ impl Contracts {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty()
+        self.operations.is_empty() && self.scalar.is_empty() && self.flow.is_empty()
     }
 }
 
@@ -407,6 +553,27 @@ mod tests {
 
     fn file(body: &str) -> String {
         format!("schema = \"{SCHEMA}\"\nnamespace = \"t\"\n{body}")
+    }
+
+    #[test]
+    fn semantics_require_an_unambiguous_contract() {
+        let profiles = EMBEDDED
+            .iter()
+            .find(|text| text.contains("[scalar]"))
+            .unwrap();
+        let mut data: toml::Table = toml::from_str(profiles).unwrap();
+        for role in ["scalar", "flow"] {
+            let profile = file(
+                &toml::to_string(&toml::Table::from_iter([(
+                    role.to_owned(),
+                    data.remove(role).unwrap(),
+                )]))
+                .unwrap(),
+            );
+            assert!(!Contracts::parse_all(&[&profile]).unwrap().is_empty());
+            let error = Contracts::parse_all(&[&profile, &profile]).unwrap_err();
+            assert_eq!(error, format!("Duplicate {role} semantics for t"));
+        }
     }
 
     #[test]

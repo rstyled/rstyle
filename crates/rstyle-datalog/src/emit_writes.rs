@@ -284,6 +284,7 @@ mod tests {
     const DEMAND: Demand = Demand {
         graphs: false,
         bounds: false,
+        values: false,
         flow: true,
         defects: true,
     };

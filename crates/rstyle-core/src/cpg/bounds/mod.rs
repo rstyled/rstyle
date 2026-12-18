@@ -21,6 +21,7 @@ mod loops;
 mod primitive;
 pub mod report;
 mod roles;
+mod scalars;
 mod writes;
 
 use super::model::{Node, NodeKind};
@@ -31,6 +32,32 @@ pub use canonical::canonical_bounds;
 use facts::Facts;
 use std::collections::BTreeMap;
 
+/// A primitive value established at the point an expression evaluates. Integers are
+/// decimal strings so consumers can read all target widths losslessly.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum ExactValue {
+    Integer(String),
+    Boolean(bool),
+    Bytes(Vec<u8>),
+}
+
+/// Facts keyed by expression node. An omitted expression has no established primitive value.
+pub fn exact_values(facts: &Facts<'_, '_>, arithmetic: Arithmetic) -> BTreeMap<String, ExactValue> {
+    scalars::known(facts, arithmetic)
+        .into_iter()
+        .filter_map(|(node, value)| {
+            let value = match value {
+                scalars::Scalar::Int(i) => ExactValue::Integer(i.to_string()),
+                scalars::Scalar::Bool(b) => ExactValue::Boolean(b),
+                scalars::Scalar::Text(bytes) => ExactValue::Bytes(bytes),
+                _ => return None,
+            };
+            Some((node.to_owned(), value))
+        })
+        .collect()
+}
+
 /// The runtime-bound program of one function.
 pub fn lower(facts: &Facts<'_, '_>, arithmetic: Arithmetic) -> Result<Input, String> {
     Collector::new(facts, arithmetic).collect()
@@ -39,6 +66,7 @@ pub fn lower(facts: &Facts<'_, '_>, arithmetic: Arithmetic) -> Result<Input, Str
 pub(crate) struct Collector<'f, 'b, 'a> {
     facts: &'f Facts<'b, 'a>,
     program: Program,
+    exact: BTreeMap<&'a str, scalars::Scalar>,
     /// A stable number for each symbol, standing in for the frontend's own.
     numbers: BTreeMap<&'a str, u32>,
     locals: BTreeMap<&'a str, u32>,
@@ -62,6 +90,7 @@ impl<'f, 'b, 'a> Collector<'f, 'b, 'a> {
         Self {
             facts,
             program: empty(arithmetic),
+            exact: scalars::known(facts, arithmetic),
             numbers: facts.symbol_numbers(),
             locals: BTreeMap::new(),
             loops: Vec::new(),

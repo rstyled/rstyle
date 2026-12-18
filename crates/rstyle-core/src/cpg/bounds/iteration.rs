@@ -191,7 +191,10 @@ impl<'a> Collector<'_, '_, 'a> {
     /// Each of the last three evaluates the source itself.
     fn counted(&self, head: &'a Node) -> Result<Option<Counted<'a>>, String> {
         if head.kind == NodeKind::Call {
-            return self.range_call(head);
+            let range = self.range_call(head)?;
+            if range.is_some() || !self.exact.contains_key(head.id.as_str()) {
+                return Ok(range);
+            }
         }
         let Some(ty) = self.facts.ty(head) else {
             return Ok(None);
@@ -375,4 +378,36 @@ pub(super) fn for_head<'a>(
     };
 
     Ok(Some(head))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpg::bounds::scalars::test_support::with_facts;
+    use crate::cpg::model::Document;
+    use crate::runtime_bounds::Arithmetic;
+
+    #[test]
+    fn a_call_with_an_exact_integer_result_counts_once_as_the_range_source() {
+        let bytes = crate::cpg::test_captures::METADATA;
+        let raw = zstd::decode_all(bytes).unwrap();
+        let doc: Document = serde_json::from_slice(&raw).unwrap();
+        with_facts(&doc, "sliceNil", |facts| {
+            let mut collector = Collector::new(facts, Arithmetic::Wrapping);
+            let head = facts
+                .body
+                .function
+                .nodes
+                .iter()
+                .find(|n| n.kind == NodeKind::Call)
+                .unwrap();
+            // len(s) was evaluated after s was set to nil.
+            let count = collector.counted(head).unwrap().unwrap();
+            assert!(matches!(count.limit, Value::Const(0)));
+            assert_eq!(count.evaluated.len(), 1);
+            assert_eq!(count.evaluated[0].id, head.id);
+            collector.exact.clear();
+            assert!(collector.counted(head).unwrap().is_none());
+        });
+    }
 }
