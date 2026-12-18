@@ -32,7 +32,7 @@ pub(in crate::cpg::bounds) fn with_facts(
         .expect("missing fixture function");
     let facts = Facts {
         body: &Body::new(function).unwrap(),
-        tables: &Tables::new(unit).unwrap(),
+        tables: &Tables::for_producer(unit, &doc.producer).unwrap(),
         sources: &Sources::new(unit).unwrap(),
         pointer_bits: unit.target.pointer_width.try_into().unwrap(),
         destructors_are_calls: false,

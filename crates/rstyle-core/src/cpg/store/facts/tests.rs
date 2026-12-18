@@ -820,8 +820,21 @@ fn a_basic_query_releases_optional_analyses_without_changing_function_facts() {
     }
 }
 
-#[test]
-fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
+fn caller_key(document: &Document, demand: Demand) -> String {
+    let unit = document.unit.as_ref().unwrap();
+    let caller = unit
+        .functions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|f| f.name == "multi")
+        .unwrap();
+    Keys::new(document, unit, "scope", demand)
+        .key(caller)
+        .unwrap()
+}
+
+fn callee_edit() -> [Document; 2] {
     let before: Value = serde_json::from_str(crate::cpg::test_captures::FRAMES).unwrap();
     let mut after = before.clone();
     let functions = after["unit"]["functions"].as_array_mut().unwrap();
@@ -836,20 +849,16 @@ fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
         .find(|n| n["kind"] == "literal")
         .unwrap();
     literal["value"]["value"] = json!("2");
-    let key = |input: &Value, demand: Demand| {
-        let document = document(input);
-        let unit = document.unit.as_ref().unwrap();
-        let caller = unit
-            .functions
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|f| f.name == "multi")
-            .unwrap();
-        Keys::new(&document, unit, "scope", demand)
-            .key(caller)
-            .unwrap()
-    };
+    [document(&before), document(&after)]
+}
+
+#[test]
+fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
+    let [before, after] = callee_edit();
+    let [unsupported, unsupported_after] = [before.clone(), after.clone()].map(|mut doc| {
+        doc.producer.version = "999.0.0".into();
+        doc
+    });
     for demand in [
         Demand {
             flow: true,
@@ -864,10 +873,15 @@ fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
             ..Default::default()
         },
     ] {
-        assert_ne!(key(&before, demand), key(&after, demand));
+        let supported_key = caller_key(&before, demand);
+        let unsupported_key = caller_key(&unsupported, demand);
+        assert_ne!(supported_key, unsupported_key);
+        assert_ne!(supported_key, caller_key(&after, demand));
+        assert_eq!(unsupported_key, caller_key(&unsupported_after, demand));
     }
-    assert_eq!(
-        key(&before, Demand::default()),
-        key(&after, Demand::default())
-    );
+
+    // Even a query that never reads callees must distinguish producer versions.
+    let basic = Demand::default();
+    assert_ne!(caller_key(&before, basic), caller_key(&unsupported, basic));
+    assert_eq!(caller_key(&before, basic), caller_key(&after, basic));
 }

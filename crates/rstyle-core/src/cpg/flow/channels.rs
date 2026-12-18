@@ -1,7 +1,7 @@
 //! Describe when a reached communication completes and the source of a sent
 //! value. A channel's capacity alone does not determine its current occupancy.
 use super::{Derived, Flow, channel_buffers};
-use crate::cpg::model::{AccessMode, Dispatch, Function, Node, Ref};
+use crate::cpg::model::{AccessMode, Function, Node, Ref, Type};
 use crate::cpg::tree::{Body, Tables};
 use crate::runtime_bounds::contracts::{CommunicationRoles, CommunicationRule};
 use serde::{Deserialize, Serialize};
@@ -37,10 +37,25 @@ pub(super) fn operands<'a>(
     }
 }
 
+pub(super) fn channel_type<'a>(
+    tables: &Tables<'a>,
+    roles: &CommunicationRoles,
+    ty: &Type,
+) -> Option<(&'a str, &'a Type)> {
+    let (direction, element) = tables.channel_type(&roles.channel_types, ty)?;
+    [
+        roles.bidirectional.as_str(),
+        &roles.send_only,
+        &roles.receive_only,
+    ]
+    .contains(&direction)
+    .then_some((direction, element))
+}
+
 struct Frame<'a, 'b> {
     body: Body<'a>,
     roles: &'b CommunicationRoles,
-    types: &'b Value,
+    tables: &'b Tables<'b>,
     reads: HashMap<&'a str, &'a str>,
 }
 
@@ -64,8 +79,11 @@ impl Frame<'_, '_> {
     fn event(&self, n: &Node) -> Option<(bool, Communication)> {
         let (ch, val) = operands(self.roles, n)?;
         let send = val.is_some();
-        let ty = self.types.get(self.body.node(ch).ok()?.ty.as_deref()?)?;
-        let dir = ty.get("direction")?.as_str()?;
+        let ty = self
+            .tables
+            .ty(self.body.node(ch).ok()?.ty.as_deref()?)
+            .ok()?;
+        let (dir, element) = channel_type(self.tables, self.roles, ty)?;
         let required = if send {
             &self.roles.send_only
         } else {
@@ -85,7 +103,7 @@ impl Frame<'_, '_> {
             closed,
             Communication {
                 channel: ch.to_owned(),
-                element: ty.get("element")?.as_str()?.into(),
+                element: element.id.clone(),
                 operation: if send { "send" } else { "receive" }.into(),
                 sent_value: val.map(str::to_owned),
                 queued_value_source: None,
@@ -146,7 +164,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
     if !roles.rules.contains(&CommunicationRule::BlockingChannels) {
         return;
     }
-    let Some(types) = tables.extension(&roles.channel_types) else {
+    if tables.extension(&roles.channel_types).is_none() {
         return;
     };
     if !f.nodes.iter().any(|n| operands(roles, n).is_some())
@@ -161,7 +179,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
     let frame = Frame {
         body,
         roles,
-        types,
+        tables,
         reads: f
             .accesses
             .iter()
@@ -174,7 +192,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
             if let Some((closed, mut comm)) = frame.event(n) {
                 comm.completion = frame.completion(n, (&comm, closed), (graph, own)).into();
                 own.communications.insert(n.id.clone(), comm);
-            } else if let Some(row) = observations(tables, &frame, n) {
+            } else if let Some(row) = observations(&frame, n) {
                 own.channel_observations.insert(n.id.clone(), row);
             }
         }
@@ -198,11 +216,7 @@ fn observed_operation<'a>(
     roles: &CommunicationRoles,
     reference: &Ref,
 ) -> Option<(&'a str, &'static str)> {
-    if reference.dispatch != Some(Dispatch::Builtin) {
-        return None;
-    }
-    let def = tables.named_definition(reference.target.as_ref()?.id.as_deref())?;
-    let op = def.operation.as_deref()?;
+    let op = tables.builtin_operation(reference)?;
     if op == roles.length {
         Some((op, "current_buffered_count"))
     } else if op == roles.capacity {
@@ -212,15 +226,17 @@ fn observed_operation<'a>(
     }
 }
 
-fn observations(tables: &Tables<'_>, frame: &Frame<'_, '_>, n: &Node) -> Option<Observation> {
+fn observations(frame: &Frame<'_, '_>, n: &Node) -> Option<Observation> {
     let r = frame.body.reference(&n.id)?;
-    let (operation, snapshot) = observed_operation(tables, frame.roles, r)?;
+    let (operation, snapshot) = observed_operation(frame.tables, frame.roles, r)?;
     let [_, channel] = n.children.as_slice() else {
         return None;
     };
-    frame
-        .types
-        .get(frame.body.node(channel).ok()?.ty.as_deref()?)?;
+    let ty = frame
+        .tables
+        .ty(frame.body.node(channel).ok()?.ty.as_deref()?)
+        .ok()?;
+    channel_type(frame.tables, frame.roles, ty)?;
     Some(Observation {
         channel: channel.clone(),
         operation: operation.into(),

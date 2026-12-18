@@ -59,13 +59,6 @@ fn direct(f: &Function, id: &str, roles: &CallRoles) -> Option<PanicPath> {
     })
 }
 
-fn callee<'a>(tables: &Tables<'a>, r: &Ref) -> Option<&'a Function> {
-    if r.dispatch != Some(Dispatch::Static) {
-        return None;
-    }
-    tables.function(r.target.as_ref()?.id.as_deref()?)
-}
-
 fn forced(g: &Flow<'_>, at: Vertex) -> bool {
     !g.edges[at].is_empty() && g.edges[at].iter().all(|(_, kind, _)| *kind == "exception")
 }
@@ -115,11 +108,9 @@ fn escaping(tables: &Tables<'_>, f: &Function, roles: &CallRoles) -> Option<Pani
 }
 
 fn preserves_unwind(tables: &Tables<'_>, r: &Ref, roles: &CallRoles) -> bool {
-    r.dispatch == Some(Dispatch::Builtin)
-        && tables
-            .named_definition(r.target.as_ref().and_then(|t| t.id.as_deref()))
-            .and_then(|d| d.operation.as_deref())
-            .is_some_and(|op| roles.unwind.transparent_operations.contains(op))
+    tables
+        .builtin_operation(r)
+        .is_some_and(|op| roles.unwind.transparent_operations.contains(op))
 }
 
 fn recovers(f: &Function, graph: &Flow<'_>, roles: &CallRoles) -> Vec<String> {
@@ -137,10 +128,11 @@ fn recovers(f: &Function, graph: &Flow<'_>, roles: &CallRoles) -> Vec<String> {
 
 fn handler(tables: &Tables<'_>, f: &Function, r: &Ref, roles: &CallRoles) -> Option<Vec<String>> {
     if let Some(id) = &r.closure {
+        tables.resolved_function(r, Dispatch::FunctionValue)?;
         let closure = f.cfg.closures.iter().find(|c| c.node == *id)?;
         return Some(recovers(f, &Flow::of_closure(closure)?, roles));
     }
-    let target = callee(tables, r)?;
+    let target = tables.static_callee(r)?;
     Some(recovers(target, &Flow::of(target)?, roles))
 }
 
@@ -256,7 +248,7 @@ impl Frame<'_> {
                 && let Some(mut path) = self
                     .body
                     .reference(&registered.call)
-                    .and_then(|r| callee(self.tables, r))
+                    .and_then(|r| self.tables.static_callee(r))
                     .and_then(|f| escaping(self.tables, f, self.roles))
             {
                 path.unhandled_program_exit = true;
@@ -286,7 +278,10 @@ impl Frame<'_> {
             .collect();
         for id in reached {
             let Some(at) = graph.vertex(id) else { continue };
-            let target = self.body.reference(id).and_then(|r| callee(self.tables, r));
+            let target = self
+                .body
+                .reference(id)
+                .and_then(|r| self.tables.static_callee(r));
             if self.roles.rules.contains(&CallRule::DirectCleanupHandlers)
                 && !scheduled.contains(id)
                 && let Some(t) = target
@@ -329,7 +324,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
     if !(entry
         || fact(f, &roles.unwind.causes).is_some()
         || f.refs.iter().any(|r| {
-            callee(tables, r).is_some_and(|t| {
+            tables.static_callee(r).is_some_and(|t| {
                 fact(t, &roles.unwind.causes).is_some()
                     || fact(t, &roles.unwind.recovery_sites).is_some()
             })

@@ -755,11 +755,9 @@ impl<'a> Keys<'a> {
         // A callee can change a caller's exact values, bounds or exit paths.
         // Fingerprint bodies once for the analyses which can cross a call boundary.
         let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
-        let namespace = &unit.language.name;
+        let profiles = contracts.profiles(&unit.language.name, &document.producer);
         let values = demand.bounds || demand.values;
-        if (values && contracts.scalar(namespace).is_some())
-            || (demand.flow && contracts.flow(namespace).is_some())
-        {
+        if (values && profiles.scalar.is_some()) || (demand.flow && profiles.flow.is_some()) {
             shared
                 .write(&functions)
                 .expect("the unit's functions serialize");

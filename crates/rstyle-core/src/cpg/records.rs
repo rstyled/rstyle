@@ -252,7 +252,7 @@ pub(super) fn read_some(
 ) -> Result<(Vec<Record>, Failed), String> {
     let unit = document.unit.as_ref().ok_or("The document has no unit")?;
     let sources = Sources::new(unit)?;
-    let tables = Tables::new(unit)?;
+    let tables = Tables::for_producer(unit, &document.producer)?;
     let (mut measured, failed) = measured_and_failed(document, demand, wanted)?;
     let functions = unit.functions.as_deref().unwrap_or_default();
     let places: Vec<usize> = (0..functions.len()).filter(|at| wanted(*at)).collect();

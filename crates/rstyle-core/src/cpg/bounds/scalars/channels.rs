@@ -1,6 +1,6 @@
 //! Sequential operations on private bounded channels. A blocked operation, a concurrent task,
 //! or an escape outside the modeled function ends the walk.
-use super::{Node, NodeKind, Scalar, TypeKind, Walk};
+use super::{Node, NodeKind, Scalar, Walk};
 use crate::cpg::model::Type;
 use std::collections::VecDeque;
 
@@ -12,26 +12,17 @@ pub(super) struct Channel {
 
 impl<'a> Walk<'_, '_, 'a> {
     pub(super) fn channel_element(&self, ty: &Type) -> Option<&'a Type> {
-        if ty.kind != TypeKind::Opaque {
-            return None;
-        }
         self.profile
             .require(super::ScalarRule::ClosableFifoChannels)?;
-        let fact = self
+        let (direction, element) = self
             .facts
             .tables
-            .extension(&self.profile.channel_types)?
-            .get(&ty.id)?;
-        let direction = fact.get("direction")?.as_str()?;
-        if !self
-            .profile
+            .channel_type(&self.profile.channel_types, ty)?;
+        self.profile
             .channel_directions
             .iter()
             .any(|d| d == direction)
-        {
-            return None;
-        }
-        self.facts.type_of(fact.get("element")?.as_str()?)
+            .then_some(element)
     }
 
     pub(super) fn channel_builtin(

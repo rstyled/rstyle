@@ -399,3 +399,11 @@ fn argument_positions_and_types_are_checked_before_invocation() {
     assert_eq!(results["staticMethod"], None);
     assert_eq!(results["pointerRead"], integer(4));
 }
+
+#[test]
+fn matching_language_alone_cannot_authorize_exact_storage_results() {
+    let mut raw = CAPTURE.clone();
+    assert_eq!(RESULTS["appendReuse"], integer(79));
+    raw["producer"]["version"] = json!("0.2.0");
+    assert_eq!(returns(raw)["appendReuse"], None);
+}

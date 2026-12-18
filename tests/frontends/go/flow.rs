@@ -160,6 +160,128 @@ fn channel_reads_match_the_corresponding_send_in_order() {
 }
 
 #[test]
+fn channel_observations_require_resolved_standard_builtins() {
+    let observed = &FLOWS["observed"].channel_observations;
+    assert_eq!(observed.len(), 2);
+    let (site, _) = observed
+        .iter()
+        .find(|(_, row)| row.operation == "go:len")
+        .unwrap();
+    for missing in ["resolution", "standard"] {
+        let mut raw = CAPTURE.clone();
+        let reference = function(&mut raw, "observed")["refs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["node"] == site.as_str())
+            .unwrap();
+        assert_eq!(reference["dispatch"], "builtin");
+        assert_eq!(reference["status"], "resolved");
+        if missing == "resolution" {
+            reference["status"] = json!("unresolved");
+        } else {
+            let id = reference["target"]["id"].clone();
+            let def = raw["unit"]["definitions"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|d| d["id"] == id)
+                .unwrap();
+            assert_eq!(def["standard"], true);
+            assert_eq!(def["operation"], "go:len");
+            def["standard"] = json!(false);
+        }
+        let flows = derive(raw);
+        let after = &flows["observed"].channel_observations;
+        assert!(!after.contains_key(site), "{missing}");
+        assert_eq!(only(after).operation, "go:cap");
+    }
+}
+
+#[test]
+fn malformed_channel_types_cannot_prove_delivery_observations_or_defaults() {
+    let channel = &FLOWS["zeroChannel"].result_slots[0];
+    assert_eq!(channel.initial.as_deref(), Some("nil"));
+    assert_eq!(FLOWS["buffered"].communications.len(), 4);
+    assert_eq!(FLOWS["observed"].channel_observations.len(), 2);
+    for missing in ["element", "direction", "row"] {
+        let mut raw = CAPTURE.clone();
+        let row = &mut raw["unit"]["extensions"]["go:channel-types"][&channel.ty];
+        assert_eq!(row["direction"], "both");
+        match missing {
+            "element" => row["element"] = json!("unknown-type"),
+            "direction" => row["direction"] = json!("unknown-direction"),
+            _ => *row = Value::Null,
+        }
+        let flows = derive(raw);
+        assert!(flows["buffered"].communications.is_empty(), "{missing}");
+        assert!(
+            flows["observed"].channel_observations.is_empty(),
+            "{missing}"
+        );
+        assert!(
+            flows["zeroChannel"].result_slots[0].initial.is_none(),
+            "{missing}"
+        );
+        assert_eq!(
+            flows["delayed"].result_slots[0].initial.as_deref(),
+            Some("0")
+        );
+        assert!(
+            flows["ranges"]
+                .range_items
+                .values()
+                .any(|r| r.order == "receive")
+        );
+    }
+}
+
+#[test]
+fn an_unknown_channel_operand_type_only_removes_the_affected_sites() {
+    let mut raw = CAPTURE.clone();
+    let events = &FLOWS["buffered"].communications;
+    let observations = &FLOWS["observed"].channel_observations;
+    let (site, event) = events.first_key_value().unwrap();
+    let (read, observation) = observations.first_key_value().unwrap();
+    for (name, id) in [
+        ("buffered", &event.channel),
+        ("observed", &observation.channel),
+    ] {
+        node(function(&mut raw, name), "id", id)["type"] = json!("unresolved-type");
+    }
+    let flows = derive(raw);
+    let remaining = &flows["buffered"].communications;
+    assert!(!remaining.contains_key(site));
+    assert_eq!(remaining.len(), events.len() - 1);
+    let known = &flows["observed"].channel_observations;
+    assert!(!known.contains_key(read));
+    assert_eq!(known.len(), observations.len() - 1);
+}
+
+#[test]
+fn channel_metadata_cannot_override_an_integer_result_default() {
+    let mut raw = CAPTURE.clone();
+    let integer = &FLOWS["delayed"].result_slots[0];
+    let channel = &FLOWS["zeroChannel"].result_slots[0];
+    assert_eq!(integer.initial.as_deref(), Some("0"));
+    let types = raw["unit"]["extensions"]["go:channel-types"]
+        .as_object_mut()
+        .unwrap();
+    let row = types[&channel.ty].clone();
+    assert_eq!(row["element"], integer.ty);
+    assert!(types.insert(integer.ty.clone(), row).is_none());
+    let flows = derive(raw);
+    assert_eq!(
+        flows["delayed"].result_slots[0].initial.as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        flows["zeroChannel"].result_slots[0].initial.as_deref(),
+        Some("nil")
+    );
+}
+
+#[test]
 fn a_full_private_buffer_stops_the_fifo_simulation() {
     let mut raw = CAPTURE.clone();
     let operands = &mut function(&mut raw, "buffered")["extensions"]["go:channel-operands"];
@@ -223,6 +345,39 @@ fn goroutine_and_main_report_escaping_panics() {
         only(&FLOWS["inner"].output).terminator.as_deref(),
         Some("\n")
     );
+}
+
+#[test]
+fn an_unresolved_or_non_definition_worker_cannot_supply_a_target_or_panic() {
+    let registration = only(&FLOWS["main"].scheduled_calls);
+    assert!(registration.target.is_some());
+    assert_eq!(FLOWS["main"].async_panics.len(), 1);
+    for missing in ["resolution", "definition"] {
+        let mut raw = CAPTURE.clone();
+        let reference = function(&mut raw, "main")["refs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["node"] == registration.call)
+            .unwrap();
+        assert_eq!(reference["dispatch"], "static");
+        assert_eq!(reference["status"], "resolved");
+        assert_eq!(reference["target"]["kind"], "definition");
+        // Keep the valid local ID so resolution by ID alone would still find the worker.
+        if missing == "resolution" {
+            reference["status"] = json!("unresolved");
+        } else {
+            reference["target"]["kind"] = json!("symbol");
+        }
+        let flows = derive(raw);
+        let main = &flows["main"];
+        let call = only(&main.scheduled_calls);
+        assert_eq!(call.call, registration.call);
+        assert!(call.target.is_none(), "{missing}");
+        assert!(main.async_panics.is_empty(), "{missing}");
+        assert!(only(&main.panic_paths).unhandled_program_exit);
+        assert!(only(&flows["delayed"].scheduled_calls).target.is_some());
+    }
 }
 
 #[test]
@@ -1124,4 +1279,33 @@ fn generic_comparisons_require_the_callee_and_both_static_and_dynamic_types() {
     let flows = derive(raw);
     assert!(flows["genericSafe"].generic_comparisons.is_empty());
     assert!(flows["boxed"].generic_comparisons.is_empty());
+}
+
+#[test]
+fn legacy_and_unknown_producers_keep_generic_flow_without_assuming_exact_bytes() {
+    let original = &FLOWS["ranges"];
+    assert!(!original.range_items.is_empty());
+    assert!(!original.dominators.is_empty());
+    for (field, value) in [
+        ("version", "0.2.0"),
+        ("version", "future"),
+        ("name", "other"),
+        ("namespace", "other"),
+    ] {
+        let mut raw = CAPTURE.clone();
+        // An older capture encodes an invalid byte as a three-byte replacement
+        // character and does not preserve the original bytes in an extension.
+        let n = node(function(&mut raw, "ranges"), "literal", r#""é\xffZ""#);
+        n["value"]["value"] = json!("é�Z");
+        raw["unit"]["extensions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("go:exact-constants");
+        raw["producer"][field] = json!(value);
+        let flow = derive(raw);
+        assert!(flow["ranges"].range_items.is_empty(), "{field} {value}");
+        assert!(flow["main"].scheduled_calls.is_empty());
+        assert!(flow["ready"].select_cases.is_empty());
+        assert_eq!(flow["ranges"].dominators, original.dominators);
+    }
 }

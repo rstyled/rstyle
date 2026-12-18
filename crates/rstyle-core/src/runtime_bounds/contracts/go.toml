@@ -12,6 +12,7 @@ schema = "rstyle.library-contracts/1"
 namespace = "go"
 
 [scalar]
+producer = { name = "rstyle-go", versions = ["0.3.0"] }
 rules = [
     "zero_initialization",
     "shared_maps_with_zero_default",
@@ -104,6 +105,7 @@ quote = '"'
 escape = '\'
 
 [flow]
+producer = { name = "rstyle-go", versions = ["0.3.0"] }
 permanent_blocks = "go:permanent-blocks"
 blocking_reasons = ["nil_channel", "isolated_channel", "no_enabled_select_case"]
 
