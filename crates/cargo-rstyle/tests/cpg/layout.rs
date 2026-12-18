@@ -31,10 +31,12 @@ fn only_concrete_standard_queries_record_target_layouts() {
                 .iter()
                 .find(|r| r["dispatch"] == "static")
                 .unwrap();
-            let layouts = body["extensions"]["rust:type-layouts"].as_object().unwrap();
+            let layouts = body["extensions"]["rust:node-observations"]
+                .as_object()
+                .unwrap();
             assert_eq!(layouts.len(), 1);
             assert_eq!(
-                layouts[call["node"].as_str().unwrap()],
+                layouts[call["node"].as_str().unwrap()]["type_layout"],
                 json!({"type":call["instance_arguments"][0], "size":size, "alignment":alignment}),
                 "{name}"
             );
@@ -42,7 +44,7 @@ fn only_concrete_standard_queries_record_target_layouts() {
         for name in ["generic", "array", "dynamic", "shadowed"] {
             let body = function(&documents, name);
             assert!(
-                body["extensions"].get("rust:type-layouts").is_none(),
+                body["extensions"].get("rust:node-observations").is_none(),
                 "{name}"
             );
         }

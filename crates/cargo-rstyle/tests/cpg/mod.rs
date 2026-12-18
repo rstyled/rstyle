@@ -852,13 +852,17 @@ pub fn named(x: i8) -> bool { matches!(x, -7..END) }
     let (_, captured, emitted) = captured_and_emitted(dir.path());
 
     for documents in [parsed(&captured), parsed(&emitted)] {
-        let minimum = function(&documents, "minimum")["nodes"]
+        let body = function(&documents, "minimum");
+        let minimum = body["nodes"]
             .as_array()
             .unwrap()
             .iter()
             .find(|node| node["kind"] == "pattern_literal")
             .unwrap();
-        assert_eq!(minimum["value"], json!({"kind":"integer","value":"-128"}));
+        assert_eq!(
+            pattern_value(body, minimum),
+            &json!({"kind":"integer","value":"-128"})
+        );
         check_range(&documents, "lower", json!(["lower_only"]), &[Some("8")]);
         check_range(&documents, "upper", json!(["upper_only"]), &[Some("8")]);
         check_range(
@@ -877,6 +881,12 @@ pub fn named(x: i8) -> bool { matches!(x, -7..END) }
     }
 }
 
+fn pattern_value<'a>(body: &'a Value, node: &Value) -> &'a Value {
+    assert!(node.get("value").is_none());
+    let rows = &body["extensions"]["rust:node-observations"];
+    &rows[node["id"].as_str().unwrap()]["pattern_literal"]
+}
+
 fn check_range(documents: &[Value], name: &str, modifiers: Value, bounds: &[Option<&str>]) {
     let body = function(documents, name);
     let nodes = body["nodes"].as_array().unwrap();
@@ -892,9 +902,12 @@ fn check_range(documents: &[Value], name: &str, modifiers: Value, bounds: &[Opti
         let bound = nodes.iter().find(|node| node["id"] == *id).unwrap();
         assert_eq!(bound["kind"], "pattern_literal");
         if let Some(value) = expected {
-            assert_eq!(bound["value"], json!({"kind":"integer","value":value}));
+            assert_eq!(
+                pattern_value(body, bound),
+                &json!({"kind":"integer","value":value})
+            );
         } else {
-            assert!(bound.get("value").is_none());
+            assert!(pattern_value(body, bound).is_null());
             assert!(body["refs"].as_array().unwrap().iter().any(|reference| {
                 reference["node"] == *id
                     && reference["status"] == "resolved"

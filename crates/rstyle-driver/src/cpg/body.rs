@@ -38,10 +38,8 @@ pub struct Builder<'u, 'tcx> {
     pub nodes: Vec<Value>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
-    /// Concrete type layouts requested by a call, keyed by its node ID.
-    pub layouts: serde_json::Map<String, Value>,
-    /// Decoded binary literals without a lossy conversion to text.
-    pub exact_bytes: serde_json::Map<String, Value>,
+    /// Compiler observations keyed by node, separate from the shared syntax fields.
+    pub node_observations: serde_json::Map<String, Value>,
 }
 
 /// The parts of a node before it is recorded.
@@ -83,8 +81,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             nodes: vec![],
             symbols: vec![],
             refs: vec![],
-            layouts: serde_json::Map::new(),
-            exact_bytes: serde_json::Map::new(),
+            node_observations: serde_json::Map::new(),
         }
     }
 
@@ -96,10 +93,27 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         format!("s{}.{}", self.prefix, hir_id.local_id.as_u32())
     }
 
+    fn observe(&mut self, id: String, field: &str, value: Value) {
+        self.node_observations
+            .entry(id)
+            .or_insert_with(|| json!({}))[field] = value;
+    }
+
+    fn node_shape(&mut self, hir_id: HirId, mut shape: Shape) -> (String, Shape) {
+        let id = self.id(hir_id);
+        // Only ordinary literals may have a value field in the interchange schema.
+        if shape.kind == "pattern_literal"
+            && let Some(value) = shape.fields.remove("value")
+        {
+            self.observe(id.clone(), "pattern_literal", value);
+        }
+        (id, shape)
+    }
+
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design
     /// Records a node and returns its ID.
     fn node(&mut self, hir_id: HirId, span: Span, shape: Shape) -> String {
-        let id = self.id(hir_id);
+        let (id, shape) = self.node_shape(hir_id, shape);
         let provenance = self.provenance(span);
         let own = self
             .unit
@@ -421,7 +435,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         match expr.kind {
             ExprKind::Lit(literal) => {
                 if let Some(bytes) = binary_literal(&literal.node) {
-                    self.exact_bytes.insert(self.id(expr.hir_id), bytes);
+                    self.observe(self.id(expr.hir_id), "binary_literal", bytes);
                 }
                 literal_shape("literal", &literal.node, false)
             }
@@ -1051,7 +1065,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 if args.is_empty()
                     && let Some(layout) = self.layout_fact(callee)
                 {
-                    self.layouts.insert(id.to_owned(), layout);
+                    self.observe(id.to_owned(), "type_layout", layout);
                 }
                 Some(self.call_reference(callee))
             }

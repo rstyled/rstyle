@@ -23,13 +23,13 @@ pub fn unicode() -> &'static str { "é" }
                 .iter()
                 .find(|node| node["kind"] == "literal")
                 .unwrap();
-            let bytes = &body["extensions"]["rust:exact-constants"];
+            let bytes = &body["extensions"]["rust:node-observations"];
             assert_eq!(
-                bytes[literal["id"].as_str().unwrap()],
+                bytes[literal["id"].as_str().unwrap()]["binary_literal"],
                 json!({"kind":"string","bytes":hex})
             );
         }
         let text = function(&documents, "unicode");
-        assert!(text["extensions"]["rust:exact-constants"].is_null());
+        assert!(text["extensions"]["rust:node-observations"].is_null());
     }
 }
