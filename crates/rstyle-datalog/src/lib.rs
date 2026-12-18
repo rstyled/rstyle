@@ -66,6 +66,7 @@ mod tests {
         let demand = Demand {
             graphs: false,
             bounds: false,
+            values: false,
             flow: true,
             defects: true,
         };

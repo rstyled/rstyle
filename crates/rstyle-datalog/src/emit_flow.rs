@@ -492,6 +492,7 @@ mod tests {
             Demand {
                 graphs: false,
                 bounds: false,
+                values: false,
                 flow: true,
                 defects: true,
             },
@@ -508,6 +509,7 @@ mod tests {
             Demand {
                 graphs: false,
                 bounds: false,
+                values: false,
                 flow: false,
                 defects: true,
             },

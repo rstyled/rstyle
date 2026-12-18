@@ -153,6 +153,7 @@ fn cli_runs_the_rules_a_store_manifest_holds_and_refuses_the_rest() {
     let demand = Demand {
         graphs: true,
         bounds: false,
+        values: false,
         flow: true,
         defects: true,
     };

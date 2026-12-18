@@ -85,6 +85,7 @@ pub struct Contract {
 struct File {
     schema: String,
     namespace: String,
+    scalar: Option<ScalarProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -121,10 +122,83 @@ struct Entry {
     operations: Vec<String>,
 }
 
+/// A frontend opting into fixed-width, two's-complement scalar evaluation supplies
+/// canonical operation keys. Division truncates toward zero, shifts do not mask their
+/// count, and string indices and lengths count bytes. Arithmetic also requires a
+/// unit that explicitly declares wrapping overflow.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScalarProfile {
+    pub true_constant: String,
+    pub false_constant: String,
+    pub unary_plus: String,
+    pub byte_length: String,
+    pub byte_constants: String,
+    pub exact_integer_types: Vec<String>,
+    pub slice_expression: String,
+    pub slice_bounds: String,
+    pub capacity: String,
+    pub make: String,
+    pub new_variable: String,
+    pub unsafe_add: String,
+    pub unsafe_slice: String,
+    pub unsafe_slice_data: String,
+    pub unsafe_string: String,
+    pub unsafe_string_data: String,
+    pub arbitrary_pointee: String,
+    pub address_layouts: String,
+    pub reflect: ReflectionProfile,
+    pub constant_layout_queries: Vec<String>,
+    pub uintptr: String,
+    pub real_component: String,
+    pub imaginary_component: String,
+    pub complex_value: String,
+    pub type_assertion: String,
+    pub method_sets: String,
+    pub method_targets: String,
+    pub method_value: String,
+    pub interface_sets: String,
+    pub complex64: String,
+    pub complex128: String,
+    pub untyped_float: String,
+    pub not_a_number: String,
+    pub infinity: String,
+    pub sign_bit: String,
+    pub copy_sign: String,
+    pub append: String,
+    pub copy: String,
+    pub clear: String,
+    pub delete: String,
+    pub close: String,
+    pub send: String,
+    pub receive: String,
+    pub channel_types: String,
+    pub spread_arguments: String,
+    pub counted_loop_header: String,
+    pub named_results: String,
+    pub nil: String,
+    pub minimum: String,
+    pub maximum: String,
+}
+
+/// Standard reflection definitions and the frontend's raw per-field tag table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReflectionProfile {
+    pub type_for: String,
+    pub type_field: String,
+    pub tag_get: String,
+    pub type_object: String,
+    pub struct_field: String,
+    pub struct_tag: String,
+    pub tags: String,
+}
+
 /// Contracts by namespaced operation key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contracts {
     operations: BTreeMap<String, Contract>,
+    scalar: BTreeMap<String, ScalarProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -168,6 +242,10 @@ fn declare<'a, T: Clone>(
 }
 
 impl Contracts {
+    pub fn scalar(&self, namespace: &str) -> Option<&ScalarProfile> {
+        self.scalar.get(namespace)
+    }
+
     /// The contracts compiled into the engine.
     pub fn embedded() -> &'static Self {
         static CONTRACTS: OnceLock<Contracts> = OnceLock::new();
@@ -198,7 +276,21 @@ impl Contracts {
     fn extend(&mut self, text: &str) -> Result<(), String> {
         let file = File::parse(text)?;
 
+        self.extend_operations(&file)?;
+        self.extend_storage(&file)?;
+        self.extend_roles(&file)
+    }
+
+    fn extend_operations(&mut self, file: &File) -> Result<(), String> {
         let namespace = file.namespace.as_str();
+        if let Some(profile) = &file.scalar
+            && self
+                .scalar
+                .insert(namespace.into(), profile.clone())
+                .is_some()
+        {
+            return Err(format!("Duplicate scalar semantics for {namespace}"));
+        }
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {
                 steps: entry.steps.clone(),
@@ -206,9 +298,7 @@ impl Contracts {
             };
             Ok((&entry.operations[..], contract))
         });
-        declare(&mut self.operations, (namespace, "step"), steps)?;
-        self.extend_storage(&file)?;
-        self.extend_roles(&file)
+        declare(&mut self.operations, (namespace, "step"), steps)
     }
 
     fn extend_storage(&mut self, file: &File) -> Result<(), String> {
