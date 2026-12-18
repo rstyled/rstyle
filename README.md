@@ -306,6 +306,10 @@ one evaluation, so join facts in the same program.
 - `summary_evidence(F, Entry, Case, Site, OriginFn, OriginSite)` connects the local
   operation or call to its source. `summary_site`, `summary_guard` and `summary_effect`
   expose reachable vertices, required branch outcomes and local operations.
+- `summary_precision(F, Entry, Case, Precision, Reason)` gives each case one
+  marker. `"exact", "none"` means the case needed no budget approximation.
+  `"widened", "alternative_budget"` means the case depends on a merge, possibly
+  in another function. Join on the same case ID as the effect or its evidence.
 
 The engine infers `requires/valid` for dereferences and `changes` for visible field or
 pointer writes (`*`). Explicitly owned arguments require ownership and transfer to
@@ -316,9 +320,36 @@ facts matching the resolved stable identity. Models apply only to their query.
 Use CPG documents or a run manifest. The analysis follows possible values and
 necessary branch outcomes, including conditions on forwarded results. Missing
 conditions do not guarantee execution. Aliases, overlapping paths, complex predicates
-and unknown calls can limit precision. Recursive propagation discards redundant
-guard sets. A query that needs more than 64 incomparable guard sets for one fact
-returns an explicit error.
+and unknown calls can limit precision even on cases marked exact.
+
+#### When summaries grow
+
+The engine discards redundant guard sets for each value origin and effect. If a
+65th incomparable alternative arrives, the engine keeps only the conditions
+shared by all 65. Every later alternative can remove more conditions from that
+intersection. An empty intersection means the effect may occur with an unknown
+guard. Widening follows values through returns, calls and captures.
+
+Count cases separately by precision so merged paths do not look like individual
+paths. When testing for absence, retain widened cases as possible effects.
+Removing them before negation can make a possible effect appear absent.
+
+```datalog
+cases(F, P, count(C)) :- summary_precision(F, _, C, P, _).
+cases(F, Precision, Count)
+```
+
+The CLI warns on stderr. JSON and Rust reports list the functions that crossed
+the budget in `widened_functions`, omitted from JSON when empty. This list
+survives projections and output filters.
+
+Use `--strict-summaries` to reject queries that may read affected functions.
+The error names a function that crossed the budget. Literal function arguments
+and simple equality filters narrow the check. An unbound owner can read any
+function. Independent queries still print in order, including across repeated
+`-q` arguments and within a `;`-separated program. The CLI exits nonzero if
+any query was rejected. Rust callers can use `CpgEngine::run_strict_batch` for
+successful tables and numbered errors, or `run_strict` for an all-or-error result.
 
 ## Rules
 

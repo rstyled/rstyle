@@ -1,8 +1,10 @@
 //! Case IDs are local to one query and its models. A modeled operation's
 //! requirements, state changes and transfers on the same operand share a key.
 
-use super::{Case, Conditions, Inputs, Origins, Point, Position, Subject, Worklist};
-use datafox::{Atom, Term, Value};
+use super::{
+    Analysis, Case, Condition, Conditions, Inputs, Origins, Point, Position, Subject, Worklist,
+};
+use datafox::{Atom, Program, Term, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn fact<const N: usize>(name: &str, values: [Value; N]) -> Atom {
@@ -17,7 +19,7 @@ struct Key<'a> {
     site: Point<'a>,
     source: Point<'a>,
     subject: Subject<'a>,
-    guards: Conditions<'a>,
+    guards: BTreeSet<Condition<'a>>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +28,13 @@ enum Row<'a> {
     Actual(Position, &'a str, &'a str),
 }
 
-type Groups<'a> = BTreeMap<Key<'a>, BTreeSet<Row<'a>>>;
+#[derive(Default)]
+struct Group<'a> {
+    rows: BTreeSet<Row<'a>>,
+    widened_by: Option<&'a str>,
+}
+
+type Groups<'a> = BTreeMap<Key<'a>, Group<'a>>;
 
 fn group<'a>(
     groups: &mut Groups<'a>,
@@ -35,19 +43,24 @@ fn group<'a>(
     guards: Conditions<'a>,
 ) {
     let effect = case.effect;
-    let key = |guards| Key {
-        site: case.site,
-        source: effect.source,
-        subject: case.subject,
-        guards,
+    let mut add = |guards: Conditions<'a>, row| {
+        let key = Key {
+            site: case.site,
+            source: effect.source,
+            subject: case.subject,
+            guards: guards.tests,
+        };
+        let group = groups.entry(key).or_default();
+        group.widened_by = group.widened_by.or(guards.widened_by);
+        group.rows.insert(row);
     };
     for (pos, bound) in case.formals(origins, &guards) {
         let row = Row::Formal(pos, effect.kind, effect.detail);
-        groups.entry(key(bound)).or_default().insert(row);
+        add(bound, row);
     }
     if let Subject::Argument(pos, _) = case.subject {
         let row = Row::Actual(pos, effect.kind, effect.detail);
-        groups.entry(key(guards)).or_default().insert(row);
+        add(guards, row);
     }
 }
 
@@ -55,23 +68,91 @@ pub(super) fn rows<'a>(
     inputs: &Inputs<'a>,
     origins: &Origins<'a>,
     work: Worklist<'a, Case<'a>>,
-) -> Vec<Atom> {
+    program: &Program,
+) -> Analysis {
+    let mut widened = origins.widened_functions();
     let mut groups = Groups::new();
-    for (case, choices) in work.known {
-        for guards in choices {
+    for (case, alternatives) in work.known {
+        if alternatives.merged {
+            widened.insert(case.site.0);
+        }
+        for guards in alternatives.choices {
             group(&mut groups, origins, case, guards);
         }
     }
+    project(inputs, groups, widened, program.used())
+}
+
+fn project<'a>(
+    inputs: &Inputs<'a>,
+    groups: Groups<'a>,
+    widened: BTreeSet<&'a str>,
+    wanted: BTreeSet<String>,
+) -> Analysis {
+    let mut affected: BTreeMap<_, _> = widened.iter().map(|&f| (f, f)).collect();
     let mut facts = Vec::new();
-    for (index, (key, rows)) in groups.into_iter().enumerate() {
-        let id = index as i64;
-        let (f, site) = key.site;
-        let entry = inputs.entries[&key.site];
+    for (index, (key, group)) in groups.into_iter().enumerate() {
+        let f = key.site.0;
+        if let Some(origin) = group.widened_by {
+            affected.entry(f).or_insert(origin);
+        }
+        let case = OutputCase {
+            site: key.site,
+            entry: inputs.entries[&key.site],
+            id: index as i64,
+        };
+        if wanted.contains("summary_precision") {
+            facts.push(case.precision(group.widened_by.is_some()));
+        }
+        facts.extend(case.effects(group.rows, &wanted));
+        facts.extend(case.evidence(key, &wanted));
+    }
+    Analysis {
+        facts,
+        widened_functions: widened.into_iter().map(str::to_owned).collect(),
+        affected: affected
+            .into_iter()
+            .map(|(f, w)| (f.to_owned(), w.to_owned()))
+            .collect(),
+    }
+}
+
+struct OutputCase<'a> {
+    site: Point<'a>,
+    entry: &'a str,
+    id: i64,
+}
+
+impl OutputCase<'_> {
+    fn precision(&self, widened: bool) -> Atom {
+        let (precision, reason) = if widened {
+            ("widened", "alternative_budget")
+        } else {
+            ("exact", "none")
+        };
+        fact(
+            "summary_precision",
+            [
+                self.site.0.into(),
+                self.entry.into(),
+                self.id.into(),
+                precision.into(),
+                reason.into(),
+            ],
+        )
+    }
+
+    fn effects(&self, rows: BTreeSet<Row<'_>>, wanted: &BTreeSet<String>) -> Vec<Atom> {
+        let (f, site) = self.site;
+        let mut facts = Vec::new();
         for row in rows {
             let (name, at, pos, kind, detail) = match row {
-                Row::Formal(p, k, d) => ("function_summary", entry, p, k, d),
+                Row::Formal(p, k, d) => ("function_summary", self.entry, p, k, d),
                 Row::Actual(p, k, d) => ("call_summary", site, p, k, d),
             };
+            if !wanted.contains(name) {
+                continue;
+            }
             facts.push(fact(
                 name,
                 [
@@ -80,54 +161,62 @@ pub(super) fn rows<'a>(
                     pos.into(),
                     kind.into(),
                     detail.into(),
-                    id.into(),
+                    self.id.into(),
                 ],
             ));
         }
-        facts.extend(evidence(key, entry, id));
-    }
-    facts
-}
 
-fn evidence(key: Key<'_>, entry: &str, id: i64) -> Vec<Atom> {
-    let (f, site) = key.site;
-    let (source, node) = key.source;
-    let mut facts = vec![fact(
-        "summary_evidence",
-        [
-            f.into(),
-            entry.into(),
-            id.into(),
-            site.into(),
-            source.into(),
-            node.into(),
-        ],
-    )];
-    for guard in key.guards.0 {
-        let (owner, test) = guard.test;
-        facts.push(fact(
-            "summary_condition",
-            [
-                f.into(),
-                entry.into(),
-                id.into(),
-                owner.into(),
-                test.into(),
-                i64::from(guard.truth).into(),
-            ],
-        ));
-        if let Some((pos, truth)) = guard.binding {
+        facts
+    }
+
+    fn evidence(&self, key: Key<'_>, wanted: &BTreeSet<String>) -> Vec<Atom> {
+        let (entry, id) = (self.entry, self.id);
+        let (f, site) = key.site;
+        let (source, node) = key.source;
+        let mut facts = Vec::new();
+        if wanted.contains("summary_evidence") {
             facts.push(fact(
-                "summary_condition_param",
+                "summary_evidence",
                 [
                     f.into(),
                     entry.into(),
                     id.into(),
-                    pos.into(),
-                    i64::from(truth).into(),
+                    site.into(),
+                    source.into(),
+                    node.into(),
                 ],
             ));
         }
+        for guard in key.guards {
+            if wanted.contains("summary_condition") {
+                let (owner, test) = guard.test;
+                facts.push(fact(
+                    "summary_condition",
+                    [
+                        f.into(),
+                        entry.into(),
+                        id.into(),
+                        owner.into(),
+                        test.into(),
+                        i64::from(guard.truth).into(),
+                    ],
+                ));
+            }
+            if wanted.contains("summary_condition_param")
+                && let Some((pos, truth)) = guard.binding
+            {
+                facts.push(fact(
+                    "summary_condition_param",
+                    [
+                        f.into(),
+                        entry.into(),
+                        id.into(),
+                        pos.into(),
+                        i64::from(truth).into(),
+                    ],
+                ));
+            }
+        }
+        facts
     }
-    facts
 }

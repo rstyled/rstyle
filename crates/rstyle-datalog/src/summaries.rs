@@ -5,10 +5,11 @@
 mod inputs;
 mod origins;
 mod output;
+mod scope;
 mod worklist;
 
 use datafox::{Atom, FactStore, Program};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use inputs::Inputs;
 use origins::Origins;
@@ -28,7 +29,10 @@ struct Condition<'a> {
 }
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Conditions<'a>(BTreeSet<Condition<'a>>);
+struct Conditions<'a> {
+    tests: BTreeSet<Condition<'a>>,
+    widened_by: Option<&'a str>,
+}
 
 impl<'a> Conditions<'a> {
     // Specializing a formal to a constant either discharges its test or
@@ -38,18 +42,19 @@ impl<'a> Conditions<'a> {
             if pos == -1 {
                 return truth;
             }
-            if self.0.iter().any(|c| c.binding == Some((pos, !truth))) {
+            if self.tests.iter().any(|c| c.binding == Some((pos, !truth))) {
                 return false;
             }
         }
-        self.0.insert(condition);
+        self.tests.insert(condition);
         true
     }
 
     fn with(&self, other: &Self) -> Option<Self> {
         let mut combined = self.clone();
+        combined.widened_by = self.widened_by.or(other.widened_by);
         other
-            .0
+            .tests
             .iter()
             .all(|&c| combined.require(c))
             .then_some(combined)
@@ -114,35 +119,79 @@ impl<'a> Case<'a> {
     }
 }
 
-pub(super) fn derive(store: &impl FactStore, program: &Program) -> Result<Vec<Atom>, String> {
+#[derive(Default)]
+pub(super) struct Analysis {
+    pub facts: Vec<Atom>,
+    pub widened_functions: Vec<String>,
+    affected: BTreeMap<String, String>,
+}
+
+impl Analysis {
+    pub fn reject_widened(&self, program: Program) -> (Program, Vec<String>) {
+        if self.affected.is_empty() {
+            return (program, Vec::new());
+        }
+        let mut errors = Vec::new();
+        let mut selected = Program::default();
+        for (index, query) in program.queries.iter().enumerate() {
+            if let Some(error) = self.strict_error(&program, index) {
+                errors.push(error);
+            } else {
+                selected.queries.push(query.clone());
+            }
+        }
+        if errors.is_empty() {
+            return (program, errors);
+        }
+        // Exclude rules used only by rejected queries before they can evaluate
+        // aggregates over widened data and abort independent queries.
+        let needed = program.needed(selected.used().iter().map(String::as_str));
+        selected.rules = program
+            .rules
+            .into_iter()
+            .filter(|rule| needed.contains(&rule.head.predicate))
+            .collect();
+        selected.facts = program
+            .facts
+            .into_iter()
+            .filter(|fact| needed.contains(&fact.predicate))
+            .collect();
+        (selected, errors)
+    }
+
+    fn strict_error(&self, program: &Program, index: usize) -> Option<String> {
+        let name = scope::offender(program, &program.queries[index], &self.affected)?;
+        let limit = worklist::MAX_ALTERNATIVES;
+        Some(format!(
+            "query {}: conditional summary in {name} exceeds {limit} incomparable guard sets for one fact (alternative_budget)",
+            index + 1
+        ))
+    }
+}
+
+pub(super) fn derive(store: &impl FactStore, program: &Program) -> Result<Analysis, String> {
     let inputs = Inputs::load(store);
-    let origins = Origins::derive(store, &inputs)?;
+    let origins = Origins::derive(store, &inputs);
     let seeds = inputs.seeds(store, program)?;
     let mut work = Worklist::with_capacity(seeds.len());
     for case in seeds {
-        inputs.enqueue(&mut work, case, Conditions::default())?;
+        inputs.enqueue(&mut work, case, Conditions::default());
     }
     while let Some((case, guards)) = work.pop() {
         for formal in case.formals(&origins, &guards) {
-            inputs.apply(&mut work, case, formal)?;
+            inputs.apply(&mut work, case, formal);
         }
     }
-    Ok(output::rows(&inputs, &origins, work))
+    Ok(output::rows(&inputs, &origins, work, program))
 }
 
 impl<'a> Inputs<'a> {
-    fn enqueue(
-        &self,
-        work: &mut Worklist<'a, Case<'a>>,
-        case: Case<'a>,
-        guards: Conditions<'a>,
-    ) -> Result<(), String> {
+    fn enqueue(&self, work: &mut Worklist<'a, Case<'a>>, case: Case<'a>, guards: Conditions<'a>) {
         if self.entries.contains_key(&case.site)
             && let Some(guards) = self.at_site(case.site, guards)
         {
-            work.insert(case, guards)?;
+            work.insert(case, guards, case.site.0);
         }
-        Ok(())
     }
 
     fn at_site(&self, site: Point<'a>, mut guards: Conditions<'a>) -> Option<Conditions<'a>> {
@@ -159,7 +208,7 @@ impl<'a> Inputs<'a> {
         work: &mut Worklist<'a, Case<'a>>,
         case: Case<'a>,
         (pos, guards): (Position, Conditions<'a>),
-    ) -> Result<(), String> {
+    ) {
         let body = (case.site.0, self.entries[&case.site]);
         for &(site, mode) in self.callers.get(&body).into_iter().flatten() {
             if mode != "call" {
@@ -168,7 +217,7 @@ impl<'a> Inputs<'a> {
                     subject: Subject::Capture(pos),
                     ..case
                 };
-                self.enqueue(work, applied, guards.clone())?;
+                self.enqueue(work, applied, guards.clone());
             } else if let Some(args) = self.arguments.get(&(site, pos))
                 && let Some(bound) = self.instantiate(&guards, site)
             {
@@ -178,16 +227,18 @@ impl<'a> Inputs<'a> {
                         subject: Subject::Argument(pos, arg),
                         ..case
                     };
-                    self.enqueue(work, applied, bound.clone())?;
+                    self.enqueue(work, applied, bound.clone());
                 }
             }
         }
-        Ok(())
     }
 
     fn instantiate(&self, guards: &Conditions<'a>, site: Point<'a>) -> Option<Conditions<'a>> {
-        let mut result = Conditions::default();
-        for guard in &guards.0 {
+        let mut result = Conditions {
+            widened_by: guards.widened_by,
+            ..Conditions::default()
+        };
+        for guard in &guards.tests {
             let binding = guard.binding.and_then(|(pos, truth)| {
                 let [actual] = self.arguments.get(&(site, pos))?.as_slice() else {
                     return None;

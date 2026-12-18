@@ -114,7 +114,7 @@ impl<'a> Inputs<'a> {
             }
         }
         cases.extend(self.modeled(store, models(program)?));
-        Ok(cases)
+        Ok(distinct(cases))
     }
 
     fn modeled(&self, store: &'a impl FactStore, models: Models<'a>) -> Vec<Case<'a>> {
@@ -131,6 +131,14 @@ impl<'a> Inputs<'a> {
     }
 }
 
+fn distinct(mut cases: Vec<Case<'_>>) -> Vec<Case<'_>> {
+    // Stable traversal matters because a later weaker alternative can prune
+    // a whole set that would otherwise overflow during propagation.
+    cases.sort_unstable();
+    cases.dedup();
+    cases
+}
+
 fn arguments(store: &impl FactStore) -> Arguments<'_> {
     let mut args = Arguments::new();
     for [f, n, p, arg] in rows(store, "value_argument") {
@@ -139,6 +147,10 @@ fn arguments(store: &impl FactStore) -> Arguments<'_> {
                 .or_default()
                 .push(text(arg));
         }
+    }
+    for values in args.values_mut() {
+        values.sort_unstable();
+        values.dedup();
     }
     args
 }
@@ -162,6 +174,10 @@ fn callers(store: &impl FactStore) -> Callers<'_> {
             .entry((text(f), text(entry)))
             .or_default()
             .push(((text(f), text(n)), text(mode)));
+    }
+    for sites in callers.values_mut() {
+        sites.sort_unstable();
+        sites.dedup();
     }
     callers
 }

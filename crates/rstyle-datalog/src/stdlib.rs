@@ -44,6 +44,7 @@ define_stdlib! {
     ("call_summary", "(Fn, Call, Pos, Kind, Detail, Case) — applied effect on an argument", EmitLayers::SUMMARIES),
     ("summary_condition", "(Fn, Entry, Case, TestFn, Test, Truth) — conjunct of this case", EmitLayers::SUMMARIES),
     ("summary_condition_param", "(Fn, Entry, Case, Pos, Truth) — required value of a boolean formal", EmitLayers::SUMMARIES),
+    ("summary_precision", "(Fn, Entry, Case, Precision, Reason) — exact/none or widened/alternative_budget", EmitLayers::SUMMARIES),
     ("summary_evidence", "(Fn, Entry, Case, Site, OriginFn, OriginSite) — application and source", EmitLayers::SUMMARIES),
     ("value_at", "(Fn, Kind, Origin, Node) — value may reach this node", EmitLayers::VALUES | EmitLayers::CLOSURES),
     ("value_pass", "(Fn, Call, Pos, Kind, Origin, Mode) — value passed to an argument or receiver", EmitLayers::VALUES | EmitLayers::CLOSURES),
