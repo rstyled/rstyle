@@ -381,7 +381,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         plan: &mut Program<'a>,
         depth: usize,
     ) -> Option<&'a str> {
-        if node.synthetic || node.children.len() != 2 || !plan.scopes.is_empty() {
+        if node.synthetic || !plan.scopes.is_empty() {
+            return None;
+        }
+        if self.conditional_binding(node) {
+            return self.branch_declaration(node, next, plan, depth);
+        }
+        if node.children.len() != 2 {
             return None;
         }
         if plan

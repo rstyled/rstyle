@@ -27,6 +27,7 @@ fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) 
         }),
         structured_control: Some(StructuredControl {
             guarded_patterns: enabled,
+            conditional_bindings: true,
             local_sum_guards: stored,
             tuple_guard_returns: false,
             modifiers: Default::default(),
@@ -127,4 +128,30 @@ fn each_iteration_gets_a_fresh_binding_and_retests_all_conditions() {
     let mut bad = fixtures::repeating(3);
     node(&mut bad, "value")["value"]["value"] = json!("0");
     check(bad, true, Some(0));
+}
+
+#[test]
+fn a_refutable_declaration_returns_only_on_mismatch() {
+    check(fixtures::declaration(true), true, Some(4));
+    check(fixtures::declaration(false), true, Some(7));
+    check(fixtures::declaration(false), false, None);
+    for (from, kind) in [("decl", "true"), ("decl", "false"), ("leave", "return")] {
+        let mut bad = fixtures::declaration(true);
+        edge(&mut bad, from, kind)["target"] = json!("result");
+        check(bad, true, None);
+    }
+}
+
+#[test]
+fn a_failed_declaration_requires_a_bottom_typed_return() {
+    let mut doc = fixtures::declaration(false);
+    let jump = |doc: &mut Value, target: &str| {
+        let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+        let leave = nodes.iter_mut().find(|n| n["id"] == "leave").unwrap();
+        leave["adjustments"] = json!([{"kind":"example:coerce","target":target}]);
+    };
+    jump(&mut doc, super::fixtures::BOTTOM);
+    check(doc.clone(), true, Some(7));
+    jump(&mut doc, super::fixtures::NUMBER);
+    check(doc, true, None);
 }

@@ -80,7 +80,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 || self.facts.reference(node).is_none()
                 || (self.guards_enabled()
                     && matches!(node.kind, NodeKind::Call | NodeKind::PatternConstructor)))
-            && (!self.facts.adjusted_of(node) || self.bottom_to_unit(node) == Some(true))
+            && (!self.facts.adjusted_of(node)
+                || self.bottom_to_unit(node) == Some(true)
+                || self.return_adjustment(node) == Some(true))
     }
 
     pub(super) fn bottom_to_unit(&self, node: &Node) -> Option<bool> {

@@ -53,6 +53,7 @@ single_payload = ["rust:Option"]
 
 [pure_expressions.structured_control]
 guarded_patterns = true
+conditional_bindings = true
 local_sum_guards = true
 tuple_guard_returns = true
 modifiers = ["const"]

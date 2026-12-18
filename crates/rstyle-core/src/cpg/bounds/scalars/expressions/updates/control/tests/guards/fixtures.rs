@@ -94,6 +94,13 @@ fn chain(present: bool, value: Value, check: &str) -> Vec<Value> {
     let mut nodes = vec![
         operator(node("chain", "operator", BOOL, &["test", check]), "and"),
         node("test", "pattern_condition", BOOL, &["extract", "input"]),
+    ];
+    nodes.extend(subject(present, value));
+    nodes
+}
+
+fn subject(present: bool, value: Value) -> Vec<Value> {
+    let mut nodes = vec![
         node("extract", "pattern_constructor", SUM, &["y"]),
         binding("y"),
     ];
@@ -391,5 +398,43 @@ pub(super) fn repeating(limit: i32) -> Value {
     let f = &mut doc["unit"]["functions"][1];
     local_reads(f, "y", &["bound"]);
     local_reads(f, "counter", &["current"]);
+    doc
+}
+
+pub(super) fn declaration(present: bool) -> Value {
+    let mut nodes = subject(present, number("value", 4));
+    nodes.extend([
+        node("top.block", "block", NUMBER, &["decl", "result"]),
+        node(
+            "decl",
+            "local_declaration",
+            SUM,
+            &["extract", "input", "fallback"],
+        ),
+        node("fallback", "block", BOTTOM, &["leave"]),
+        node("leave", "return", BOTTOM, &["miss"]),
+        number("miss", 7),
+        read("result"),
+    ]);
+    let prefix: &[&str] = if present {
+        &["entry", "make", "value", "input", "decl"]
+    } else {
+        &["entry", "input", "decl"]
+    };
+    let paths: &[&[&str]] = &[
+        prefix,
+        &["y", "extract", "result", "top.block", "exit"],
+        &["miss", "leave"],
+    ];
+    let links = [
+        ("decl", "y", "true", None),
+        ("decl", "miss", "false", None),
+        ("leave", "exit", "return", None),
+    ];
+    let mut doc = document(nodes, paths, &links, &[]);
+    library(&mut doc);
+    let f = &mut doc["unit"]["functions"][1];
+    setup_input(f, present);
+    local(f, "y", false, &["result"]);
     doc
 }

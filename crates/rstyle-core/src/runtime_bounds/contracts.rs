@@ -297,6 +297,9 @@ pub struct StructuredControl {
     /// Ordered conjunctions bind a successful pattern only in their true continuation.
     #[serde(default)]
     pub guarded_patterns: bool,
+    /// A refutable declaration branches to a return when its pattern fails.
+    #[serde(default)]
+    pub conditional_bindings: bool,
     /// A directly reassigned single-payload local can supply a loop condition.
     #[serde(default)]
     pub local_sum_guards: bool,

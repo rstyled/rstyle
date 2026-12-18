@@ -90,6 +90,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         tuple_patterns: true,
         structured_control: Some(StructuredControl {
             guarded_patterns: false,
+            conditional_bindings: false,
             local_sum_guards: false,
             tuple_guard_returns: enabled,
             modifiers: Default::default(),

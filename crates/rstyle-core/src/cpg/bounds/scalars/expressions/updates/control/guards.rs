@@ -1,6 +1,7 @@
 //! Guarded bindings are transient. A false edge forgets them but preserves any
 //! earlier write to the enclosing primitive local. A new iteration rebinds.
 mod arms;
+mod declarations;
 mod storage;
 
 use super::{Action, Edge, Evaluator, Kind, Node, NodeKind, Program};
@@ -21,13 +22,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     pub(super) fn guarded_control(&self) -> bool {
         self.guards_enabled()
-            && self
-                .facts
-                .body
-                .function
-                .nodes
-                .iter()
-                .any(|n| matches!(n.kind, NodeKind::MatchGuard | NodeKind::PatternCondition))
+            && self.facts.body.function.nodes.iter().any(|n| {
+                matches!(n.kind, NodeKind::MatchGuard | NodeKind::PatternCondition)
+                    || self.conditional_binding(n)
+            })
     }
 
     pub(super) fn leave_guards(&mut self) {

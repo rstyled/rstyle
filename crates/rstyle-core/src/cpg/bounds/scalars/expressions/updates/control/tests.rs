@@ -17,6 +17,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         mutable_locals: true,
         structured_control: enabled.then(|| StructuredControl {
             guarded_patterns: false,
+            conditional_bindings: false,
             local_sum_guards: false,
             tuple_guard_returns: false,
             modifiers: Default::default(),
