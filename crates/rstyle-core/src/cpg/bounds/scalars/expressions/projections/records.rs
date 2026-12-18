@@ -38,7 +38,10 @@ impl Evaluator<'_, '_, '_> {
     }
 }
 
-fn initializer_types<'a>(fields: &'a [TypeField], names: &[String]) -> Option<Vec<&'a String>> {
+pub(in crate::cpg::bounds::scalars::expressions) fn initializer_types<'a>(
+    fields: &'a [TypeField],
+    names: &[String],
+) -> Option<Vec<&'a String>> {
     if fields.len() != names.len() || fields.iter().any(|f| f.embedded || f.name.is_empty()) {
         return None;
     }

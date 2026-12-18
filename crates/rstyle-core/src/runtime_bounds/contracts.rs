@@ -266,6 +266,8 @@ pub struct PureExpressions {
     /// and a linear runtime path that omits inert item declarations.
     #[serde(default)]
     pub mutable_locals: bool,
+    /// A single flat, mutable product with nonescaping projected write places.
+    pub projected_writes: Option<ProjectedWrites>,
     /// Childless item declarations outside executable control flow have no runtime effects.
     #[serde(default)]
     pub inert_items: bool,
@@ -314,6 +316,17 @@ pub struct NodeObservations {
     pub pattern_literal: String,
     pub binary_literal: String,
     pub type_layout: String,
+}
+
+/// The producer identifies disjoint record fields through a declaration fact.
+/// The configured kind excludes storage with overlapping members.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedWrites {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub identity: String,
+    pub declaration_kind: String,
+    pub disjoint_record: String,
 }
 
 /// Concrete target measurements and the static operations that select them.

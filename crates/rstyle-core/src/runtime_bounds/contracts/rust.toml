@@ -73,6 +73,12 @@ facts = "rust:type-layouts"
 size = "rust:core::mem::size_of"
 alignment = "rust:core::mem::align_of"
 
+[pure_expressions.projected_writes]
+modifiers = ["const"]
+identity = "rust:compiler-identity"
+declaration_kind = "def_kind"
+disjoint_record = "Struct"
+
 [pure_expressions.byte_reads]
 byte_constants = "rust:exact-constants"
 text_type = "rust:str"

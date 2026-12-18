@@ -3,6 +3,8 @@
 
 mod records;
 
+pub(super) use records::initializer_types;
+
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind};
 
 impl Evaluator<'_, '_, '_> {

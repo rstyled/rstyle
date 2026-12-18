@@ -3,6 +3,7 @@
 //! An unsuccessful walk discards its private copy of the local environment.
 
 mod control;
+mod projected;
 
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, binary, fits};
 use crate::cpg::model::{AccessMode, Function, PlaceMode, RefStatus, Symbol};
@@ -18,7 +19,11 @@ struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
-    fn new(function: &'a Function, symbol: &Symbol) -> Option<Self> {
+    fn linear(
+        function: &'a Function,
+        symbol: &Symbol,
+        writes: impl FnOnce() -> Option<BTreeSet<&'a str>>,
+    ) -> Option<Self> {
         let cfg = &function.cfg;
         if !cfg.closures.is_empty()
             || cfg.edges.len() > LIMIT + 1
@@ -51,7 +56,7 @@ impl<'a> Cursor<'a> {
             at: &cfg.entry,
             next,
             accesses,
-            writes: direct_writes(function, symbol)?,
+            writes: writes()?,
         })
     }
 
@@ -129,7 +134,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
 
-        let mut cursor = Cursor::new(function, symbol)?;
+        if function
+            .places
+            .first()
+            .is_some_and(|place| !place.path.is_empty())
+        {
+            return self.projected_result(root, symbol, depth);
+        }
+        let mut cursor = Cursor::linear(function, symbol, || direct_writes(function, symbol))?;
         let value = self.clone().run_block(root, &mut cursor, depth)?;
         cursor.finished(function).then_some(value)
     }
