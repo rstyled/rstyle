@@ -3,7 +3,7 @@
 //!
 //! A function's key is the sha256 of:
 //! - the facts' schema, the rstyle build that derived them and what the run asks of each function;
-//! - the document's own fields and its unit's, but its functions;
+//! - the document's own fields and its unit's; for analyses that evaluate local calls, also the unit's function bodies;
 //! - the document's tables: its definitions but where each is written, its types, and what its
 //!   files table says of each file but its text;
 //! - the function as it serializes, offsets included, so a function that moved derives again;
@@ -16,9 +16,20 @@
 //! A function whose identity another function of its document shares, or whose facts fail, is
 //! derived every time, since what it derives depends on more than itself.
 //!
-//! Each document's records are kept as one facts pack: a zstd frame per function and an index of
-//! their keys, named by the sha256 of its bytes like any object. A map entry per unit names the
-//! packs its documents made in the last run that kept it, and a run looks its keys up in those.
+//! Each document's records are kept as one facts pack: their texts in order, compressed together as
+//! one zstd frame, so what functions repeat of each other compresses away, and an index of where
+//! each text lies in it and its key, none for a function derived every time, named by the sha256
+//! of its bytes like any object. A map entry per unit names the packs its documents made in the last run that
+//! kept it, and a run looks its keys up in those.
+//!
+//! Each run also keeps a facts manifest, an object naming every map entry it read or wrote and
+//! every pack those name, so a store elsewhere can take this run's facts and nothing older.
+//!
+//! A document read from stored bytes is also kept whole: an entry under the sha256 of those bytes
+//! names its unit, its language and its pack. A run that reads the same bytes again takes every
+//! record from the pack, in order, without decoding or parsing the document. Its functions' keys
+//! would all be the same, being read from the document alone, and a function derived every time
+//! derives the same record from the same document.
 
 use super::super::model::{Definition, Document, File, Function, Unit, spans_reached};
 use super::super::records::{self, Demand, Measured, Record};
@@ -35,15 +46,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The schema of a facts pack's index, and of each function's key.
 pub const FACTS_SCHEMA: &str = "rstyle.function-facts/0";
+/// The schema of a run's facts manifest.
+pub const FACTS_MANIFEST_SCHEMA: &str = "rstyle.facts-manifest/0";
 const MAGIC: &[u8; 6] = b"RSFACT";
 const INDEX_MAGIC: &[u8; 8] = b"RSFACTIX";
 /// The facts pack format's version, and the flags byte after it, which no version sets yet.
-const FORMAT: [u8; 2] = [0, 0];
+/// Version 1 compresses a pack's texts together; version 0 compressed each one alone.
+const FORMAT: [u8; 2] = [1, 0];
 const FOOTER: usize = 24;
-/// The zstd level each frame is written at.
+/// The zstd level a pack's texts and its index are written at.
 const LEVEL: i32 = 3;
 /// The map from a unit, under one build and demand, to the facts packs its documents made.
 const MAP: &str = "facts";
+/// The map from a document's stored bytes, under one build and demand, to its facts pack.
+const DOCUMENTS: &str = "facts-documents";
 /// How many lines above a signature core searches for its comment, as `source` does.
 const LOOKBACK_LINES: usize = super::super::source::LOOKBACK_LINES;
 
@@ -60,8 +76,19 @@ pub struct FunctionFacts {
     units: Mutex<HashMap<String, Arc<OnceLock<Index>>>>,
     /// The packs each unit's documents made in this run.
     written: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// The entry of each document this run kept whole or read whole, by its key.
+    documents: Mutex<BTreeMap<String, Value>>,
     reused: AtomicUsize,
     derived: AtomicUsize,
+}
+
+/// What a run of a store's function facts kept: how many functions it reused and derived, and the
+/// object naming every entry and pack of its facts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub reused: usize,
+    pub derived: usize,
+    pub manifest: String,
 }
 
 /// What a run of a store's function facts did.
@@ -81,11 +108,21 @@ struct Index {
     frames: HashMap<String, (usize, [u64; 2])>,
 }
 
-/// A record read back from the store, and its frame as kept.
+/// A record read back from the store, and its text as kept.
 type Found = Option<(Record, Vec<u8>)>;
 
-/// Frames of a facts pack, in order, each with the key it's kept under.
-type Frames = Vec<(String, Vec<u8>)>;
+/// The texts of a facts pack, in order, each with the key it's kept under, if any.
+type Frames = Vec<(Option<String>, Vec<u8>)>;
+
+/// Where each text of a facts pack lies in its texts, in order, with the key it's kept under, if
+/// any.
+type Places = Vec<(Option<String>, [u64; 2])>;
+
+/// A document the store kept whole: its unit, and its records in document order.
+pub struct KeptDocument {
+    pub unit: String,
+    pub records: Vec<Record>,
+}
 
 impl FunctionFacts {
     /// The facts the store at `root` keeps for runs of the rstyle build named `build` asking
@@ -95,10 +132,14 @@ impl FunctionFacts {
         let Demand {
             graphs,
             bounds,
+            values,
             flow,
             defects,
         } = demand;
-        let asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
+        let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
+        if values {
+            asked.push_str(" values=true");
+        }
         FunctionFacts {
             root: root.to_path_buf(),
             objects: Objects::new(&root.join("objects")),
@@ -107,6 +148,7 @@ impl FunctionFacts {
             verify,
             units: Mutex::default(),
             written: Mutex::default(),
+            documents: Mutex::default(),
             reused: AtomicUsize::new(0),
             derived: AtomicUsize::new(0),
         }
@@ -127,11 +169,16 @@ impl FunctionFacts {
 
     /// A bundled document's records, in document order, as [`records::records`] reads them: each
     /// function's as kept under its key when the store holds it, else derived. The document's
-    /// records are kept as a facts pack of their own.
-    pub fn records(&self, document: &Document) -> Result<Vec<Record>, String> {
+    /// records are kept as a facts pack of their own, and kept whole under `digest`, the sha256
+    /// its bytes were stored under, when there is one.
+    pub fn records(
+        &self,
+        document: &Document,
+        digest: Option<&str>,
+    ) -> Result<Vec<Record>, String> {
         let unit = document.unit.as_ref().ok_or("The document has no unit")?;
         let functions = unit.functions.as_deref().unwrap_or_default();
-        let keys = Keys::new(document, unit, &self.scope).each(functions);
+        let keys = Keys::new(document, unit, &self.scope, self.demand).each(functions);
         let index = self.index(&unit.id);
         let (found, spoiled) = self.found(&index, &keys, Wording::of(&unit.language.name));
         let wanted = |at: usize| self.verify || found[at].is_none();
@@ -141,34 +188,110 @@ impl FunctionFacts {
         }
         let places = (0..functions.len()).filter(|at| wanted(*at));
         let derived: BTreeMap<usize, Record> = places.zip(derived).collect();
-        let (records, frames) = self.merged(keys, found, derived)?;
-        self.keep(&unit.id, frames, spoiled)?;
+        let (records, frames) = self.merged((keys, found), derived, digest.is_some())?;
+        let pack = self.keep(&unit.id, frames, spoiled)?;
+        if let Some(digest) = digest {
+            self.keep_document(digest, unit, pack.as_deref())?;
+        }
         Ok(records)
     }
 
-    /// Each function's record in document order, kept or derived, and the frame each one with a
-    /// key is kept in. A record both kept and derived, as verifying gives, must be the same.
+    // rstyle-allow(side_effect_density): IO boundary: reads a document's entry and facts pack
+    /// The records of the document whose bytes were stored under `digest`, when the store kept
+    /// it whole and its pack reads, as deriving it again would give them. A run that verifies
+    /// derives every document again instead.
+    pub fn kept_document(&self, digest: &str) -> Option<KeptDocument> {
+        if self.verify {
+            return None;
+        }
+        let key = self.entry_key(digest);
+        let entry = std::fs::read(self.root.join("maps").join(DOCUMENTS).join(&key)).ok()?;
+        let entry: Value = serde_json::from_slice(&entry).ok()?;
+        if entry["schema"] != FACTS_SCHEMA {
+            return None;
+        }
+        let unit = entry["unit"].as_str()?.to_owned();
+        let wording = Wording::of(entry["language"].as_str()?);
+        let records = match &entry["pack"] {
+            Value::Null => Vec::new(),
+            Value::String(pack) => {
+                let records = self.pack_records(pack, wording)?;
+                let mut written = self.written.lock().expect("no panic while keeping facts");
+                written
+                    .entry(unit.clone())
+                    .or_default()
+                    .insert(pack.clone());
+                records
+            }
+            _ => return None,
+        };
+        self.reused.fetch_add(records.len(), Ordering::Relaxed);
+        self.noted(key, entry);
+        Some(KeptDocument { unit, records })
+    }
+
+    // rstyle-allow(side_effect_density): IO boundary: reads a facts pack whole
+    /// Every record a facts pack holds, in order, if each one reads.
+    fn pack_records(&self, pack: &str, wording: Wording) -> Option<Vec<Record>> {
+        let path = self.objects.path(pack).ok()?;
+        let (entries, texts) = unpacked(&std::fs::read(path).ok()?).ok()?;
+        entries
+            .into_iter()
+            .map(|(_, place)| decoded(text_at(&texts, place)?, wording).ok())
+            .collect()
+    }
+
+    // rstyle-allow(side_effect_density): IO boundary: keeps a document's entry
+    /// Keeps the document whose bytes were stored under `digest` whole: its unit, its language
+    /// and the pack its records are in, none when it has no functions.
+    fn keep_document(&self, digest: &str, unit: &Unit, pack: Option<&str>) -> Result<(), String> {
+        let entry = json!({
+            "schema": FACTS_SCHEMA,
+            "unit": unit.id,
+            "language": unit.language.name,
+            "pack": pack,
+        });
+        let bytes = serde_json::to_vec(&entry).expect("a document entry serializes");
+        super::replace(&self.document_path(digest), &bytes)?;
+        self.noted(self.entry_key(digest), entry);
+        Ok(())
+    }
+
+    /// Notes a document entry this run read or wrote, for its facts manifest.
+    fn noted(&self, key: String, entry: Value) {
+        let mut documents = self.documents.lock().expect("no panic while noting");
+        documents.insert(key, entry);
+    }
+
+    fn document_path(&self, digest: &str) -> PathBuf {
+        self.entry_path(DOCUMENTS, digest)
+    }
+
+    /// Each function's record in document order, kept or derived, and the text each one with a
+    /// key is kept as, or each one at all when the document is kept `whole`. A record both kept
+    /// and derived, as verifying gives, must be the same.
     fn merged(
         &self,
-        keys: Vec<Option<String>>,
-        found: Vec<Found>,
+        (keys, found): (Vec<Option<String>>, Vec<Found>),
         mut derived: BTreeMap<usize, Record>,
+        whole: bool,
     ) -> Result<(Vec<Record>, Frames), String> {
         let mut records = Vec::with_capacity(keys.len());
         let mut frames = Vec::new();
         for (at, (key, found)) in keys.into_iter().zip(found).enumerate() {
             let fresh = derived.remove(&at);
             let (record, frame) = match (found, key) {
-                (Some((kept, frame)), Some(key)) => {
+                (Some((kept, text)), Some(key)) => {
                     if let Some(fresh) = &fresh {
                         same(&kept, fresh, &key)?;
                     }
                     self.reused.fetch_add(1, Ordering::Relaxed);
-                    (kept, Some((key, frame)))
+                    (kept, Some((Some(key), text)))
                 }
                 (_, key) => {
                     let fresh = fresh.ok_or("a function was neither kept nor derived")?;
-                    let frame = key.map(|key| Ok::<_, String>((key, frame(&fresh)?)));
+                    let kept = key.is_some() || whole;
+                    let frame = kept.then(|| Ok::<_, String>((key, encoded(&fresh)?)));
                     self.derived.fetch_add(1, Ordering::Relaxed);
                     (fresh, frame.transpose()?)
                 }
@@ -187,8 +310,17 @@ impl FunctionFacts {
     }
 
     fn map_path(&self, unit: &str) -> PathBuf {
-        let key = sha256(format!("{}\n{unit}", self.scope).as_bytes());
-        self.root.join("maps").join(MAP).join(key)
+        self.entry_path(MAP, unit)
+    }
+
+    /// Where `map` keeps the entry for `name` under this store's scope.
+    fn entry_path(&self, map: &str, name: &str) -> PathBuf {
+        self.root.join("maps").join(map).join(self.entry_key(name))
+    }
+
+    /// The file name a map keeps `name`'s entry under in this store's scope.
+    fn entry_key(&self, name: &str) -> String {
+        sha256(format!("{}\n{name}", self.scope).as_bytes())
     }
 
     // rstyle-allow(side_effect_density): IO boundary: reads the indexes of a unit's facts packs
@@ -206,9 +338,10 @@ impl FunctionFacts {
                 continue;
             };
             let at = index.packs.len();
-            index
-                .frames
-                .extend(frames.into_iter().map(|(key, place)| (key, (at, place))));
+            let keyed = frames
+                .into_iter()
+                .filter_map(|(key, place)| Some((key?, (at, place))));
+            index.frames.extend(keyed);
             index.packs.push(name.to_owned());
         }
         index
@@ -235,13 +368,12 @@ impl FunctionFacts {
         for (pack, places) in by_pack {
             let read_pack = |path: PathBuf| std::fs::read(path).map_err(|error| error.to_string());
             let bytes = self.objects.path(&index.packs[pack]).and_then(read_pack);
-            for (at, [offset, length]) in places {
-                let frame = bytes.as_ref().ok().and_then(|bytes| {
-                    let offset = usize::try_from(offset).ok()?;
-                    let end = offset.checked_add(usize::try_from(length).ok()?)?;
-                    bytes.get(offset..end)
-                });
-                found[at] = frame.and_then(|frame| read(frame, wording));
+            let texts = bytes
+                .and_then(|bytes| unpacked(&bytes))
+                .map(|(_, texts)| texts);
+            for (at, place) in places {
+                let text = texts.as_ref().ok().and_then(|texts| text_at(texts, place));
+                found[at] = text.and_then(|text| read(text, wording));
                 spoiled |= found[at].is_none();
             }
         }
@@ -249,11 +381,12 @@ impl FunctionFacts {
     }
 
     // rstyle-allow(side_effect_density): IO boundary: keeps a document's facts pack
-    /// Keeps a document's frames as a facts pack of the unit's, unless it has none. When a pack
-    /// the store held didn't read, a pack of the same name is written again, not trusted.
-    fn keep(&self, unit: &str, frames: Frames, spoiled: bool) -> Result<(), String> {
+    /// Keeps a document's frames as a facts pack of the unit's, unless it has none, and says
+    /// which. When a pack the store held didn't read, a pack of the same name is written again,
+    /// not trusted.
+    fn keep(&self, unit: &str, frames: Frames, spoiled: bool) -> Result<Option<String>, String> {
         if frames.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let bytes = pack(unit, frames)?;
         if spoiled {
@@ -264,29 +397,179 @@ impl FunctionFacts {
         }
         let name = self.objects.put(&bytes)?;
         let mut written = self.written.lock().expect("no panic while keeping facts");
-        written.entry(unit.to_owned()).or_default().insert(name);
-        Ok(())
+        written
+            .entry(unit.to_owned())
+            .or_default()
+            .insert(name.clone());
+        Ok(Some(name))
     }
 
     // rstyle-allow(side_effect_density): IO boundary: records each unit's facts packs
     /// Records the packs each unit's documents made in this run, so the next run looks its
-    /// functions up in them, and says how many functions the run reused and derived.
-    pub fn finish(&self) -> Result<Counts, String> {
+    /// functions up in them, and keeps the run's facts manifest. Says how many functions the run
+    /// reused and derived, and the manifest's name.
+    pub fn finish(&self) -> Result<Kept, String> {
         let written = std::mem::take(&mut *self.written.lock().expect("no panic"));
+        let mut units = serde_json::Map::new();
         for (unit, packs) in written {
             let entry = json!({"schema": FACTS_SCHEMA, "unit": unit, "packs": packs});
             let bytes = serde_json::to_vec(&entry).expect("a map entry serializes");
             super::replace(&self.map_path(&unit), &bytes)?;
+            units.insert(self.entry_key(&unit), entry);
         }
-        Ok(self.counts())
+        let documents = std::mem::take(&mut *self.documents.lock().expect("no panic"));
+        let manifest = self.objects.put(&manifest(units, documents, self.demand))?;
+        let Counts { reused, derived } = self.counts();
+        Ok(Kept {
+            reused,
+            derived,
+            manifest,
+        })
     }
 }
 
-/// The record a frame holds, with the frame, if it reads: a record nested deeper than serde_json
+/// A run's facts manifest: each map entry it read or wrote, by map and key, and each pack they
+/// name, so a store that copies these holds this run's facts.
+fn manifest(
+    units: serde_json::Map<String, Value>,
+    documents: BTreeMap<String, Value>,
+    demand: Demand,
+) -> Vec<u8> {
+    let packs = units
+        .values()
+        .flat_map(|entry| entry["packs"].as_array().into_iter().flatten());
+    let pack = documents.values().map(|entry| &entry["pack"]);
+    let objects: BTreeSet<&str> = packs.chain(pack).filter_map(Value::as_str).collect();
+    let manifest = json!({
+        "schema": FACTS_MANIFEST_SCHEMA,
+        "demand": demand,
+        "maps": {MAP: units, DOCUMENTS: documents},
+        "objects": objects,
+    });
+    serde_json::to_vec(&manifest).expect("a facts manifest serializes")
+}
+
+/// The record a text holds, with the text, if it reads: a record nested deeper than serde_json
 /// reads doesn't, and is derived again.
-fn read(frame: &[u8], wording: Wording) -> Found {
-    let text = zstd::decode_all(frame).ok()?;
-    Some((decoded(&text, wording).ok()?, frame.to_vec()))
+fn read(text: &[u8], wording: Wording) -> Found {
+    Some((decoded(text, wording).ok()?, text.to_vec()))
+}
+
+/// The text at `place` among a pack's texts.
+fn text_at(texts: &[u8], [offset, length]: [u64; 2]) -> Option<&[u8]> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(usize::try_from(length).ok()?)?;
+    texts.get(offset..end)
+}
+
+/// Every record a facts pack holds, in order, in neutral wording.
+fn unpack_records(bytes: &[u8], requested: Option<Demand>) -> Result<Vec<Record>, String> {
+    let (entries, texts) = unpacked(bytes)?;
+    let record = |(_, place)| {
+        let text = text_at(&texts, place).ok_or("an index entry lies outside its texts")?;
+        let record = decoded(text, Wording::neutral())?;
+        Ok(match requested {
+            Some(needed) => retain_requested(record, needed),
+            None => record,
+        })
+    };
+    entries.into_iter().map(record).collect()
+}
+
+/// The records of every document a run's facts manifest names, and how many packs hold them,
+/// read from the store at `root` with each object checked against its name. Only a document kept
+/// whole has every function in its pack, so a pack that no document entry names is refused: it
+/// can lack the functions that are derived every time.
+pub fn records_in_manifest(root: &Path, name: &str) -> Result<(Vec<Record>, usize), String> {
+    let (records, packs, _) = records_and_demand_in_manifest(root, name, None)?;
+    Ok((records, packs))
+}
+
+/// Check the requested analyses before opening any packs. With no request,
+/// keep all records intact, including those from manifests predating demand metadata.
+pub fn records_and_demand_in_manifest(
+    root: &Path,
+    name: &str,
+    requested: Option<Demand>,
+) -> Result<(Vec<Record>, usize, Demand), String> {
+    let objects = Objects::new(&root.join("objects"));
+    let manifest: Value = serde_json::from_slice(&objects.get(name)?)
+        .map_err(|error| format!("{name} is not a facts manifest: {error}"))?;
+    if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
+        return Err(format!("{name} is not a facts manifest this reads"));
+    }
+    let demand = match manifest.get("demand") {
+        None => Demand::default(),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| format!("{name} has invalid facts demand: {error}"))?,
+    };
+    if let Some(needed) = requested
+        && !includes(demand, needed)
+    {
+        return Err("store manifest does not guarantee all requested facts: query the CPG documents or rebuild the store with the required analyses".into());
+    }
+    let entries = manifest["maps"][DOCUMENTS].as_object();
+    let whole: BTreeSet<&str> = entries
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, entry)| entry["pack"].as_str())
+        .collect();
+    let mut listed = manifest["objects"].as_array().into_iter().flatten();
+    if let Some(pack) = listed.find(|pack| !pack.as_str().is_some_and(|pack| whole.contains(pack)))
+    {
+        return Err(format!(
+            "facts pack {pack} is not a whole document's: keep the run's facts from stored documents"
+        ));
+    }
+    let packs: Vec<_> = whole.into_iter().collect();
+    let records = read_packs(&objects, &packs, requested)?;
+    Ok((records, packs.len(), demand))
+}
+
+fn includes(available: Demand, needed: Demand) -> bool {
+    (!needed.graphs || available.graphs)
+        && (!needed.bounds || available.bounds)
+        && (!needed.flow || available.flow)
+        && (!needed.defects || available.defects)
+}
+
+/// Release unused data on the decoding worker before collecting records across packs.
+fn retain_requested(record: Record, needed: Demand) -> Record {
+    Record {
+        flow: keep_if(needed.flow, record.flow),
+        failures: keep_if(needed.flow, record.failures),
+        graph: keep_if(needed.graphs, record.graph),
+        signature_shapes: keep_if(needed.graphs, record.signature_shapes),
+        known_values: keep_if(needed.graphs, record.known_values),
+        bounds: keep_if(needed.bounds, record.bounds),
+        defects: keep_if(needed.defects, record.defects),
+        ..record
+    }
+}
+
+fn keep_if<T: Default>(needed: bool, value: T) -> T {
+    if needed { value } else { T::default() }
+}
+
+// Each reader holds a decompressed pack. Bound peak memory on large machines and
+// claim one pack at a time because their sizes vary. Keep digest order for errors too.
+fn read_packs(
+    objects: &Objects,
+    packs: &[&str],
+    requested: Option<Demand>,
+) -> Result<Vec<Record>, String> {
+    let read = |pack: &&str| {
+        objects
+            .get(pack)
+            .and_then(|bytes| unpack_records(&bytes, requested))
+            .map_err(|error| format!("facts pack {pack}: {error}"))
+    };
+    let batches = crate::parallel::mapped_individually(8, packs, read);
+    let mut records = Vec::new();
+    for batch in batches {
+        records.extend(batch?);
+    }
+    Ok(records)
 }
 
 /// A record from its kept text, in the unit's wording, which isn't kept.
@@ -304,7 +587,7 @@ pub(crate) fn encoded(record: &Record) -> Result<Vec<u8>, String> {
     crate::facts::keeping(|| serde_json::to_vec(record)).map_err(|error| error.to_string())
 }
 
-/// `text` compressed into a frame that checks itself when it's read.
+/// `text` compressed into a zstd frame that checks itself when it's read.
 fn compressed(text: &[u8]) -> Result<Vec<u8>, String> {
     let checked = zstd::zstd_safe::CParameter::ChecksumFlag(true);
     let compress = || -> std::io::Result<Vec<u8>> {
@@ -313,11 +596,6 @@ fn compressed(text: &[u8]) -> Result<Vec<u8>, String> {
         compressor.compress(text)
     };
     compress().map_err(|error| error.to_string())
-}
-
-/// A record as a frame of a facts pack.
-fn frame(record: &Record) -> Result<Vec<u8>, String> {
-    compressed(&encoded(record)?)
 }
 
 /// Refuses a kept record that differs from what deriving it again gives, saying where.
@@ -342,65 +620,81 @@ fn same(kept: &Record, fresh: &Record, key: &str) -> Result<(), String> {
     ))
 }
 
-/// A facts pack of `unit`'s functions: their frames in order, then an index saying which key
-/// each one is kept under, then where the index lies.
+/// A facts pack of `unit`'s functions: their texts in order, compressed together, then an index
+/// saying where each text lies among them and which key it's kept under, if any, then where the
+/// index lies.
 fn pack(unit: &str, frames: Frames) -> Result<Vec<u8>, String> {
     let header = [MAGIC.as_slice(), &FORMAT].concat();
-    let mut at = header.len() as u64;
     let mut entries = Vec::with_capacity(frames.len());
-    for (key, frame) in &frames {
-        entries.push(json!([key, at, frame.len() as u64]));
-        at += frame.len() as u64;
+    let mut at = 0u64;
+    for (key, text) in &frames {
+        entries.push(json!([key, at, text.len() as u64]));
+        at += text.len() as u64;
     }
+    let texts: Vec<&[u8]> = frames.iter().map(|(_, text)| text.as_slice()).collect();
+    let texts = compressed(&texts.concat())?;
     let index = json!({"schema": FACTS_SCHEMA, "unit": unit, "functions": entries});
     let index = compressed(&serde_json::to_vec(&index).map_err(|error| error.to_string())?)?;
+    let at = (header.len() + texts.len()) as u64;
     let length = (index.len() as u64).to_le_bytes();
     let footer = [&at.to_le_bytes()[..], &length, INDEX_MAGIC].concat();
-    let frames = frames.into_iter().map(|(_, frame)| frame);
-    let pieces: Vec<Vec<u8>> = std::iter::once(header)
-        .chain(frames)
-        .chain([index, footer])
-        .collect();
-    Ok(pieces.concat())
+    Ok([header, texts, index, footer].concat())
+}
+
+/// A facts pack's index and its texts, decompressed.
+fn unpacked(bytes: &[u8]) -> Result<(Places, Vec<u8>), String> {
+    let (entries, at) = index_of(&mut std::io::Cursor::new(bytes), "a facts pack")?;
+    let end = usize::try_from(at).unwrap_or(usize::MAX);
+    let texts = bytes
+        .get(MAGIC.len() + FORMAT.len()..end)
+        .unwrap_or_default();
+    let texts = zstd::decode_all(texts).map_err(|error| error.to_string())?;
+    Ok((entries, texts))
+}
+
+/// Where each text lies in the facts pack at `path`, in order, with its key if it has one, as its
+/// index says, read without reading the texts.
+fn pack_index(path: &Path) -> Result<Places, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let (entries, _) = index_of(&mut file, &path.display().to_string())?;
+    Ok(entries)
 }
 
 // rstyle-allow(side_effect_density): IO boundary: reads a facts pack's header, footer and index
-/// Where each key's frame lies in the facts pack at `path`, as its index says, read without
-/// reading the frames.
-fn pack_index(path: &Path) -> Result<Vec<(String, [u64; 2])>, String> {
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    let mut file = std::fs::File::open(path).map_err(failed)?;
-    let header = read_at(&mut file, SeekFrom::Start(0), MAGIC.len() + FORMAT.len());
+/// A facts pack's index, read from its header, footer and index alone, and where its texts end.
+fn index_of(pack: &mut (impl Read + Seek), named: &str) -> Result<(Places, u64), String> {
+    let failed = |error: std::io::Error| format!("{named}: {error}");
+    let header = read_at(pack, SeekFrom::Start(0), MAGIC.len() + FORMAT.len());
     if !header
         .map_err(failed)?
         .starts_with(&[MAGIC.as_slice(), &FORMAT[..1]].concat())
     {
-        return Err(format!("{} is not a facts pack this reads", path.display()));
+        return Err(format!("{named} is not a facts pack this reads"));
     }
-    let footer = read_at(&mut file, SeekFrom::End(-(FOOTER as i64)), FOOTER).map_err(failed)?;
+    let footer = read_at(pack, SeekFrom::End(-(FOOTER as i64)), FOOTER).map_err(failed)?;
     if &footer[16..] != INDEX_MAGIC {
-        let path = path.display();
-        return Err(format!("{path} doesn't end with its index's place"));
+        return Err(format!("{named} doesn't end with its index's place"));
     }
     let at = u64::from_le_bytes(footer[..8].try_into().expect("eight bytes"));
     let length = u64::from_le_bytes(footer[8..16].try_into().expect("eight bytes"));
     let length = usize::try_from(length).map_err(|error| error.to_string())?;
-    let compressed = read_at(&mut file, SeekFrom::Start(at), length).map_err(failed)?;
+    let compressed = read_at(pack, SeekFrom::Start(at), length).map_err(failed)?;
     let text = zstd::decode_all(compressed.as_slice()).map_err(failed)?;
-    index_entries(&text)
+    Ok((index_entries(&text)?, at))
 }
 
 // rstyle-allow(side_effect_density): IO boundary: reads part of a file
 /// The `length` bytes of `file` from `at`.
-fn read_at(file: &mut std::fs::File, at: SeekFrom, length: usize) -> std::io::Result<Vec<u8>> {
+fn read_at(file: &mut (impl Read + Seek), at: SeekFrom, length: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = vec![0; length];
     file.seek(at)?;
     file.read_exact(&mut bytes)?;
     Ok(bytes)
 }
 
-/// The key and place of each frame a facts pack's index lists.
-fn index_entries(text: &[u8]) -> Result<Vec<(String, [u64; 2])>, String> {
+/// The key, if any, and place of each text a facts pack's index lists.
+fn index_entries(text: &[u8]) -> Result<Places, String> {
     let index: Value = serde_json::from_slice(text).map_err(|error| error.to_string())?;
     if index["schema"] != FACTS_SCHEMA {
         return Err("a facts pack of another schema".into());
@@ -411,9 +705,12 @@ fn index_entries(text: &[u8]) -> Result<Vec<(String, [u64; 2])>, String> {
     entries
         .iter()
         .map(
-            |entry| match (entry[0].as_str(), entry[1].as_u64(), entry[2].as_u64()) {
-                (Some(key), Some(at), Some(length)) => Ok((key.to_owned(), [at, length])),
-                _ => Err("an index names a frame by its key, offset and length".to_string()),
+            |entry| match (&entry[0], entry[1].as_u64(), entry[2].as_u64()) {
+                (Value::String(key), Some(at), Some(length)) => {
+                    Ok((Some(key.clone()), [at, length]))
+                }
+                (Value::Null, Some(at), Some(length)) => Ok((None, [at, length])),
+                _ => Err("an index names a text by its key, offset and length".to_string()),
             },
         )
         .collect()
@@ -432,7 +729,7 @@ struct Keys<'a> {
 }
 
 impl<'a> Keys<'a> {
-    fn new(document: &'a Document, unit: &'a Unit, scope: &str) -> Self {
+    fn new(document: &'a Document, unit: &'a Unit, scope: &str, demand: Demand) -> Self {
         let definitions: HashMap<&str, &Definition> = unit
             .definitions
             .iter()
@@ -445,9 +742,7 @@ impl<'a> Keys<'a> {
                 *identities.entry(&definition.stable_identity).or_default() += 1;
             }
         }
-        let mut shared = Hashing::default();
-        shared.0.update(scope.as_bytes());
-        shared.0.update(own_fields(document).as_bytes());
+        let mut shared = Hashing::for_scope(scope, document);
         let tables = (
             unit.definitions
                 .iter()
@@ -457,6 +752,18 @@ impl<'a> Keys<'a> {
             unit.files.iter().map(Said::of).collect::<Vec<_>>(),
         );
         shared.write(&tables).expect("a unit's tables serialize");
+        // A callee can change a caller's exact values, bounds or exit paths.
+        // Fingerprint bodies once for the analyses which can cross a call boundary.
+        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+        let namespace = &unit.language.name;
+        let values = demand.bounds || demand.values;
+        if (values && contracts.scalar(namespace).is_some())
+            || (demand.flow && contracts.flow(namespace).is_some())
+        {
+            shared
+                .write(&functions)
+                .expect("the unit's functions serialize");
+        }
         Keys {
             shared: shared.0.finalize().into(),
             definitions,
@@ -613,6 +920,13 @@ impl<'a> Said<'a> {
 struct Hashing(Sha256);
 
 impl Hashing {
+    fn for_scope(scope: &str, document: &Document) -> Self {
+        let mut shared = Self::default();
+        shared.0.update(scope.as_bytes());
+        shared.0.update(own_fields(document).as_bytes());
+        shared
+    }
+
     fn write(&mut self, value: &impl serde::Serialize) -> Result<(), String> {
         let mut writer = std::io::BufWriter::with_capacity(1 << 16, &mut *self);
         serde_json::to_writer(&mut writer, value).map_err(|error| error.to_string())?;

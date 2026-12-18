@@ -11,6 +11,230 @@
 schema = "rstyle.library-contracts/1"
 namespace = "go"
 
+[scalar]
+rules = [
+    "zero_initialization",
+    "shared_maps_with_zero_default",
+    "boxed_method_sets",
+    "implicit_receiver_adjustment",
+    "implicit_slot_returns",
+    "closable_fifo_channels",
+    "array_copies_and_slice_views",
+    "byte_addressed_views",
+    "utf8_text_conversions",
+    "field_tags_affect_identity",
+    "unevaluated_constant_extents",
+    "unevaluated_constant_layouts",
+]
+true_constant = "go:true"
+false_constant = "go:false"
+unary_plus = "go:plus"
+byte_length = "go:len"
+byte_constants = "go:exact-constants"
+exact_integer_types = ["go:untyped-int", "go:untyped-rune"]
+slice_expression = "go:slice"
+slice_bounds = "go:slice-bounds"
+slice_roles = ["low", "high", "max"]
+ignored_field = "_"
+channel_directions = ["both", "send", "receive"]
+capacity = "go:cap"
+make = "go:make"
+new_variable = "go:new"
+unsafe_add = "go:unsafe.Add"
+unsafe_slice = "go:unsafe.Slice"
+unsafe_slice_data = "go:unsafe.SliceData"
+unsafe_string = "go:unsafe.String"
+unsafe_string_data = "go:unsafe.StringData"
+arbitrary_pointee = "go:unsafe.ArbitraryType"
+address_layouts = "go:address-layouts"
+constant_layout_queries = ["go:unsafe.Alignof", "go:unsafe.Offsetof", "go:unsafe.Sizeof"]
+uintptr = "uintptr"
+real_component = "go:real"
+imaginary_component = "go:imag"
+complex_value = "go:complex"
+type_assertion = "TypeAssertExpr"
+method_sets = "go:method-sets"
+method_targets = "go:method-targets"
+method_value = "go:method-value"
+interface_sets = "go:interface-sets"
+complex64 = "go:complex64"
+complex128 = "go:complex128"
+untyped_float = "go:untyped-float"
+not_a_number = "go:math.NaN"
+infinity = "go:math.Inf"
+sign_bit = "go:math.Signbit"
+copy_sign = "go:math.Copysign"
+append = "go:append"
+copy = "go:copy"
+clear = "go:clear"
+delete = "go:delete"
+close = "go:close"
+send = "go:send"
+receive = "go:receive"
+channel_types = "go:channel-types"
+spread_arguments = "go:spread-arguments"
+counted_loop_header = "for.header"
+named_results = "go:named-results"
+primitive_aliases = { byte = "uint8", rune = "int32" }
+nil = "go:nil"
+minimum = "go:min"
+maximum = "go:max"
+
+[scalar.lexical_bindings]
+extension = "go:lexical-bindings"
+key_separator = ":"
+kind_field = "kind"
+type_field = "type"
+type_parameter = "type_parameter"
+
+[scalar.reflect]
+type_for = "go:reflect.TypeFor"
+type_field = "go:reflect.Type.Field"
+tag_get = "go:reflect.StructTag.Get"
+type_object = "go:reflect.Type"
+struct_field = "go:reflect.StructField"
+struct_tag = "go:reflect.StructTag"
+tags = "go:field-tags"
+tag_member = "Tag"
+
+[scalar.reflect.lookup]
+separator = " "
+assignment = ":"
+quote = '"'
+escape = '\'
+
+[flow]
+permanent_blocks = "go:permanent-blocks"
+blocking_reasons = ["nil_channel", "isolated_channel", "no_enabled_select_case"]
+
+[flow.calls]
+rules = [
+    "save_operands_at_registration", "split_tuple_results", "implicit_slot_returns",
+    "direct_cleanup_handlers", "fatal_detached_failure", "report_unhandled_payload",
+    "earliest_ready_initializer",
+]
+synchronous_calls = ["CallExpr", "PackageInit.call", "ProgramStart.call"]
+detached = { extension = "go:go", mode = "goroutine" }
+cleanup = { extension = "go:defer", mode = "defer" }
+
+[flow.calls.results]
+named_slots = "go:named-results"
+return_statement = "ReturnStmt"
+expression_list = "ExprList"
+dynamic_sequence_default = "nil"
+channel_default = "nil"
+
+[flow.calls.results.defaults]
+integer = "0"
+float = "0"
+char = "0"
+bool = "false"
+string = ""
+interface = "nil"
+reference = "nil"
+pointer = "nil"
+map = "nil"
+function = "nil"
+
+[flow.calls.initialization]
+modifier = "go:package-initialization"
+groups = "go:initializer-groups"
+assignment = "ValueSpec.initialize"
+
+[flow.calls.entry]
+function = "main"
+package = "main"
+package_declarations = "go:package-clauses"
+package_name_field = "name"
+normal_return = "exit_without_waiting_for_goroutines"
+
+[flow.calls.unwind]
+causes = "go:panic-causes"
+recovery_sites = "go:recover-sites"
+cause_field = "kind"
+argument_field = "argument"
+null_marker = "nil_interface"
+explicit_cause = "explicit"
+argument_payload = "argument"
+null_payload = "panic_nil_error"
+runtime_payload = "runtime_error"
+transparent_operations = ["go:print", "go:println"]
+
+[flow.calls.outputs]
+"go:print" = {}
+"go:println" = { separator = " ", terminator = "\n" }
+
+[flow.communication]
+rules = [
+    "blocking_channels", "closed_send_panics", "closed_receive_drains_then_zero",
+    "fifo_delivery", "blocking_selection", "lexical_effects",
+]
+channel_types = "go:channel-types"
+channel_operands = "go:channel-operands"
+channel_availability = "go:channel-availability"
+send = "go:send"
+receive = "go:receive"
+bidirectional = "both"
+send_only = "send"
+receive_only = "receive"
+length = "go:len"
+capacity = "go:cap"
+ready_buffered_send = "ready_buffered_send"
+disabled_channels = ["nil_channel", "isolated_channel"]
+closed_send_cause = "send_closed_channel"
+select_statement = "SelectStmt"
+select_header = "select.header"
+implicit_pattern = "select.implicit-pattern"
+default_pattern = "Clause.default"
+operand_modes = "go:operand-modes"
+call_expression = "CallExpr"
+unary_expression = "UnaryExpr"
+map_entry = "KeyValueExpr"
+logical_and = "and"
+logical_or = "or"
+dereference = "deref"
+
+[flow.iteration]
+rules = [
+    "zero_based_count", "utf8_byte_offsets", "indexed_sequences", "fixed_sequence_references",
+    "unordered_map_pairs", "live_map_updates", "null_collections_are_empty", "channel_receives",
+    "binding_lifetimes", "stop_on_false_with_reentry_panic", "boxed_type_equality",
+    "concrete_type_cases", "reference_is_pointer",
+]
+range_statement = "RangeStmt"
+omitted_pattern = "RangeStmt.range"
+max_yield_arity = 2
+logical_not = "not"
+iteration_bindings = "go:iteration-bindings"
+reuse_binding = "reuse"
+copy_binding = "copy_before_post"
+item_binding = "range_item"
+stable_map_ranges = "go:stable-map-ranges"
+remove_entry = "go:delete"
+byte_constants = "go:exact-constants"
+index_type = "int"
+code_point_type = "rune"
+null_operation = "go:nil"
+null_literal = "nil"
+type_switch = "TypeSwitchStmt"
+type_arguments_open = "["
+sequence_open = "["
+sequence_close = "]"
+pointer_prefix = "*"
+primitive_aliases = { byte = "uint8", rune = "int32" }
+aggregate_comparisons = "go:aggregate-comparisons"
+ignored_field = "_"
+conversion = "CallExpr.conversion"
+statement_wrapper = "Stmt"
+equal = "eq"
+unequal = "ne"
+
+[flow.iteration.member_relations]
+equal = "equal"
+unequal = "unequal"
+incomparable = "incomparable"
+unknown = "unknown"
+
 [[allocation]]
 basis = "The built-in allocator creates a fresh native slice header and backing storage with exactly the requested length; replacing an element invokes no setter and leaves the header's length unchanged. The type operand is static; length evaluation and allocation costs remain separate."
 storage = "FreshNativeSequence"

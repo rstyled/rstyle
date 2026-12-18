@@ -41,8 +41,9 @@ pub(crate) struct RunArgs {
     /// Mine for shared abstractions. Shorthand for `--filter patterns`.
     #[arg(long)]
     patterns: bool,
-    /// What to run: check, patterns, bounds, flow, defects, or <frontend>:<analysis>. Comma-separated
-    /// or repeated [default: everything].
+    /// What to run: all, which is every core analysis and every one the frontend offers, or check,
+    /// patterns, bounds, flow, defects and <frontend>:<analysis>, comma-separated or repeated
+    /// [default: all].
     #[arg(long, value_delimiter = ',')]
     filter: Vec<String>,
     /// Save the run in this new directory instead of the default location.
@@ -731,8 +732,18 @@ impl Plan<'_> {
     /// Writes the report and SARIF, then publishes the whole run. The report is compressed
     /// here and printed plain, so `--format json | jq` keeps working.
     fn save(&self, unified: &Unified, staged: Staged, documents: usize) -> Result<PathBuf, String> {
-        unified.write_sarif(staged.path(), &self.source, &self.config)?;
-        transport::write_json(&staged.path().join(REPORT_FILE), Encoding::Zstd, unified)?;
+        let report = staged.path().join(REPORT_FILE);
+        // Both read the finished results, so the SARIF files are written while the report is.
+        let (sarif, written) = std::thread::scope(|scope| {
+            let sarif =
+                scope.spawn(|| unified.write_sarif(staged.path(), &self.source, &self.config));
+            let written = rstyle_core::unified::verbatim(|| {
+                transport::write_json_unsealed(&report, Encoding::Zstd, unified)
+            });
+            (sarif.join(), written)
+        });
+        sarif.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        written?;
         let policy = crate::config_path(self.cli.config.clone(), &self.project);
         keep_policy(policy.as_deref(), staged.path())?;
 
@@ -772,15 +783,17 @@ impl Plan<'_> {
     }
 
     // rstyle-allow(side_effect_density): IO boundary: records which facts the store keeps
-    /// Records where the store keeps each unit's function facts now, and says how many it reused.
+    /// Records where the store keeps each unit's function facts now, and says how many it reused
+    /// and which manifest names this run's facts, for a store elsewhere to copy.
     fn kept_facts(&self, facts: Option<&FunctionFacts>) -> Result<(), String> {
         let Some((facts, store)) = facts.zip(self.args.store.as_deref()) else {
             return Ok(());
         };
-        let counts = facts.finish()?;
-        let (reused, total) = (counts.reused, counts.reused + counts.derived);
+        let kept = facts.finish()?;
+        let (reused, total) = (kept.reused, kept.reused + kept.derived);
         let store = store.display();
         eprintln!("rstyle: reused {reused} of {total} functions' facts from {store}");
+        eprintln!("rstyle: facts kept in {store} as {}", kept.manifest);
         Ok(())
     }
 

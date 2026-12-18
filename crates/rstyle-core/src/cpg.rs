@@ -4,6 +4,10 @@
 //! This module derives the facts of the style rules, and the parameter details,
 //! signature shapes, mutated types and dependence graphs the pattern analyses read.
 
+#[cfg(test)]
+#[path = "../../../tests/frontends/captures.rs"]
+pub(crate) mod test_captures;
+
 pub mod bounds;
 mod comments;
 pub mod defects;
@@ -28,7 +32,7 @@ pub mod transport;
 pub mod tree;
 
 pub use facts::{CAPABILITIES, LAYERS, all_facts, derivable_facts, rule_facts};
-pub use pool::{OnRecords, Order, Pool, keep_records, pooled_records};
+pub use pool::{Loaded, OnRecords, Order, Pool, keep_records, pooled_records};
 pub use run::{RunInputs, run_inputs};
 pub use stream::{read_records, visit_records};
 
@@ -149,6 +153,8 @@ mod failures_tests;
 mod flow_tests;
 #[cfg(test)]
 mod guard_clause_tests;
+#[cfg(test)]
+mod late_tests;
 #[cfg(test)]
 mod library_callee_tests;
 #[cfg(test)]

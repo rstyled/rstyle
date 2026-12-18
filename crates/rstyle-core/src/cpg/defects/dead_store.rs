@@ -7,7 +7,7 @@
 //! y, err := g(x) // the first err is gone
 //! ```
 
-use super::super::flow::{Vertex, changed_elsewhere};
+use super::super::flow::{Vertex, changed_elsewhere, written_late};
 use super::super::model::{AccessMode, Function, Node, NodeKind, Origin, Symbol, TypeKind};
 use super::super::tree::{self, Body, Tables};
 use super::{Defect, Reading};
@@ -63,10 +63,11 @@ fn defect(reading: &Reading<'_>, node: &Node, symbol: &str) -> Result<Defect, St
 
 /// Symbols a read of the name doesn't account for, or whose stores aren't only that value. A
 /// closure reads what it captures when it's called, whenever that is, a named result is read by
-/// the return, and a read off the flow can't be placed before or after anything. A destructor is
-/// what running out of scope is for, as a lock guard's is. A type the frontend can't describe
-/// might do anything when written, as a volatile int does, and so can a type parameter. A leading
-/// underscore says that it's deliberate.
+/// the return, and a read off the flow can't be placed before or after anything, nor can a write
+/// in lazy code, which runs where its value is consumed. A destructor is what running out of
+/// scope is for, as a lock guard's is. A type the frontend can't describe might do anything when
+/// written, as a volatile int does, and so can a type parameter. A leading underscore says that
+/// it's deliberate.
 fn unreliable<'f>(function: &'f Function, reading: &Reading<'f>) -> BTreeSet<&'f str> {
     let signature = declared_by_signature(function);
     let captured = function
@@ -86,6 +87,7 @@ fn unreliable<'f>(function: &'f Function, reading: &Reading<'f>) -> BTreeSet<&'f
 
     changed_elsewhere(function, &reading.flow)
         .into_iter()
+        .chain(written_late(function, &reading.flow))
         .chain(captured)
         .chain(reads_off_the_flow(function, reading))
         .chain(not_for_their_value)
@@ -151,9 +153,13 @@ fn stores_a_value(
     while let Some(parent) = parents.get(at.id.as_str()) {
         match parent.kind {
             NodeKind::Assignment | NodeKind::DestructuringAssignment => {
-                return Ok(parent.children.first() == Some(&at.id));
+                return Ok(parent.provenance.origin == Origin::Source
+                    && parent.children.first() == Some(&at.id));
             }
-            NodeKind::LocalDeclaration => return computed_initializer(parent, body),
+            NodeKind::LocalDeclaration => {
+                return Ok(parent.provenance.origin == Origin::Source
+                    && computed_initializer(parent, body)?);
+            }
             NodeKind::Tuple
             | NodeKind::Array
             | NodeKind::RecordConstruction

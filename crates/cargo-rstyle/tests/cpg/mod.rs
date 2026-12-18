@@ -420,6 +420,7 @@ pub(crate) fn derived(out: &Path) -> Vec<rstyle_core::facts::FnFacts> {
         graphs: true,
         bounds: false,
         flow: false,
+        values: false,
         defects: false,
     };
     rstyle_core::cpg::run_records(documents, demand)
@@ -525,6 +526,7 @@ mod stdin;
 mod store;
 mod tables;
 mod transport;
+mod values;
 
 fn parsed(documents: &[String]) -> Vec<Value> {
     documents

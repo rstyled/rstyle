@@ -2204,3 +2204,28 @@ fn a_language_without_a_wording_file_reads_core_s_neutral_text() {
         }
     }
 }
+
+// The comment line above a function, as its language writes comments.
+
+const DECORATED: &str =
+    "# rstyle-allow(fn_params): mirrors the C API\n@functools.cache\ndef f(a, b):\n    return a\n";
+
+fn decorated(namespace: &str) -> Value {
+    let mut fx = Fixture::new(DECORATED);
+    fx.node(("a", "identifier"), ("a", "return "), &[]);
+    let mut document = fx.document("def f(a, b)");
+    document["producer"]["namespace"] = json!(namespace);
+    document
+}
+
+#[test]
+fn a_python_suppression_is_read_above_the_decorators() {
+    assert_eq!(
+        facts_of(decorated("py"))[0].preceding_line,
+        "// rstyle-allow(fn_params): mirrors the C API"
+    );
+    assert_eq!(
+        facts_of(decorated("rust"))[0].preceding_line,
+        "@functools.cache"
+    );
+}

@@ -8,6 +8,7 @@ const DEMAND: Demand = Demand {
     graphs: false,
     bounds: false,
     flow: false,
+    values: false,
     defects: true,
 };
 
@@ -806,6 +807,45 @@ fn a_branch_a_macro_wrote_is_not_compared() {
             20, 30, 41, 102, 133, 141, 150, 159, 168, 176, 184, 195, 204, 214, 222, 232, 241
         ]
     );
+}
+
+#[test]
+fn strings_that_differ_in_whitespace_are_not_the_same_code() {
+    let mut document = identical_branches();
+    let content = &mut document["unit"]["files"][0]["content"];
+    let text = content.as_str().unwrap();
+    let spaced = text.replacen("\"TODO\"", "\" ODO\"", 1);
+    *content = json!(spaced.replacen("\"TODO\"", "\"ODO \"", 1));
+    let report = report_of(vec![document], &Config::default());
+    assert!(report.defects.iter().all(|row| row.line != 176));
+    assert_eq!(report.defects.len(), 17);
+}
+
+#[test]
+fn unquoted_interpolation_text_is_compared_with_its_literal_whitespace() {
+    // Use the fixture's two six-byte string spans for unquoted debug prefixes.
+    let first = "x=    ";
+    for (second, identical) in [(first, true), (" x=   ", false)] {
+        let mut document = identical_branches();
+        let content = &mut document["unit"]["files"][0]["content"];
+        let text = content.as_str().unwrap().replacen("\"TODO\"", first, 1);
+        *content = json!(text.replacen("\"TODO\"", second, 1));
+
+        let nodes = document["unit"]["functions"][19]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let fragments = nodes.iter_mut().filter(|node| node["kind"] == "literal");
+        for (node, prefix) in fragments.zip([first, second]) {
+            node["original_kind"] = json!("InterpolationText");
+            node["literal"] = json!(prefix);
+            node["value"]["value"] = json!(prefix);
+        }
+        let report = report_of(vec![document], &Config::default());
+        assert_eq!(
+            found_at(&report).contains(&(176, "identical_branches", true)),
+            identical
+        );
+    }
 }
 
 #[test]

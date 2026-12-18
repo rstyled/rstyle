@@ -198,6 +198,43 @@ risk compares it as a function, by its graph and by its own text: its span, less
 A change to a method is that method's, and a decorator's is the module's, since that's where it runs. A desugaring
 from any other construct, such as an `async fn`'s, leaves the function the author's.
 
+### Analysis roles
+
+A frontend owns its operation keys, extension keys and syntax tags. Keep the mapping from those
+spellings to analysis roles in its existing `runtime_bounds/contracts/<namespace>.toml` file. Core
+selects trusted contracts by the unit's namespace once when building its tables. A capture can
+supply evidence for a role, but cannot register an operation or set the semantics of a query.
+
+Use a standard CPG node, type, reference or access whenever it distinguishes the operation. When
+two forms share a CPG shape and have different semantics, add a typed role and a negative control.
+For example, an ordinary call and an invocation saved during registration can have identical
+operands. The scheduling role determines when to consume the arguments and which frame can run
+the invocation. A name or a matching list of operands alone is insufficient.
+
+The optional `scalar` profile selects fixed-width wrapping integers, byte-indexed strings and
+bounded local storage. The unit must also declare wrapping arithmetic. The optional `flow`
+profile adds call, iteration and communication roles. Omit either profile to keep its analyses
+inactive. Within a profile the `rules` sets default to empty. Operation names identify events.
+A rule supplies a guarantee that a graph alone cannot establish.
+
+| Evidence in the graph | What the frontend must guarantee |
+| --- | --- |
+| A send, a receive and a capacity | Blocking behavior, the outcome of closing each direction and FIFO delivery are separate rules. A queued source also requires a private buffer and a proven order. |
+| A scheduled call and its arguments | Saving operands at registration requires a rule. Capture modes decide which bindings alias the caller. Copying a value never establishes a shared slot. |
+| A failure escaping a detached call | Process termination and reporting the original payload are independent rules. The output uses `async_panics` for every producer. |
+| A tuple result or a return without operands | Splitting result slots, reading named slots and supplying an initial value for each type require independent declarations. |
+| A constant result for a query | Skipping operand evaluation requires an explicit guarantee for the query family. |
+
+For example, a frontend with buffered channels might lack a delivery-order guarantee. Leave out
+`fifo_delivery` in `flow.communication.rules` and the analyzer will withhold a queued source.
+The scalar evaluator has separate requirements for executing an entire channel operation.
+A producer without the full storage model must omit `closable_fifo_channels` in `scalar.rules`.
+
+Exercise the generic analysis with alternate role names and an unregistered namespace. Hold the
+input graph fixed and remove the relevant rule to check that the conclusion disappears. Keep native
+programs, their captured documents and producer-specific expectations under `tests/frontends/`.
+Run those contract tests with `cargo test --locked -p rstyle-core --test frontend_contracts`.
+
 ### A language's words
 
 Core says its reasons, labels and proposals in neutral terms, such as a writable reference or a closure
@@ -294,6 +331,25 @@ these routes. The driver writes nothing else, and no route reads rustc directly.
 - immediate dominators and post-dominators
 - each loop's back edges
 - a dependence graph of data, control and execution edges
+- `results` edges from each reachable explicit return operand to its return statement and normal exit
+
+The expression must dominate the return. Normally the return must transfer directly to the normal exit.
+A Python invocation result can also pass through a straight-line `finally` suite if each step has exactly one
+successor, its immediate post-dominator, and the block resumes the pending return at the normal exit.
+A replacement return or another transfer disqualifies that path. Only the invocation result describes the
+value after cleanup, since cleanup may mutate the object. The edge can carry a type and a complete value. A value with context
+`py:initial-call` is limited to a first zero-argument call immediately after ordinary isolated module initialization
+on CPython 3.13 at optimization level zero. It assumes standard builtins and libraries and no intervening writes,
+calls or external hooks. The more restrictive `py:fresh-directory-call` also requires an initially empty,
+writable working directory, successful local file operations and no other application modules on the search path.
+The still more restrictive `py:isolated-linux-call` also requires a stock GIL-enabled, 64-bit little-endian
+CPython 3.13.5 release on Linux started with `-I -S -B`, with its default frozen modules and full standard library,
+64-bit SipHash-1-3 (128-bit seed, no small-string cutoff), no environment overrides or third-party packages,
+canonical working and temporary directory paths on a case-sensitive file system, and usable temporary storage. A
+function carries at most one context. Where several appear, or one is malformed, no context applies and no
+weaker one is chosen instead.
+Every context preserves every other path and supplies no constant for a later call. Missing values
+remain unknown. Older saved flow reports can omit `results`.
 
 A data edge is a write that can reach a read. A control edge marked `termination` holds only because a loop before its
 target might never finish.
