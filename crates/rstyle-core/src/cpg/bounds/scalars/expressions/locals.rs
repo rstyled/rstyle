@@ -2,13 +2,13 @@
 //! scope so a binding is visible only after its initializer and within its block.
 
 use super::{Evaluator, Node, NodeKind, Scalar, fits};
-use crate::cpg::model::{AccessMode, RefStatus, TargetKind};
+use crate::cpg::model::{AccessMode, RefStatus, Symbol, TargetKind, TypeKind};
 use std::collections::BTreeSet;
 
 const MAX_LOCALS: usize = 32;
 const MAX_ACCESSES: usize = 256;
 
-impl Evaluator<'_, '_, '_> {
+impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn block(&self, node: &Node, depth: usize) -> Option<Scalar> {
         let (tail, declarations) = node.children.split_last()?;
         let tail = self.facts.body.node(tail).ok()?;
@@ -47,6 +47,12 @@ impl Evaluator<'_, '_, '_> {
         {
             return self.destructure(pattern, init, depth);
         }
+        if pattern.kind == NodeKind::PatternBinding
+            && matches!(init.kind, NodeKind::Tuple | NodeKind::RecordConstruction)
+            && self.plain(node)
+        {
+            return self.store_aggregate(pattern, init, depth);
+        }
         self.kind(node)?;
         if !pattern.children.is_empty() {
             return None;
@@ -79,15 +85,26 @@ impl Evaluator<'_, '_, '_> {
     }
 
     pub(super) fn bind_sites(&mut self, sites: &[&Node], value: Option<Scalar>) -> Option<()> {
-        let (pattern, alternatives) = sites.split_first()?;
+        let pattern = sites.first()?;
         let kind = self.kind(pattern)?;
+        if value.as_ref().is_some_and(|v| !fits(v, kind)) {
+            return None;
+        }
+        self.binding_symbol(sites)?;
+        if let Some(value) = value {
+            self.locals.insert(pattern.id.clone(), value);
+        }
+        Some(())
+    }
+
+    fn binding_symbol(&self, sites: &[&Node]) -> Option<&'a Symbol> {
+        let (pattern, alternatives) = sites.split_first()?;
         if !self.profile.local_bindings
             || self.locals.len() >= MAX_LOCALS
             || self.locals.contains_key(&pattern.id)
             || pattern.kind != NodeKind::PatternBinding
             || pattern.binding_mode.as_deref() != Some("value")
             || !pattern.modifiers.is_empty()
-            || value.as_ref().is_some_and(|v| !fits(v, kind))
         {
             return None;
         }
@@ -108,10 +125,65 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
-        if let Some(value) = value {
-            self.locals.insert(pattern.id.clone(), value);
+        Some(symbol)
+    }
+
+    fn store_aggregate(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        if !self.plain(pattern) || !pattern.children.is_empty() {
+            return None;
         }
+        let symbol = self.binding_symbol(&[pattern])?;
+        if symbol.mutable || !self.facts.body.function.places.is_empty() {
+            return None;
+        }
+        let value = match init.kind {
+            NodeKind::Tuple if self.profile.tuple_locals => {
+                let Scalar::Tuple(values) = self.scrutinee(init, depth)? else {
+                    return None;
+                };
+                // Keep only flat products of primitive values, including ignored fields.
+                if values.is_empty() || values.iter().any(|v| matches!(v, Scalar::Tuple(_))) {
+                    return None;
+                }
+                Scalar::Tuple(values)
+            }
+            NodeKind::RecordConstruction => self.stored_record(init, depth)?,
+            _ => return None,
+        };
+        self.locals.insert(pattern.id.clone(), value);
         Some(())
+    }
+
+    /// Only explicit destructuring and projection may read the stored items.
+    /// General tuple matching also needs the initializer's child nodes.
+    pub(super) fn tuple_local(&self, node: &Node) -> Option<Vec<Scalar>> {
+        let ty = self.facts.ty(node)?;
+        if !self.profile.tuple_locals || ty.kind != TypeKind::Tuple {
+            return None;
+        }
+        let Scalar::Tuple(values) = self.aggregate_local(node)? else {
+            return None;
+        };
+        (ty.items.as_ref()?.len() == values.len()).then_some(values)
+    }
+
+    pub(super) fn aggregate_local(&self, node: &Node) -> Option<Scalar> {
+        let symbol = self.facts.body.symbol(self.facts.local(node)?).ok()?;
+        let reference = self.facts.reference(node)?;
+        if !node.children.is_empty()
+            || node.synthetic
+            || node.label.is_some()
+            || node.definition.is_some()
+            || node.value.is_some()
+            || self.facts.adjusted_of(node)
+            || symbol.kind != "local"
+            || symbol.mutable
+            || reference.instance.is_some()
+            || reference.closure.is_some()
+        {
+            return None;
+        }
+        self.read(node)
     }
 
     pub(super) fn read(&self, node: &Node) -> Option<Scalar> {
@@ -177,6 +249,11 @@ impl Evaluator<'_, '_, '_> {
         seen.len() == sites.len()
     }
 }
+
+#[cfg(test)]
+mod record_reads;
+#[cfg(test)]
+mod tuple_reads;
 
 #[cfg(test)]
 mod tests {

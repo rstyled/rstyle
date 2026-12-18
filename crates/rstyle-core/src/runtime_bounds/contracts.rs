@@ -243,6 +243,9 @@ pub struct PureExpressions {
     /// Tuple patterns and their alternatives follow child order and share binding identities.
     #[serde(default)]
     pub tuple_patterns: bool,
+    /// Immutable bindings preserve their tuple components for typed reads.
+    #[serde(default)]
+    pub tuple_locals: bool,
     pub constructors: Option<SumConstructors>,
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
@@ -263,6 +266,9 @@ pub struct PureExpressions {
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
+    /// Immutable locals retain all primitive fields of a disjoint record.
+    #[serde(default)]
+    pub record_locals: bool,
     /// Direct local writes have nonescaping places, RHS-before-place evaluation
     /// and a linear runtime path that omits inert item declarations.
     #[serde(default)]

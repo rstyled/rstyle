@@ -24,6 +24,9 @@ impl Evaluator<'_, '_, '_> {
     }
 
     fn aggregate_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        if pattern.kind == NodeKind::PatternTuple && self.plain(pattern) {
+            return self.tuple_bindings(pattern, init, depth);
+        }
         if !self.plain(init) {
             return None;
         }
@@ -34,25 +37,37 @@ impl Evaluator<'_, '_, '_> {
                 };
                 self.match_record(pattern, init, &items)?.then_some(())
             }
-            (NodeKind::PatternTuple, NodeKind::Tuple) if self.plain(pattern) => {
-                let Scalar::Tuple(items) = self.scrutinee(init, depth)? else {
-                    return None;
-                };
-                let fields = self.field_observation(pattern)?;
-                let gap = usize::try_from(fields.get("rest_index")?.as_u64()?).ok()?;
-                if fields.len() != 1 {
-                    return None;
-                }
-                let parts = self.facts.body.children(pattern).ok()?;
-                let types = self.facts.ty(init)?.items.as_deref()?;
-                let fields: Vec<_> = types.iter().zip(items).collect();
-                self.positional(&parts, gap, &fields)
-            }
             (NodeKind::PatternSequence, NodeKind::Array) if self.plain(pattern) => {
                 self.sequence_bindings(pattern, init, depth)
             }
             _ => None,
         }
+    }
+
+    fn tuple_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        let items = match init.kind {
+            NodeKind::Tuple => {
+                let Scalar::Tuple(items) = self.scrutinee(init, depth)? else {
+                    return None;
+                };
+                items
+            }
+            NodeKind::Identifier => self.tuple_local(init)?,
+            _ => return None,
+        };
+        let gap = match self.optional_fields(pattern)? {
+            Some(fields) if fields.len() == 1 => {
+                usize::try_from(fields.get("rest_index")?.as_u64()?).ok()?
+            }
+            None if init.kind == NodeKind::Identifier && pattern.children.len() == items.len() => {
+                items.len()
+            }
+            _ => return None,
+        };
+        let parts = self.facts.body.children(pattern).ok()?;
+        let types = self.facts.ty(init)?.items.as_deref()?;
+        let fields: Vec<_> = types.iter().zip(items).collect();
+        self.positional(&parts, gap, &fields)
     }
 
     fn sequence_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {

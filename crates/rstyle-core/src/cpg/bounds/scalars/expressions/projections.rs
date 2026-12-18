@@ -10,6 +10,9 @@ use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind};
 impl Evaluator<'_, '_, '_> {
     pub(super) fn projection(&self, node: &Node, depth: usize) -> Option<Scalar> {
         let base = self.facts.body.node(node.children.first()?).ok()?;
+        if base.kind == NodeKind::Identifier && node.kind == NodeKind::FieldAccess {
+            return self.local_field(node, base);
+        }
         if self.facts.adjusted_of(base)
             || self.facts.reference(base).is_some()
             || base.synthetic
@@ -45,6 +48,36 @@ impl Evaluator<'_, '_, '_> {
             {
                 let index = self.facts.body.node(index).ok()?;
                 self.array_element(node, base, index, depth)
+            }
+            _ => None,
+        }
+    }
+
+    fn local_field(&self, node: &Node, base: &Node) -> Option<Scalar> {
+        if node.children.len() != 1 || !self.plain(node) {
+            return None;
+        }
+        let index = usize::try_from(node.member_index?).ok()?;
+        let ty = self.facts.ty(base)?;
+        let roles = &self.profile.projections;
+        match ty.kind {
+            TypeKind::Tuple if roles.contains("tuple_field") => {
+                if node.member.as_ref()? != &index.to_string()
+                    || ty.items.as_ref()?.get(index)? != node.ty.as_ref()?
+                {
+                    return None;
+                }
+                self.tuple_local(base)?.get(index).cloned()
+            }
+            TypeKind::Record if self.profile.record_locals && roles.contains("record_field") => {
+                let field = ty.fields.as_ref()?.get(index)?;
+                if node.member.as_ref()? != &field.name || node.ty.as_ref()? != &field.ty {
+                    return None;
+                }
+                let Scalar::Record(values) = self.aggregate_local(base)? else {
+                    return None;
+                };
+                values.get(&field.name).cloned()
             }
             _ => None,
         }

@@ -65,8 +65,22 @@ impl<'a> Evaluator<'_, '_, 'a> {
         (!record.overlay).then_some(record.fields)
     }
 
-    pub(in super::super) fn record_subject(&self, node: &Node, depth: usize) -> Option<Scalar> {
+    pub(in super::super) fn stored_record(&self, node: &Node, depth: usize) -> Option<Scalar> {
         let record = self.record_shape(node)?;
+        if !self.profile.record_locals
+            || self.facts.ty(node)?.kind != TypeKind::Record
+            || record.overlay
+        {
+            return None;
+        }
+        self.record_values(node, record, depth)
+    }
+
+    pub(in super::super) fn record_subject(&self, node: &Node, depth: usize) -> Option<Scalar> {
+        self.record_values(node, self.record_shape(node)?, depth)
+    }
+
+    fn record_values(&self, node: &Node, record: Record<'_>, depth: usize) -> Option<Scalar> {
         let names = node.members.as_deref()?;
         if node.kind != NodeKind::RecordConstruction
             || !self.plain(node)
