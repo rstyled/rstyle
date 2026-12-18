@@ -500,6 +500,13 @@ mod tests {
     }
 
     #[test]
+    fn scalar_semantics_must_be_unique_per_language() {
+        let go = include_str!("contracts/go.toml");
+        let error = Contracts::parse_all(&[go, go]).unwrap_err();
+        assert_eq!(error, "Duplicate scalar semantics for go");
+    }
+
+    #[test]
     fn embedded_contracts_key_operations_by_namespace() {
         let contracts = Contracts::embedded();
         assert!(!contracts.is_empty());

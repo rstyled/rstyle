@@ -67,7 +67,11 @@ impl<'a> Walk<'_, '_, 'a> {
         if declared.kind != TypeKind::Interface {
             return Key::of(v);
         }
-        let Scalar::Interface(pair) = self.interface_value(declared, node, v)? else {
+        self.dynamic_key(self.interface_value(declared, node, v)?)
+    }
+
+    fn dynamic_key(&self, boxed: Scalar) -> Option<Key> {
+        let Scalar::Interface(pair) = boxed else {
             return None;
         };
         let Some(pair) = pair else {
@@ -304,3 +308,6 @@ impl<'a> Walk<'_, '_, 'a> {
         Some(())
     }
 }
+
+#[cfg(test)]
+mod tests;

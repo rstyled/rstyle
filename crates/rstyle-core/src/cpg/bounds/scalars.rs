@@ -21,6 +21,10 @@ mod operations;
 mod pointers;
 mod reflection;
 mod storage;
+#[cfg(test)]
+pub(super) mod test_support;
+#[cfg(test)]
+mod tests;
 mod unsafe_memory;
 
 use super::super::model::{DefinitionKind, Literal, Node, NodeKind, RefStatus, TypeKind};
@@ -59,16 +63,17 @@ pub(super) enum Scalar {
 type Values<'a> = BTreeMap<&'a str, Scalar>;
 
 pub(super) fn known<'a>(facts: &Facts<'_, 'a>, arithmetic: Arithmetic) -> Values<'a> {
-    let Some(profile) = Contracts::embedded().scalar(facts.tables.language()) else {
+    let (Some(profile), Ok(root)) = (
+        Contracts::embedded().scalar(facts.tables.language()),
+        facts.body.root(),
+    ) else {
         return Values::new();
     };
     if arithmetic != Arithmetic::Wrapping || !matches!(facts.pointer_bits, 8 | 16 | 32 | 64) {
         return Values::new();
     }
     let mut walk = Walk::new(facts, profile, 2048);
-    if let Ok(root) = facts.body.root() {
-        walk.statement(root, 0);
-    }
+    walk.statement(root, 0);
     walk.values
 }
 

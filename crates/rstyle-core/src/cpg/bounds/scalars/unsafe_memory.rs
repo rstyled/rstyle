@@ -209,3 +209,177 @@ impl<'a> Walk<'_, '_, 'a> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_document, with_walk};
+    use super::{Address, Scalar, TypeKind, View};
+    use crate::cpg::model::{Document, NodeKind};
+
+    const MEMORY: &str = include_str!("../../testdata/unsafe-memory-go.cpg.json");
+
+    #[test]
+    fn raw_offsets_must_be_aligned_and_stay_within_the_same_allocation() {
+        with_walk(MEMORY, "shifted", |walk| {
+            for i in 0..2 {
+                walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
+                    .unwrap();
+            }
+            let add = node(walk, NodeKind::Call, 0);
+            let raw = walk.facts.ty(add).unwrap();
+            let ptr = walk.value(walk.child(add, 1).unwrap(), 0).unwrap();
+            let origin = node(walk, NodeKind::Literal, 0).ty.clone();
+            assert_eq!(walk.pointer_cast(raw, raw, ptr.clone()), Some(ptr.clone()));
+            assert_eq!(walk.pointer_cast(raw, raw, Scalar::Int(0)), None);
+            assert_eq!(walk.element_width(&raw.id), None);
+            assert_eq!(
+                walk.raw_add(ptr.clone(), -4),
+                Some(Scalar::RawPointer(
+                    Some(Address::Cell(0, 1)),
+                    origin.clone()
+                ))
+            );
+            for offset in [-12, -1, 4] {
+                assert_eq!(walk.raw_add(ptr.clone(), offset), None, "{offset}");
+            }
+            assert_eq!(walk.raw_add(Scalar::Int(0), 4), None);
+            let local = Scalar::RawPointer(Some(Address::Local("x".into())), origin);
+            assert_eq!(walk.raw_add(local, 4), None);
+            assert_eq!(walk.memory_call(add, &walk.profile.unsafe_slice, 0), None);
+            assert_eq!(walk.typed_view(add, true, 0), None);
+        });
+    }
+
+    #[test]
+    fn unsafe_add_cannot_interpret_a_boolean_constant_as_an_offset() {
+        let mut doc: Document = serde_json::from_str(MEMORY).unwrap();
+        let unit = doc.unit.as_mut().unwrap();
+        let boolean = unit
+            .types
+            .iter()
+            .find(|t| t.kind == TypeKind::Bool)
+            .unwrap();
+        let shifted = unit
+            .functions
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f.name == "shifted")
+            .unwrap();
+        let offset = &mut shifted.values[0];
+        assert_eq!(offset.value.value.as_deref(), Some("-4"));
+        offset.ty = Some(boolean.id.clone());
+        offset.value.kind = "bool".into();
+        offset.value.value = Some("true".into());
+        shifted
+            .nodes
+            .iter_mut()
+            .find(|n| Some(&n.id) == offset.node.as_ref())
+            .unwrap()
+            .ty = offset.ty.clone();
+        with_document(&doc, "shifted", |walk| {
+            for i in 0..2 {
+                walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
+                    .unwrap();
+            }
+            let add = node(walk, NodeKind::Call, 0);
+            assert_eq!(
+                walk.value(walk.child(add, 2).unwrap(), 0),
+                Some(Scalar::Bool(true))
+            );
+            assert_eq!(walk.call(add, 0), None);
+        });
+    }
+
+    #[test]
+    fn string_views_need_a_valid_window_of_byte_values() {
+        with_walk(MEMORY, "text", |walk| {
+            let slot = walk
+                .allocate([Scalar::Int(255), Scalar::Bool(false), Scalar::Int(256)].into())
+                .unwrap();
+            let cell = Some(Address::Cell(slot, 1));
+            assert_eq!(walk.memory_view(None, 0), Some(View::nil()));
+            assert_eq!(walk.memory_view(None, 1), None);
+            assert_eq!(
+                walk.memory_view(cell.clone(), 2),
+                Some(View::window(slot, 1, 2))
+            );
+            assert_eq!(walk.memory_view(cell.clone(), 3), None);
+            assert_eq!(walk.memory_view(cell, usize::MAX), None);
+            let at = |start| Scalar::StringView(View::window(slot, start, 1));
+            assert_eq!(walk.read_string(at(0)), Some(Scalar::Text(vec![255])));
+            assert_eq!(walk.read_string(at(1)), None);
+            assert_eq!(walk.read_string(at(2)), None);
+            assert_eq!(walk.read_string(Scalar::Int(255)), None);
+        });
+    }
+
+    #[test]
+    fn string_data_requires_a_known_backing_address_even_when_text_is_equal() {
+        with_walk(MEMORY, "text", |walk| {
+            for i in 0..2 {
+                walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
+                    .unwrap();
+            }
+            let data = node(walk, NodeKind::Call, 1);
+            let arg = walk.child(data, 1).unwrap();
+            let symbol = walk.facts.local(arg).unwrap();
+            let original = walk.value(arg, 0).unwrap();
+            let bytes = walk.read_string(original).unwrap();
+            assert_eq!(bytes, Scalar::Text(vec![5, 7]));
+            assert_eq!(
+                walk.call(data, 0),
+                Some(Scalar::Pointer(Some(Address::Cell(0, 1))))
+            );
+            assert_eq!(
+                walk.data_pointer(data, &walk.profile.unsafe_slice_data, 0),
+                None
+            );
+            walk.store(symbol, bytes).unwrap();
+            assert_eq!(walk.call(data, 0), None);
+        });
+    }
+
+    #[test]
+    fn slice_data_needs_a_slice_value_as_well_as_a_slice_type() {
+        let mut doc: Document = serde_json::from_str(MEMORY).unwrap();
+        let window = doc
+            .unit
+            .as_mut()
+            .unwrap()
+            .functions
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f.name == "window")
+            .unwrap();
+        // Use SliceData(x) so the argument is the local itself, without x[:0].
+        let at = window
+            .nodes
+            .iter()
+            .position(|n| n.original_kind == "SliceExpr")
+            .unwrap();
+        let slice = window.nodes.remove(at);
+        let data = window
+            .nodes
+            .iter_mut()
+            .find(|n| n.children.contains(&slice.id))
+            .unwrap();
+        data.children[1] = slice.children[0].clone();
+        with_document(&doc, "window", |walk| {
+            for i in 0..2 {
+                walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
+                    .unwrap();
+            }
+            let data = node(walk, NodeKind::Call, 1);
+            let symbol = walk.facts.local(walk.child(data, 1).unwrap()).unwrap();
+            assert_eq!(
+                walk.call(data, 0),
+                Some(Scalar::Pointer(Some(Address::Cell(0, 1))))
+            );
+            let array = Scalar::Sequence([Scalar::Int(3), Scalar::Int(7)].into());
+            walk.store(symbol, array).unwrap();
+            assert_eq!(walk.call(data, 0), None);
+        });
+    }
+}

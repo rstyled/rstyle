@@ -13,16 +13,21 @@ pub(in crate::cpg::bounds) enum Address {
 
 impl<'a> Walk<'_, '_, 'a> {
     pub(super) fn fresh_pointer(&mut self, value: Scalar) -> Option<Scalar> {
+        self.allocate_address(value)
+            .map(|addr| Scalar::Pointer(Some(addr)))
+    }
+
+    fn allocate_address(&mut self, value: Scalar) -> Option<Address> {
         if let Scalar::Sequence(items) = value {
             let view = self.array_view(items)?;
-            return Some(Scalar::Pointer(Some(Address::Array(view))));
+            return Some(Address::Array(view));
         }
         if self.heap.len() >= super::storage::MAX_ITEMS {
             return None;
         }
         let slot = self.heap.len();
         self.heap.push(value);
-        Some(Scalar::Pointer(Some(Address::Heap(slot))))
+        Some(Address::Heap(slot))
     }
 
     pub(super) fn address(&mut self, place: &'a Node, depth: usize) -> Option<Address> {
@@ -83,10 +88,7 @@ impl<'a> Walk<'_, '_, 'a> {
             }
             (NodeKind::RecordConstruction | NodeKind::Array, _) => {
                 let value = self.value(place, depth)?;
-                let Scalar::Pointer(addr) = self.fresh_pointer(value)? else {
-                    return None;
-                };
-                addr
+                self.allocate_address(value)
             }
             _ => None,
         }
@@ -186,3 +188,6 @@ impl<'a> Walk<'_, '_, 'a> {
         fields.get(node.member.as_deref()?).cloned()
     }
 }
+
+#[cfg(test)]
+mod tests;

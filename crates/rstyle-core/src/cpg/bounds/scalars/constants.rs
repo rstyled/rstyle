@@ -114,3 +114,55 @@ impl Walk<'_, '_, '_> {
                 .is_some_and(|(_, target)| target.id == def.id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_capture, with_walk};
+    use super::*;
+
+    const SCALARS: &str = include_str!("../../testdata/scalars-go.cpg.json");
+
+    #[test]
+    fn a_literal_requires_a_known_kind_and_a_remaining_walk_budget() {
+        with_walk(SCALARS, "twice", |walk| {
+            let n = node(walk, NodeKind::Literal, 0);
+            let mut literal = n.value.clone().unwrap();
+            assert_eq!(walk.literal(n, &literal), Some(Scalar::Int(2)));
+            literal.kind = "unsupported".into();
+            assert_eq!(walk.literal(n, &literal), None);
+            walk.remaining = 1;
+            assert!(walk.constant_tree(n, 0));
+            assert!(!walk.constant_tree(n, 0));
+        });
+    }
+
+    #[test]
+    fn a_folded_complex_call_needs_a_resolved_builtin_and_constant_arguments() {
+        let capture = include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst");
+        with_capture(capture, "explicitComplex", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            assert!(walk.constant_tree(call, 0));
+            let real = node(walk, NodeKind::Call, 1);
+            assert!(walk.constant_builtin(real));
+            assert!(!walk.constant_tree(real, 0));
+
+            let mut truncated = call.clone();
+            truncated.children.clear();
+            assert!(!walk.constant_tree(&truncated, 0));
+
+            let mut unbound = call.clone();
+            unbound.id = "missing-reference".into();
+            assert!(!walk.constant_tree(&unbound, 0));
+        });
+    }
+
+    #[test]
+    fn indirect_calls_user_functions_and_copy_are_not_constant_builtins() {
+        for name in ["receiver", "mapAlias", "bytesCopied"] {
+            with_walk(SCALARS, name, |walk| {
+                let call = node(walk, NodeKind::Call, 0);
+                assert!(!walk.constant_tree(call, 0), "{name}");
+            });
+        }
+    }
+}

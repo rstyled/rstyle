@@ -172,3 +172,35 @@ impl<'a> Walk<'_, '_, 'a> {
         Some((self.zero(self.channel_element(self.facts.ty(ch)?)?)?, false))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_walk};
+    use super::{NodeKind, Scalar};
+
+    const GO: &str = include_str!("../../testdata/scalars-go.cpg.json");
+
+    #[test]
+    fn closing_needs_a_single_channel_argument_and_a_sequenced_write() {
+        with_walk(GO, "drain", |walk| {
+            let close = &walk.profile.close;
+            let make_call = node(walk, NodeKind::Call, 0);
+            let close_call = node(walk, NodeKind::Call, 1);
+            assert_eq!(walk.channel_builtin(make_call, close, 0), None);
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            assert_eq!(walk.channel_builtin(close_call, close, 0), None);
+            assert!(!walk.channels[0].closed);
+            walk.call_statement(close_call, 0).unwrap();
+            assert!(walk.channels[0].closed);
+        });
+        with_walk(GO, "mapAlias", |walk| {
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            let call = node(walk, NodeKind::Call, 0);
+            let arg = walk.child(call, 1).unwrap();
+            assert_eq!(walk.value(arg, 0), Some(Scalar::Int(3)));
+            assert_eq!(walk.channel_builtin(call, &walk.profile.close, 0), None);
+        });
+    }
+}

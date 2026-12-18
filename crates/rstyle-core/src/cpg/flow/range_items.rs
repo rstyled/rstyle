@@ -2,7 +2,7 @@
 //! positions. The items describe what a continuing loop can consume, independently
 //! of an early break. Mutable or unknown backing storage has no concrete listing.
 
-use super::Derived;
+use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{Function, Literal, Node, NodeKind, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,23 @@ pub struct RangeItems {
     /// None means that the component types are known but the items are not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<Vec<String>>>,
+}
+
+/// A range statement in this graph, with both operands resolved in the checked body.
+pub(super) struct RangeSite<'a> {
+    pub(super) header: Vertex,
+    pub(super) source: &'a Node,
+    binding: &'a Node,
+}
+
+impl<'a> RangeSite<'a> {
+    fn at(graph: &Flow<'_>, body: &Body<'a>, head: &Node) -> Option<Self> {
+        Some(Self {
+            header: graph.vertex(&head.id)?,
+            binding: body.child(head, 0).ok()?,
+            source: body.child(head, 1).ok()?,
+        })
+    }
 }
 
 struct Range<'a> {
@@ -164,10 +181,7 @@ impl Range<'_> {
         self.tables.ty(id?).ok().map(|ty| ty.spelling.clone())
     }
 
-    fn loads_element(&self, head: &Node) -> bool {
-        let Some(binding) = head.children.first().and_then(|id| self.body.node(id).ok()) else {
-            return false;
-        };
+    fn loads_element(&self, binding: &Node) -> bool {
         let second = binding
             .children
             .get(1)
@@ -178,8 +192,8 @@ impl Range<'_> {
             })
     }
 
-    fn result(&self, head: &Node) -> Option<RangeItems> {
-        let n = self.body.node(head.children.get(1)?).ok()?;
+    fn result(&self, site: &RangeSite<'_>) -> Option<RangeItems> {
+        let n = site.source;
         let mut ty = self.tables.ty(n.ty.as_deref()?).ok()?;
         if ty.kind == TypeKind::Reference {
             ty = self.tables.ty(ty.target.as_deref()?).ok()?;
@@ -221,7 +235,7 @@ impl Range<'_> {
         };
         Some(RangeItems {
             map_updates: BTreeMap::new(),
-            load_element: (ty.kind == TypeKind::Sequence).then(|| self.loads_element(head)),
+            load_element: (ty.kind == TypeKind::Sequence).then(|| self.loads_element(site.binding)),
             order: order.into(),
             components,
             items,
@@ -272,18 +286,76 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
         values,
     };
     super::each_reached(function, derived, |graph, reached, own| {
-        for head in function.nodes.iter().filter(|n| {
-            n.kind == NodeKind::For
-                && n.original_kind == "RangeStmt"
-                && reached.contains(n.id.as_str())
-        }) {
-            if let Some(mut result) = ranges.result(head) {
+        for head in function
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::For && n.original_kind == "RangeStmt")
+        {
+            if !reached.contains(head.id.as_str()) {
+                continue;
+            }
+            let Some(site) = RangeSite::at(graph, &body, head) else {
+                continue;
+            };
+            if let Some(mut result) = ranges.result(&site) {
                 if result.order == "unspecified" {
-                    result.map_updates =
-                        super::map_updates::derive(function, graph, (&body, tables), head);
+                    result.map_updates = super::map_updates::derive(&body, tables, graph, &site);
                 }
                 own.range_items.insert(head.id.clone(), result);
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpg::model::Document;
+
+    #[test]
+    fn a_map_range_requires_both_operands_and_a_vertex_in_the_current_graph() {
+        let capture = include_bytes!("../../../tests/testdata/go-flow.cpg.json.zst");
+        let doc: Document =
+            serde_json::from_slice(&zstd::decode_all(&capture[..]).unwrap()).unwrap();
+        let unit = doc.unit.as_ref().unwrap();
+        let functions = unit.functions.as_ref().unwrap();
+        let function = functions.iter().find(|f| f.name == "updates").unwrap();
+        let graph = Flow::of(function).unwrap();
+        let body = Body::new(function).unwrap();
+        let head = function
+            .nodes
+            .iter()
+            .find(|n| n.original_kind == "RangeStmt")
+            .unwrap();
+        let site = RangeSite::at(&graph, &body, head).unwrap();
+        let tables = Tables::new(unit).unwrap();
+        assert_eq!(
+            super::super::map_updates::derive(&body, &tables, &graph, &site).len(),
+            2
+        );
+        let other = functions.iter().find(|f| f.name == "ranges").unwrap();
+        assert!(RangeSite::at(&Flow::of(other).unwrap(), &body, head).is_none());
+
+        let mut truncated = function.clone();
+        for count in [1, 0] {
+            let partial = truncated
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == head.id)
+                .unwrap();
+            partial.children.truncate(count);
+            let mut flow = Derived::default();
+            attach(&tables, &truncated, &mut flow);
+            assert!(flow.range_items.is_empty());
+        }
+
+        // A graph may still contain a complete range after its incoming edge is lost.
+        let mut disconnected = function.clone();
+        disconnected.cfg.edges.retain(|e| e.target != head.id);
+        let detached = Flow::of(&disconnected).unwrap();
+        assert!(detached.vertex(&head.id).is_some());
+        let mut flow = Derived::default();
+        attach(&tables, &disconnected, &mut flow);
+        assert!(flow.range_items.is_empty());
+    }
 }

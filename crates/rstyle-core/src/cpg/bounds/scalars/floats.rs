@@ -74,16 +74,25 @@ fn round(x: f64, bits: u32) -> Option<f64> {
     (y.is_finite() || !x.is_finite()).then_some(y)
 }
 
+// Keep the selected operation alongside the rounded value, so exactness is
+// checked for the same four operations accepted by the arithmetic dispatch.
+enum Operation {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
 fn binary(op: &str, (a, b): (f64, f64), bits: u32, rounded: bool) -> Option<f64> {
-    let out = match (bits, op) {
-        (32, "add") => f64::from(a as f32 + b as f32),
-        (32, "sub") => f64::from(a as f32 - b as f32),
-        (32, "mul") => f64::from(a as f32 * b as f32),
-        (32, "div") if b != 0. => f64::from(a as f32 / b as f32),
-        (64, "add") => a + b,
-        (64, "sub") => a - b,
-        (64, "mul") => a * b,
-        (64, "div") if b != 0. => a / b,
+    let (out, operation) = match (bits, op) {
+        (32, "add") => (f64::from(a as f32 + b as f32), Operation::Add),
+        (32, "sub") => (f64::from(a as f32 - b as f32), Operation::Subtract),
+        (32, "mul") => (f64::from(a as f32 * b as f32), Operation::Multiply),
+        (32, "div") if b != 0. => (f64::from(a as f32 / b as f32), Operation::Divide),
+        (64, "add") => (a + b, Operation::Add),
+        (64, "sub") => (a - b, Operation::Subtract),
+        (64, "mul") => (a * b, Operation::Multiply),
+        (64, "div") if b != 0. => (a / b, Operation::Divide),
         _ => return None,
     };
     if !out.is_finite() {
@@ -101,12 +110,11 @@ fn binary(op: &str, (a, b): (f64, f64), bits: u32, rounded: bool) -> Option<f64>
     let result = Binary::of(out)?;
     let left = Binary::of(a)?;
     let right = Binary::of(b)?;
-    let exact = match op {
-        "add" => left.add(right)? == result,
-        "sub" => left.add(Binary::of(-b)?)? == result,
-        "mul" => left.mul(right)? == result,
-        "div" => result.mul(right)? == left,
-        _ => false,
+    let exact = match operation {
+        Operation::Add => left.add(right)? == result,
+        Operation::Subtract => left.add(Binary::of(-b)?)? == result,
+        Operation::Multiply => left.mul(right)? == result,
+        Operation::Divide => result.mul(right)? == left,
     };
     exact.then_some(out)
 }
@@ -351,7 +359,12 @@ impl<'a> Walk<'_, '_, 'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::NodeKind;
+    use super::super::test_support::{node, with_capture, with_walk};
     use super::*;
+    use Scalar::{Bool, Complex, Real};
+    const CAPTURE: &[u8] = include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst");
+
     #[test]
     fn inexact_intermediates_require_an_explicit_rounding_boundary() {
         assert_eq!(binary("add", (16777216., 1.), 32, false), None);
@@ -373,5 +386,115 @@ mod tests {
     fn out_of_range_float_to_integer_stays_unknown() {
         assert_eq!(integer(256., Integer::unsigned(8)), None);
         assert_eq!(integer(-0.9, Integer::unsigned(8)), Some(0));
+    }
+
+    #[test]
+    fn only_finite_operands_with_supported_precision_have_exact_representations() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Binary::of(x), None);
+        }
+        assert_eq!(Binary::of(f64::from_bits(1)), Some(Binary::new(1, -1074)));
+        assert_eq!(round(1., 16), None);
+        assert_eq!(converted_integer(2, 16), None);
+        assert_eq!(component("1.5", 16), None);
+        assert_eq!(binary("rem", (4., 2.), 64, false), None);
+    }
+
+    #[test]
+    fn complex_conversions_round_each_component_and_reject_other_operators() {
+        with_capture(CAPTURE, "complexProduct", |walk| {
+            let cast = node(walk, NodeKind::Cast, 0);
+            let ty = walk.facts.ty(cast).unwrap();
+            assert_eq!(
+                walk.convert_numeric(&Real(16_777_217.), ty),
+                Some(Complex(16_777_216., 0.))
+            );
+            let values = (Complex(3., 4.), Some(Complex(2., 0.)));
+            assert_eq!(
+                walk.floating_op(cast, "mul", values.clone()),
+                Some(Complex(6., 8.))
+            );
+            assert_eq!(walk.floating_op(cast, "rem", values), None);
+            assert_eq!(
+                walk.floating_op(cast, "add", (Real(1.), Some(Complex(3., 4.)))),
+                None
+            );
+        });
+        with_capture(CAPTURE, "positiveInfinity", |walk| {
+            let cmp = node(walk, NodeKind::Operator, 0);
+            let values = (Real(1.), Some(Real(2.)));
+            assert_eq!(
+                walk.floating_op(cmp, "lt", values.clone()),
+                Some(Bool(true))
+            );
+            assert_eq!(walk.floating_op(cmp, "add", values), None);
+        });
+    }
+
+    #[test]
+    fn intrinsic_sign_and_component_queries_require_the_expected_inputs() {
+        with_capture(CAPTURE, "positiveInfinity", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let profile = walk.profile;
+            assert_eq!(
+                walk.math_call(call, &profile.infinity, 0),
+                Some(Real(f64::INFINITY))
+            );
+            assert_eq!(walk.math_call(call, &profile.sign_bit, 0), None);
+            assert_eq!(walk.complex_builtin(call, &profile.real_component, 0), None);
+        });
+        with_capture(CAPTURE, "loopWithCall", |walk| {
+            let string_call = node(walk, NodeKind::Call, 0);
+            assert_eq!(walk.math_call(string_call, &walk.profile.infinity, 0), None);
+        });
+        with_capture(CAPTURE, "explicitComplex", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let profile = walk.profile;
+            assert_eq!(
+                walk.complex_builtin(call, &profile.complex_value, 0),
+                Some(Complex(2., 3.))
+            );
+            assert_eq!(walk.complex_builtin(call, &profile.real_component, 0), None);
+            assert_eq!(walk.math_call(call, &profile.copy_sign, 0), None);
+        });
+    }
+
+    #[test]
+    fn a_non_numeric_second_operand_invalidates_the_entire_result() {
+        let source = zstd::decode_all(CAPTURE).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&source).unwrap();
+        let unit = &mut doc["unit"];
+        let string = unit["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["kind"] == "string")
+            .unwrap()["id"]
+            .clone();
+        let function = unit["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "untypedParts")
+            .unwrap();
+        let n = function["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["literal"] == "3.0")
+            .unwrap();
+        n["type"] = string;
+        n["value"] = serde_json::json!({"kind":"string","value":"3.0"});
+        with_walk(&doc.to_string(), "untypedParts", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let profile = walk.profile;
+            assert_eq!(walk.value(walk.child(call, 1).unwrap(), 0), Some(Real(2.)));
+            assert_eq!(
+                walk.value(walk.child(call, 2).unwrap(), 0),
+                Some(Scalar::Text(b"3.0".to_vec()))
+            );
+            assert_eq!(walk.math_call(call, &profile.copy_sign, 0), None);
+            assert_eq!(walk.complex_builtin(call, &profile.complex_value, 0), None);
+        });
     }
 }

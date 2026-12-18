@@ -208,3 +208,72 @@ impl<'a> Walk<'_, '_, 'a> {
         Some(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_walk};
+    use super::{Closure, NodeKind, Scalar};
+    use serde_json::Value;
+
+    const GO: &str = include_str!("../../testdata/closure-frames-go.cpg.json");
+
+    #[test]
+    fn a_closure_needs_its_own_frame_and_a_valid_literal_within_the_depth_limit() {
+        with_walk(GO, "late", |walk| {
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            let literal = node(walk, NodeKind::Closure, 0);
+            let call = node(walk, NodeKind::Call, 0);
+            let mut closure = Closure {
+                owner: walk.facts.body.function.definition.clone(),
+                node: literal.id.clone(),
+                environment: None,
+            };
+            assert_eq!(
+                walk.closure_value(literal),
+                Scalar::ClosureValue(closure.clone())
+            );
+            assert_eq!(
+                walk.invoke_literal(call, &closure, 29),
+                Some(Scalar::Int(2))
+            );
+            assert_eq!(walk.invoke_literal(call, &closure, 30), None);
+            closure.node = node(walk, NodeKind::Return, 0).id.clone();
+            assert_eq!(walk.invoke_literal(call, &closure, 0), None);
+            let symbol = &literal.captures.as_ref().unwrap()[0].symbol;
+            assert_eq!(walk.capture_input(&closure, symbol), Some(Scalar::Int(2)));
+            closure.owner = "other".into();
+            assert_eq!(walk.capture_input(&closure, symbol), None);
+        });
+    }
+
+    #[test]
+    fn a_named_result_cannot_be_bound_to_the_function_variable() {
+        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let named = doc["unit"]["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "named")
+            .unwrap();
+        let wrong = named["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "f")
+            .unwrap()["id"]
+            .clone();
+        let slots = named["extensions"]["go:named-results"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .next()
+            .unwrap();
+        slots[0] = wrong;
+        with_walk(&doc.to_string(), "named", |walk| {
+            assert_eq!(walk.start_literal(node(walk, NodeKind::Closure, 0)), None);
+            assert_eq!(walk.named_return, None);
+            assert!(walk.locals.is_empty());
+        });
+    }
+}

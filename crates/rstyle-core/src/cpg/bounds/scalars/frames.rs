@@ -506,3 +506,151 @@ impl<'a> Walk<'_, '_, 'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_capture, with_walk};
+    use super::{Address, Scalar};
+    use crate::cpg::model::NodeKind;
+    use serde_json::{Value, json};
+
+    const FRAMES: &str = include_str!("../../testdata/frames-go.cpg.json");
+
+    #[test]
+    fn tuple_evaluation_requires_matching_arity_types_and_primitive_items() {
+        let mut doc: Value = serde_json::from_str(FRAMES).unwrap();
+        let types = doc["unit"]["types"].as_array_mut().unwrap();
+        let boolean = types.iter().find(|t| t["kind"] == "bool").unwrap()["id"].clone();
+        for items in [json!([]), json!([boolean, boolean])] {
+            for ty in doc["unit"]["types"].as_array_mut().unwrap() {
+                if ty["kind"] == "tuple" {
+                    ty["items"] = items.clone();
+                }
+            }
+            with_walk(&doc.to_string(), "pair", |walk| {
+                let input = &walk.facts.body.function.signature.parameters[0];
+                walk.store(&input.symbol, Scalar::Int(5)).unwrap();
+                assert_eq!(walk.tuple(node(walk, NodeKind::Tuple, 0), 0), None);
+            });
+        }
+        with_capture(
+            include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst"),
+            "unverifiedPointer",
+            |walk| {
+                let tuple = node(walk, NodeKind::Tuple, 0);
+                assert_eq!(walk.tuple(tuple, 0), None);
+                assert_eq!(walk.heap.len(), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn fixed_and_variadic_parameters_check_their_declared_types_before_binding() {
+        with_walk(FRAMES, "packet", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let slice = walk.facts.ty(call).unwrap();
+            let element = slice.element.as_deref().unwrap();
+            let symbol = &walk.facts.body.function.symbols[0].id;
+            let fixed = std::iter::once((symbol, &slice.id, false));
+            assert_eq!(walk.fixed_arguments(call, fixed, 0), None);
+            assert_eq!(walk.variadic(call, (element, 1), 0), None);
+            assert!(walk.buffers.is_empty());
+            assert!(matches!(
+                walk.variadic(call, (&slice.id, 1), 0),
+                Some(Scalar::Slice(_))
+            ));
+        });
+        with_walk(FRAMES, "shared", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let slice = walk.facts.ty(call).unwrap();
+            let wrong = slice.element.as_deref().unwrap();
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            assert_eq!(walk.variadic(call, (wrong, 1), 0), None);
+            assert!(matches!(
+                walk.variadic(call, (&slice.id, 1), 0),
+                Some(Scalar::Slice(_))
+            ));
+        });
+    }
+
+    #[test]
+    fn malformed_spread_facts_block_direct_and_forwarded_argument_packs() {
+        let mut doc: Value = serde_json::from_str(FRAMES).unwrap();
+        let calls = doc["unit"]["extensions"]["go:spread-arguments"]
+            .as_object_mut()
+            .unwrap();
+        for entry in calls.values_mut() {
+            *entry = json!(false);
+        }
+        let source = doc.to_string();
+        for (function, index) in [("packet", 0), ("multiVar", 1)] {
+            with_walk(&source, function, |walk| {
+                assert_eq!(walk.call(node(walk, NodeKind::Call, index), 0), None);
+            });
+        }
+    }
+
+    #[test]
+    fn scalar_results_cannot_be_forwarded_using_inconsistent_tuple_metadata() {
+        let mut doc: Value = serde_json::from_str(FRAMES).unwrap();
+        let int = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["spelling"] == "int")
+            .unwrap();
+        int["items"] = json!([int["id"]]);
+        with_walk(&doc.to_string(), "packet", |walk| {
+            let call = node(walk, NodeKind::Call, 0);
+            let (_, pack) = walk.facts.resolved(call).unwrap();
+            let sig = &walk.facts.tables.function(&pack.id).unwrap().signature;
+            assert_eq!(walk.forward_results(call, sig, 0), None);
+            assert!(walk.buffers.is_empty());
+        });
+    }
+
+    #[test]
+    fn passing_a_slice_as_one_variadic_item_would_require_nested_alias_tracking() {
+        let mut doc: Value = serde_json::from_str(FRAMES).unwrap();
+        let types = doc["unit"]["types"].as_array_mut().unwrap();
+        let mut nested = types
+            .iter()
+            .find(|ty| ty["spelling"] == "[]int")
+            .unwrap()
+            .clone();
+        nested["element"] = nested["id"].clone();
+        nested["id"] = json!("nested");
+        nested["spelling"] = json!("[][]int");
+        types.push(nested);
+        for entry in doc["unit"]["extensions"]["go:spread-arguments"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            *entry = json!([]);
+        }
+        with_walk(&doc.to_string(), "shared", |walk| {
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            let call = node(walk, NodeKind::Call, 0);
+            assert_eq!(walk.variadic(call, ("nested", 1), 0), None);
+            assert_eq!(walk.buffers.len(), 1);
+        });
+    }
+
+    #[test]
+    fn pointer_import_cannot_copy_a_slice_header_or_its_element_into_a_private_cell() {
+        with_walk(FRAMES, "shared", |walk| {
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            let symbol = &walk.facts.body.function.symbols[0].id;
+            for address in [Address::Local(symbol.clone()), Address::Cell(0, 0)] {
+                let original = Scalar::Pointer(Some(address));
+                let mut args = [("p", original.clone())];
+                assert_eq!(walk.import_pointers(&mut args), None);
+                assert_eq!(args[0].1, original);
+            }
+        });
+    }
+}

@@ -230,7 +230,11 @@ impl<'a> Walk<'_, '_, 'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::NodeKind;
+    use super::super::test_support::{node, with_walk};
     use super::*;
+    const SCALARS: &str = include_str!("../../testdata/scalars-go.cpg.json");
+
     #[test]
     fn malformed_unicode_advances_one_byte_at_a_time() {
         assert_eq!(
@@ -242,5 +246,38 @@ mod tests {
             ])
         );
         assert_eq!(rune(0xd800), char::REPLACEMENT_CHARACTER);
+    }
+    #[test]
+    fn array_copy_requires_the_full_backing_storage() {
+        with_walk(SCALARS, "overlap", |walk| {
+            let view = walk.view(node(walk, NodeKind::Array, 0), 0).unwrap();
+            let items = [Scalar::Int(1), Scalar::Int(2)];
+            let copy = walk.slice_array(view, 2);
+            assert!(walk.set(view, 0, Scalar::Int(13)).is_some());
+            assert_eq!(copy, Some(Scalar::Sequence(items.into())));
+            let invalid = view.relocated(walk.buffers.len());
+            assert_eq!(walk.slice_array(invalid, 2), None);
+        });
+    }
+
+    #[test]
+    fn conversion_to_text_checks_the_declared_element_type_and_every_value() {
+        with_walk(SCALARS, "bytesCopied", |walk| {
+            let cast = node(walk, NodeKind::Cast, 0);
+            let ty = walk.facts.ty(cast).unwrap();
+            let view = walk.view(cast, 0).unwrap();
+            assert_eq!(
+                walk.slice_text(view, ty),
+                Some(Scalar::Text(b"AZ".to_vec()))
+            );
+            walk.set(view, 1, Scalar::Bool(false)).unwrap();
+            assert_eq!(walk.slice_text(view, ty), None);
+        });
+        with_walk(SCALARS, "overlap", |walk| {
+            let array = node(walk, NodeKind::Array, 0);
+            let ty = walk.facts.ty(array).unwrap();
+            let view = walk.view(array, 0).unwrap();
+            assert_eq!(walk.slice_text(view, ty), None);
+        });
     }
 }

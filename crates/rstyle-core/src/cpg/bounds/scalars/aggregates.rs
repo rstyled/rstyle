@@ -243,3 +243,64 @@ impl<'a> Walk<'_, '_, 'a> {
         Some(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        maps::Key,
+        storage::MAX_ITEMS,
+        test_support::{node, with_walk},
+    };
+    use super::{NodeKind, Scalar};
+    use serde_json::{Value, json};
+
+    const GO: &str = include_str!("../../testdata/scalars-go.cpg.json");
+
+    #[test]
+    fn record_fields_must_exist_and_their_initializers_must_evaluate() {
+        with_walk(GO, "namedPtr", |walk| {
+            let literal = node(walk, NodeKind::RecordConstruction, 0);
+            assert!(matches!(walk.record(literal, 0), Some(Scalar::Record(_))));
+            walk.remaining = 0;
+            assert_eq!(walk.record(literal, 0), None);
+        });
+        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let point = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["spelling"] == "example.org/scalars.Point")
+            .unwrap();
+        point["fields"] = json!([]);
+        with_walk(&doc.to_string(), "namedPtr", |walk| {
+            assert_eq!(
+                walk.record(node(walk, NodeKind::RecordConstruction, 0), 0),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn a_full_map_allows_replacement_but_rejects_growth_without_writing() {
+        with_walk(GO, "mapAlias", |walk| {
+            for i in 0..2 {
+                walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
+                    .unwrap();
+            }
+            let assignment = node(walk, NodeKind::Assignment, 0);
+            let map = &mut walk.maps[0];
+            for i in 2..=MAX_ITEMS {
+                map.insert(Key::Int(i as i128), Scalar::Int(0));
+            }
+            assert_eq!(map.len(), MAX_ITEMS);
+            walk.statement(assignment, 0).unwrap();
+            assert_eq!(walk.maps[0][&Key::Int(1)], Scalar::Int(7));
+
+            walk.maps[0].remove(&Key::Int(1));
+            walk.maps[0].insert(Key::Int(0), Scalar::Int(9));
+            let full = walk.maps[0].clone();
+            assert_eq!(walk.statement(assignment, 0), None);
+            assert_eq!(walk.maps[0], full);
+        });
+    }
+}

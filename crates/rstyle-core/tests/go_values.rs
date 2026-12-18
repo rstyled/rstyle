@@ -80,12 +80,15 @@ fn malformed_slice_roles_withdraw_only_the_affected_result() {
         .as_str()
         .unwrap()
         .to_owned();
-    let roles = &mut input["unit"]["extensions"]["go:slice-bounds"][key];
+    let roles = &input["unit"]["extensions"]["go:slice-bounds"][&key];
     assert_eq!(*roles, json!(["high", "max"]));
-    *roles = json!(["max", "high"]);
-    let results = returns(input);
-    assert_eq!(results["appendReuse"], None);
-    assert_eq!(results["appendFresh"], integer(13));
+    for invalid in [["max", "high"], ["high", "high"], ["low", "max"]] {
+        let mut control = input.clone();
+        control["unit"]["extensions"]["go:slice-bounds"][&key] = json!(invalid);
+        let results = returns(control);
+        assert_eq!(results["appendReuse"], None, "{invalid:?}");
+        assert_eq!(results["appendFresh"], integer(13));
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Effects on future visits from mutations of the range's original map.
 //! Eligibility is conditional on whether the key was absent or still unvisited.
-use super::Flow;
-use crate::cpg::model::{AccessMode, Function, Node, NodeKind};
+use super::{Flow, range_items::RangeSite};
+use crate::cpg::model::{AccessMode, Node, NodeKind};
 use crate::cpg::tree::{Body, Tables};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -69,26 +69,20 @@ fn repeatable(graph: &Flow<'_>, header: usize) -> HashSet<usize> {
 }
 
 pub(super) fn derive(
-    f: &Function,
+    body: &Body<'_>,
+    tables: &Tables<'_>,
     graph: &Flow<'_>,
-    context: (&Body<'_>, &Tables<'_>),
-    head: &Node,
+    site: &RangeSite<'_>,
 ) -> BTreeMap<String, Update> {
+    let f = body.function;
     let mut out = BTreeMap::new();
     let Some(binding) = f
         .extensions
         .as_ref()
         .and_then(|x| x.get("go:stable-map-ranges"))
-        .and_then(|x| x.get(&head.id))
+        .and_then(|x| x.get(graph.id(site.header)))
         .and_then(|x| x.as_str())
     else {
-        return out;
-    };
-    let (body, tables) = context;
-    let Some(header) = graph.vertex(&head.id) else {
-        return out;
-    };
-    let Some(source) = head.children.get(1) else {
         return out;
     };
     let reads: HashSet<_> = f
@@ -97,10 +91,10 @@ pub(super) fn derive(
         .filter(|a| a.symbol == binding && a.mode != AccessMode::Write)
         .map(|a| a.node.as_str())
         .collect();
-    if !reads.contains(source.as_str()) {
+    if !reads.contains(site.source.id.as_str()) {
         return out;
     }
-    for v in repeatable(graph, header) {
+    for v in repeatable(graph, site.header) {
         let id = graph.id(v);
         let Some((base, key, store)) = body.node(id).ok().and_then(|n| mutation(body, tables, n))
         else {

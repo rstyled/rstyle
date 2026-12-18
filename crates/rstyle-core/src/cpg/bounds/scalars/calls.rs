@@ -319,3 +319,95 @@ impl<'a> Walk<'_, '_, 'a> {
         self.invoke_frame(func, args, (depth, self.write_at == Some(&node.id)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_walk};
+    use super::{NodeKind, Scalar};
+    use serde_json::{Value, json};
+
+    const METHODS: &str = include_str!("../../testdata/methods-go.cpg.json");
+
+    #[test]
+    fn dispatch_needs_a_method_on_the_declared_interface_and_a_valid_call_shape() {
+        with_walk(METHODS, "callA", |walk| {
+            let concrete = node(walk, NodeKind::Literal, 0);
+            let ty = walk.facts.ty(concrete).unwrap();
+            let call = node(walk, NodeKind::Call, 0);
+            let (_, method) = walk.facts.resolved(call).unwrap();
+            let function = walk.facts.body.function;
+            let ordinary = walk.facts.tables.definition(&function.definition).unwrap();
+            let reference = walk.facts.reference(call).unwrap();
+            assert_eq!(walk.dispatch_call(call, (reference, ordinary), 0), None);
+            assert!(walk.method_receiver((concrete, ordinary), 0).is_none());
+            assert!(walk.interface_method(ty, method, &ty.id).is_none());
+
+            let interface = walk.facts.ty(walk.child(call, 1).unwrap()).unwrap();
+            let (_, target) = walk.interface_method(interface, method, &ty.id).unwrap();
+            let body = walk.facts.tables.function(&target.id).unwrap();
+            // Getter.Get(g) has an explicit receiver. Treating g as an argument
+            // to a bound method would leave the wrong number of parameters.
+            let bound = (body, Scalar::Int(2));
+            assert_eq!(walk.invoke_method((call, 1), bound.clone(), 0), None);
+            assert_eq!(
+                walk.invoke_method((call, 2), bound, 0),
+                Some(Scalar::Int(3))
+            );
+        });
+    }
+
+    #[test]
+    fn receiver_adaptation_requires_the_expected_pointer_target() {
+        with_walk(METHODS, "bound", |walk| {
+            let expr = node(walk, NodeKind::Identifier, 0);
+            let ty = walk.facts.ty(expr).unwrap();
+            let pointer = walk.facts.ty(node(walk, NodeKind::Reference, 0)).unwrap();
+            let unrelated = &walk.facts.body.function.signature.result;
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            let value = walk.value(expr, 0).unwrap();
+            assert_eq!(
+                walk.receiver_value((expr, ty), (unrelated, value.clone()), 0),
+                None
+            );
+            let adapted = walk.receiver_value((expr, ty), (&pointer.id, value.clone()), 0);
+            assert_eq!(adapted, Some(Scalar::Pointer(walk.address(expr, 0))));
+            assert_eq!(
+                walk.receiver_value((expr, ty), (&pointer.id, value), 48),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn unresolved_method_values_and_dangling_method_targets_do_not_select_a_body() {
+        let mut doc: Value = serde_json::from_str(METHODS).unwrap();
+        let bound = doc["unit"]["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "bound")
+            .unwrap();
+        let selection = bound["refs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["target"]["kind"] == "definition" && r.get("dispatch").is_none())
+            .unwrap();
+        selection["status"] = json!("unresolved");
+        let receiver = bound["symbols"][0]["type"].as_str().unwrap().to_owned();
+        doc["unit"]["extensions"]["go:method-targets"][receiver]["Get"] = json!("missing");
+        let source = doc.to_string();
+        with_walk(&source, "bound", |walk| {
+            assert_eq!(
+                walk.method_value(node(walk, NodeKind::Extension, 0), 0),
+                None
+            );
+        });
+        with_walk(&source, "callA", |walk| {
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            assert_eq!(walk.call(node(walk, NodeKind::Call, 0), 0), None);
+        });
+    }
+}

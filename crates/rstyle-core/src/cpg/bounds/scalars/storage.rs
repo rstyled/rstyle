@@ -36,7 +36,10 @@ impl View {
         })))
     }
     pub(super) fn position(self, index: usize) -> Option<(usize, usize)> {
-        (index < self.len).then_some((self.slot?, self.first + index))
+        if index >= self.len {
+            return None;
+        }
+        Some((self.slot?, self.first.checked_add(index)?))
     }
     pub(super) fn window(slot: usize, first: usize, len: usize) -> Self {
         Self {
@@ -279,15 +282,13 @@ impl<'a> Walk<'_, '_, 'a> {
     }
 
     pub(super) fn element(&self, view: View, index: usize) -> Option<&Scalar> {
-        (index < view.len).then_some(())?;
-        self.buffers.get(view.slot?)?.get(view.first + index)
+        let (slot, at) = view.position(index)?;
+        self.buffers.get(slot)?.get(at)
     }
 
     pub(super) fn set(&mut self, view: View, index: usize, value: Scalar) -> Option<()> {
-        if index >= view.len {
-            return None;
-        }
-        *Arc::make_mut(self.buffers.get_mut(view.slot?)?).get_mut(view.first + index)? = value;
+        let (slot, at) = view.position(index)?;
+        *Arc::make_mut(self.buffers.get_mut(slot)?).get_mut(at)? = value;
         Some(())
     }
 
@@ -302,25 +303,26 @@ impl<'a> Walk<'_, '_, 'a> {
             return None;
         }
         let view = self.view(self.child(node, 0)?, depth)?;
-        let mut bounds = [Some(0), Some(view.len), view.capacity];
+        let mut bounds = [0, view.len, 0];
         let mut previous = None;
         for (i, role) in roles.iter().enumerate() {
             let value = self.index(self.child(node, i + 1)?, depth)?;
             let rank = match role.as_str()? {
                 "low" => 0,
                 "high" => 1,
-                "max" => 2,
+                // A full slice expression always spells the high bound before max.
+                "max" if previous == Some(1) => 2,
                 _ => return None,
             };
             if previous.is_some_and(|prior| rank <= prior) {
                 return None;
             }
             previous = Some(rank);
-            bounds[rank] = Some(value);
+            bounds[rank] = value;
         }
-        let [Some(low), Some(high), max] = bounds else {
-            return None;
-        };
+        let [low, high, limit] = bounds;
+        // Strict role order puts an explicit max last. Otherwise retain even an unknown capacity.
+        let max = (previous == Some(2)).then_some(limit).or(view.capacity);
         if low > high
             || max.is_some_and(|m| high > m)
             || view.capacity.is_some_and(|c| max.is_some_and(|m| m > c))
@@ -488,7 +490,21 @@ impl<'a> Walk<'_, '_, 'a> {
         let minimum = op == self.profile.minimum;
         for id in &node.children[2..] {
             let next = self.value(self.facts.body.node(id).ok()?, depth)?;
-            let order = match (&best, &next) {
+            // Compare bytes without replacing a winning view with a copy.
+            let strings;
+            let operands = if matches!(
+                (&best, &next),
+                (Scalar::StringView(_), _) | (_, Scalar::StringView(_))
+            ) {
+                strings = (
+                    self.read_string(best.clone())?,
+                    self.read_string(next.clone())?,
+                );
+                (&strings.0, &strings.1)
+            } else {
+                (&best, &next)
+            };
+            let order = match operands {
                 (Scalar::Int(a), Scalar::Int(b)) => a.cmp(b),
                 (Scalar::Real(a), Scalar::Real(b)) => {
                     if a.is_nan() {
@@ -502,15 +518,6 @@ impl<'a> Walk<'_, '_, 'a> {
                     a.total_cmp(b)
                 }
                 (Scalar::Text(a), Scalar::Text(b)) => a.cmp(b),
-                (Scalar::StringView(_), _) | (_, Scalar::StringView(_)) => {
-                    let Scalar::Text(a) = self.read_string(best.clone())? else {
-                        return None;
-                    };
-                    let Scalar::Text(b) = self.read_string(next.clone())? else {
-                        return None;
-                    };
-                    a.cmp(&b)
-                }
                 _ => return None,
             };
             // Equal strings retain the backing identity of the first operand.
@@ -620,3 +627,6 @@ impl<'a> Walk<'_, '_, 'a> {
         Some(extra)
     }
 }
+
+#[cfg(test)]
+mod tests;

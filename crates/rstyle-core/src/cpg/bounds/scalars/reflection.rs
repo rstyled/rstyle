@@ -162,7 +162,28 @@ fn tag_get<'a>(mut bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 
 #[cfg(test)]
 mod tests {
-    use super::tag_get;
+    use super::super::test_support::{node, with_document, with_walk};
+    use super::{Dispatch, NodeKind, Scalar, tag_get};
+    use crate::cpg::model::{Document, Function};
+    use serde_json::json;
+
+    const METADATA: &[u8] = include_bytes!("../../../../tests/testdata/go-metadata.cpg.json.zst");
+
+    fn metadata() -> Document {
+        serde_json::from_slice(&zstd::decode_all(METADATA).unwrap()).unwrap()
+    }
+
+    fn field_name(doc: &mut Document) -> &mut Function {
+        doc.unit
+            .as_mut()
+            .unwrap()
+            .functions
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f.name == "fieldName")
+            .unwrap()
+    }
 
     #[test]
     fn only_known_well_formed_tags_yield_a_field_value() {
@@ -170,5 +191,84 @@ mod tests {
         assert_eq!(tag_get(br#"k:"ab""#, b"absent"), Some(&b""[..]));
         assert_eq!(tag_get(br#"k:"ab" bad:"#, b"k"), None);
         assert_eq!(tag_get(br#"k:"a\t""#, b"k"), None);
+    }
+
+    #[test]
+    fn type_for_requires_one_record_parameter_and_field_requires_dynamic_dispatch() {
+        let mut doc = metadata();
+        let string = field_name(&mut doc).signature.result.clone();
+        for args in [vec![], vec![string]] {
+            let mut changed = doc.clone();
+            let reference = field_name(&mut changed)
+                .refs
+                .iter_mut()
+                .find(|r| r.instance_arguments.is_some())
+                .unwrap();
+            reference.instance_arguments = Some(args);
+            with_document(&changed, "fieldName", |walk| {
+                assert_eq!(walk.call(node(walk, NodeKind::Call, 0), 0), None);
+            });
+        }
+        let field = field_name(&mut doc)
+            .refs
+            .iter_mut()
+            .find(|r| r.dispatch == Some(Dispatch::Dynamic))
+            .unwrap();
+        field.dispatch = Some(Dispatch::Method);
+        with_document(&doc, "fieldName", |walk| {
+            assert_eq!(walk.call(node(walk, NodeKind::Call, 1), 0), None);
+        });
+    }
+
+    #[test]
+    fn field_access_needs_a_concrete_reflected_type_and_get_needs_two_strings() {
+        with_document(&metadata(), "fieldName", |walk| {
+            let field = node(walk, NodeKind::Call, 1);
+            let get = node(walk, NodeKind::Call, 2);
+            let (_, get_def) = walk.facts.resolved(get).unwrap();
+            let tag = walk.child(get, 0).unwrap();
+            let index = walk.child(field, 1).unwrap();
+            assert_eq!(walk.call(get, 0), Some(Scalar::Text(b"x".to_vec())));
+            assert_eq!(walk.reflect_method(field, get_def, 0), None);
+            assert_eq!(walk.tag_value(get, index, 0), None);
+            assert_eq!(walk.tag_value(field, tag, 0), None);
+        });
+        with_walk(
+            include_str!("../../testdata/go-numeric-records.cpg.json"),
+            "tags",
+            |walk| {
+                let field = node(walk, NodeKind::Call, 1);
+                let receiver = walk.child(field, 0).unwrap();
+                let symbol = walk.facts.local(receiver).unwrap();
+                walk.store(symbol, Scalar::Interface(None)).unwrap();
+                assert_eq!(walk.call(field, 0), None);
+                walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                    .unwrap();
+                assert!(matches!(walk.call(field, 0), Some(Scalar::Record(_))));
+            },
+        );
+    }
+
+    #[test]
+    fn field_metadata_requires_a_bounded_even_length_hex_string() {
+        let mut doc = metadata();
+        let id = field_name(&mut doc)
+            .refs
+            .iter()
+            .find_map(|r| r.instance_arguments.as_ref())
+            .unwrap()[0]
+            .clone();
+        for invalid in [
+            json!([]),
+            json!({"0":"f"}),
+            json!({"0":"α"}),
+            json!({"0":"zz"}),
+            json!({"0":"00".repeat(4097)}),
+        ] {
+            doc.unit.as_mut().unwrap().extensions.as_mut().unwrap()["go:field-tags"][&id] = invalid;
+            with_document(&doc, "fieldName", |walk| {
+                assert_eq!(walk.metadata_field(&id, 0), None);
+            });
+        }
     }
 }

@@ -161,7 +161,11 @@ fn another_build_or_demand_reads_none_of_them() {
         defects: false,
         ..ALL
     };
-    for (build, demand) in [("another", ALL), ("build", fewer)] {
+    let values = Demand {
+        values: true,
+        ..ALL
+    };
+    for (build, demand) in [("another", ALL), ("build", fewer), ("build", values)] {
         let other = FunctionFacts::new(store.path(), build, demand, false);
         let records = other.records(&document, None).unwrap();
         assert_eq!(

@@ -259,3 +259,66 @@ impl<'a> Walk<'_, '_, 'a> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{node, with_walk};
+    use super::Scalar;
+    use crate::cpg::model::NodeKind;
+    use serde_json::{Value, json};
+
+    const METHODS: &str = include_str!("../../testdata/methods-go.cpg.json");
+
+    #[test]
+    fn interface_operations_require_evidence_of_the_dynamic_type() {
+        with_walk(METHODS, "assertA", |walk| {
+            let source = node(walk, NodeKind::Identifier, 0);
+            let interface = walk.facts.ty(source).unwrap();
+            let literal = node(walk, NodeKind::Literal, 0);
+            let ty = walk.facts.ty(literal).unwrap();
+            let value = Scalar::Int(4);
+            assert_eq!(walk.interface_value(interface, source, value.clone()), None);
+            assert_eq!(walk.assert_type(value.clone(), ty), None);
+            let boxed = walk
+                .interface_value(interface, literal, value.clone())
+                .unwrap();
+            assert_eq!(walk.assert_type(boxed, ty), Some((value, true)));
+            let conversion = node(walk, NodeKind::Cast, 1);
+            assert_eq!(walk.asserted(conversion, 0, false), None);
+        });
+    }
+
+    #[test]
+    fn non_object_method_sets_cannot_satisfy_an_interface() {
+        let mut doc: Value = serde_json::from_str(METHODS).unwrap();
+        let sets = doc["unit"]["extensions"]["go:method-sets"]
+            .as_object_mut()
+            .unwrap();
+        for set in sets.values_mut() {
+            *set = json!([]);
+        }
+        with_walk(&doc.to_string(), "callA", |walk| {
+            let concrete = walk.facts.ty(node(walk, NodeKind::Literal, 0)).unwrap();
+            let interface = walk
+                .facts
+                .ty(node(walk, NodeKind::TypeAnnotation, 0))
+                .unwrap();
+            assert_eq!(walk.implements(concrete, interface), None);
+        });
+    }
+
+    #[test]
+    fn exceeding_the_depth_limit_during_a_field_comparison_keeps_equality_unknown() {
+        with_walk(
+            include_str!("../../testdata/scalars-go.cpg.json"),
+            "namedPtr",
+            |walk| {
+                let literal = node(walk, NodeKind::RecordConstruction, 0);
+                let ty = walk.facts.ty(literal).unwrap();
+                let value = walk.record(literal, 0).unwrap();
+                assert_eq!(walk.equal_objects((&value, &value), ty, 47), Some(true));
+                assert_eq!(walk.equal_objects((&value, &value), ty, 48), None);
+            },
+        );
+    }
+}

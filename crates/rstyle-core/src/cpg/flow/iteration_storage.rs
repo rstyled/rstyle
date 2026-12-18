@@ -3,7 +3,7 @@
 //! sites can actually repeat via the corresponding loop's backedge.
 
 use super::{Flow, Tree, Vertex};
-use crate::cpg::model::{AccessMode, Function, Node, NodeKind};
+use crate::cpg::model::{AccessMode, Capture, Function, NodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -52,14 +52,17 @@ pub(super) fn members(
     seen
 }
 
-fn uses_storage(node: &Node, symbol: &str, accesses: &HashMap<&str, &str>) -> bool {
-    match node.kind {
-        NodeKind::Closure => node.captures.iter().flatten().any(|c| c.symbol == symbol),
-        NodeKind::Reference => node
-            .children
-            .first()
-            .is_some_and(|child| accesses.get(child.as_str()) == Some(&symbol)),
-        _ => false,
+enum StorageUse<'a> {
+    Closure(&'a [Capture]),
+    Address(&'a str),
+}
+
+impl StorageUse<'_> {
+    fn references(&self, symbol: &str) -> bool {
+        match self {
+            Self::Closure(captures) => captures.iter().any(|c| c.symbol == symbol),
+            Self::Address(binding) => *binding == symbol,
+        }
     }
 }
 
@@ -143,12 +146,25 @@ impl PhaseFrame<'_, '_> {
     }
 }
 
-fn observations<'a>(function: &'a Function, flow: &Flow<'_>) -> Vec<(Vertex, &'a Node)> {
+fn observations<'a>(function: &'a Function, flow: &Flow<'_>) -> Vec<(Vertex, StorageUse<'a>)> {
+    let accesses: HashMap<_, _> = function
+        .accesses
+        .iter()
+        .map(|a| (a.node.as_str(), a.symbol.as_str()))
+        .collect();
     function
         .nodes
         .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Closure | NodeKind::Reference))
-        .filter_map(|node| Some((flow.vertex(&node.id)?, node)))
+        .filter_map(|node| {
+            let site = match node.kind {
+                NodeKind::Closure => StorageUse::Closure(node.captures.as_deref()?),
+                NodeKind::Reference => {
+                    StorageUse::Address(accesses.get(node.children.first()?.as_str())?)
+                }
+                _ => return None,
+            };
+            Some((flow.vertex(&node.id)?, site))
+        })
         .collect()
 }
 
@@ -168,11 +184,6 @@ pub(super) fn derive(
     let Some(facts) = bindings(function) else {
         return (Vec::new(), Vec::new());
     };
-    let accesses = function
-        .accesses
-        .iter()
-        .map(|a| (a.node.as_str(), a.symbol.as_str()))
-        .collect();
     let tails = backedges(flow);
     let sites = observations(function, flow);
     let mut out = Vec::new();
@@ -196,11 +207,11 @@ pub(super) fn derive(
             out.extend(
                 sites
                     .iter()
-                    .filter(|(v, n)| natural_loop.contains(v) && uses_storage(n, symbol, &accesses))
-                    .map(|(_, node)| IterationStorage {
+                    .filter(|(v, site)| natural_loop.contains(v) && site.references(symbol))
+                    .map(|(v, _)| IterationStorage {
                         loop_node: loop_node.to_string(),
                         symbol: symbol.to_string(),
-                        site: node.id.clone(),
+                        site: flow.id(*v).to_owned(),
                         distinct_across_iterations: distinct,
                     }),
             );
