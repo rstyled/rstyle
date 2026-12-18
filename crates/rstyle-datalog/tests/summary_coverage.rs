@@ -183,12 +183,19 @@ const PROJECTION: &str = r#"
         value_seed(F,"param",Sym,N), value_param(F,P,Sym,_).
     reported(F,E,P,K,D,S) :- function_summary(F,E,P,K,D,C),
         summary_evidence(F,E,C,S,F,S).
-    direct(F,E,P,K,D,S); reported(F,E,P,K,D,S)
+    evidence(F,E,C) :- summary_evidence(F,E,C,_,_,_).
+    marked(F,E,C) :- summary_precision(F,E,C,"exact","none").
+    direct(F,E,P,K,D,S); reported(F,E,P,K,D,S); evidence(F,E,C); marked(F,E,C)
 "#;
 
 fn check_projection(path: &Path) -> usize {
     let engine = CpgEngine::from_paths_for_query(&[path], PROJECTION).unwrap();
-    let report = engine.run(PROJECTION).unwrap();
+    let report = engine.run_strict(PROJECTION).unwrap();
+    assert!(report.widened_functions.is_empty(), "{path:?}");
+    assert_eq!(
+        report.tables[2].rows, report.tables[3].rows,
+        "{path:?} precision coverage"
+    );
     let direct = &report.tables[0].rows;
     let reported = &report.tables[1].rows;
     for row in direct {
