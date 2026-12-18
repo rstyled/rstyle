@@ -3,6 +3,7 @@
 //! by short circuiting. Never infer that the skipped node executed.
 
 mod locals;
+mod named;
 mod patterns;
 mod projections;
 
@@ -49,7 +50,8 @@ impl Evaluator<'_, '_, '_> {
         let ty = self.facts.ty(node)?;
         if !self.profile.types.contains(ty.key.as_ref()?)
             || self.facts.adjusted_of(node)
-            || (node.kind != NodeKind::Identifier && self.facts.reference(node).is_some())
+            || (!matches!(node.kind, NodeKind::Identifier | NodeKind::PatternLiteral)
+                && self.facts.reference(node).is_some())
             || node.synthetic
             || node.label.is_some()
             || node.definition.is_some()
@@ -86,7 +88,7 @@ impl Evaluator<'_, '_, '_> {
             }
             (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self.projection(node, depth)?,
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
-            (NodeKind::Identifier, []) => self.read(node)?,
+            (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
@@ -135,7 +137,13 @@ impl Evaluator<'_, '_, '_> {
 }
 
 fn literal(node: &Node, kind: Kind) -> Option<Scalar> {
-    let literal = node.value.as_ref()?;
+    decode(node.value.as_ref()?, kind)
+}
+
+fn decode(literal: &crate::cpg::model::Literal, kind: Kind) -> Option<Scalar> {
+    if literal.items.is_some() || literal.fields.is_some() || literal.variant.is_some() {
+        return None;
+    }
     let content = literal.value.as_deref()?;
     match (kind, literal.kind.as_str()) {
         (Kind::Bool, "bool") => Some(Scalar::Bool(content.parse().ok()?)),

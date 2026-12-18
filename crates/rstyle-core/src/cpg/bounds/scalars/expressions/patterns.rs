@@ -81,7 +81,11 @@ impl Evaluator<'_, '_, '_> {
             return None;
         }
         let kind = self.kind(node)?;
-        let value = literal(node, kind)?;
+        let value = if self.facts.reference(node).is_some() {
+            self.named(node, kind)?
+        } else {
+            literal(node, kind)?
+        };
         fits(&value, kind).then_some(value)
     }
 
