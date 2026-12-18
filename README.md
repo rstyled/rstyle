@@ -262,8 +262,63 @@ to taint queries.
   flow to its caller.
 
 These are possible flows. An origin shared by two nodes does not prove they alias at
-runtime. Branch feasibility, conditional ownership changes and arbitrary heap effects
-of unknown calls are outside this analysis.
+runtime. Use conditional summaries to query the guards on an operation.
+
+### Conditional function summaries
+
+Which inputs let a wrapper release a descriptor? In the bundled fixture,
+`Outer(enabled, fd, release)` calls `Swap`, which changes argument order and calls
+`Maybe`. An early return in `Maybe` skips `Close` when `release` is false.
+
+Supply the resource contract as facts in the query. This example gives the operation
+a precondition, a state change and an ownership transfer.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    summary_model("go::example.org/summary.Close", 0, "requires", "open").
+    summary_model("go::example.org/summary.Close", 0, "changes", "closed").
+    summary_model("go::example.org/summary.Close", 0, "transfers", "release").
+    release(F, P, C, G, T) :-
+        value_entry(F, E),
+        function_summary(F, E, P, "requires", "open", C),
+        function_summary(F, E, P, "changes", "closed", C),
+        function_summary(F, E, P, "transfers", "release", C),
+        summary_condition_param(F, E, C, G, T).
+    release("go::example.org/summary.Outer", Descriptor, Case, Flag, Truth)' crates/rstyle-datalog/tests/data/summary-go.cpg.json
+```
+
+Both rows describe one case. Descriptor position 1 can be released when positions
+0 and 2 are both true. Positions start at zero and include the receiver. All conditions
+on a case apply together. Different cases describe alternatives. Case IDs are local to
+one evaluation, so join facts in the same program.
+
+- `function_summary(F, Entry, Pos, Kind, Detail, Case)` describes a possible operation
+  on a formal. Join `value_entry` for the outer body or `closure_entry` for a closure.
+  A closure's positions refer to enclosing formals reached via captures. Effects can
+  reach the enclosing body through a known invocation.
+- `call_summary(F, Call, Pos, Kind, Detail, Case)` applies an operation to a particular
+  argument. Join `value_argument` or `value_pass` to inspect local resources.
+- `summary_condition(F, Entry, Case, TestFn, Test, Truth)` retains the original
+  branch expression. Join `operator` and `operand` in `TestFn` for comparisons.
+  `summary_condition_param` gives the required value of an unmodified boolean formal
+  in the current function, accounting for argument order and negation. A known
+  boolean actual can satisfy or rule out a condition.
+- `summary_evidence(F, Entry, Case, Site, OriginFn, OriginSite)` connects the local
+  operation or call to its source. `summary_site`, `summary_guard` and `summary_effect`
+  expose reachable vertices, required branch outcomes and local operations.
+
+The engine infers `requires/valid` for dereferences and `changes` for visible field or
+pointer writes (`*`). Explicitly owned arguments require ownership and transfer to
+the callee. Owned returns transfer to the caller. Resource-specific meanings such as
+closing an integer handle come from `summary_model(Callee, Pos, Kind, Detail)` ground
+facts matching the resolved stable identity. Models apply only to their query.
+
+Use CPG documents or a run manifest. The analysis follows possible values and
+necessary branch outcomes, including conditions on forwarded results. Missing
+conditions do not guarantee execution. Aliases, overlapping paths, complex predicates
+and unknown calls can limit precision. Recursive propagation discards redundant
+guard sets. A query that needs more than 64 incomparable guard sets for one fact
+returns an explicit error.
 
 ## Rules
 

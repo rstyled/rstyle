@@ -46,7 +46,11 @@ impl EmitLayers {
     pub const CLOSURES: u32 = 1 << 15;
     pub const FLOW_MEMBERS: u32 = 1 << 16;
     pub const VALUES: u32 = 1 << 17;
-    const ALL_BITS: u32 = (1 << 18) - 1;
+    pub const SUMMARY_INPUTS: u32 = 1 << 18;
+    pub(crate) const CASES: u32 = 1 << 19;
+    pub(crate) const SUMMARIES: u32 =
+        Self::CASES | Self::SUMMARY_INPUTS | Self::VALUES | Self::CLOSURES;
+    const ALL_BITS: u32 = (1 << 20) - 1;
     const GRAPHS: u32 = Self::CFG | Self::FLOW_MEMBERS;
     pub(crate) const DERIVED_FLOW: u32 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
     pub(crate) const RECORD_FLOW: u32 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
@@ -203,6 +207,10 @@ define_relations! {
         BranchTaken("branch_taken", "(FnId, BranchNode, TargetNode, Truth) — true = 1, false = 0", EmitLayers::SYNTAX),
         CallNode("call_node", "(FnId, CallIdx, NodeId) — joins flow_call to CPG nodes", EmitLayers::CALL_NODES),
         CallArgument("call_argument", "(FnId, CallIdx, ArgPos, NodeId) — positions match flow_hop", EmitLayers::CALL_NODES),
+        SummarySite("summary_site", "(Fn, Entry, Site) — reachable in this body", EmitLayers::SUMMARY_INPUTS),
+        SummaryGuard("summary_guard", "(Fn, Entry, Site, Test, Truth) — required branch outcome", EmitLayers::SUMMARY_INPUTS),
+        SummaryEffect("summary_effect", "(Fn, Site, Operand, Kind, Detail) — local operation on an operand", EmitLayers::SUMMARY_INPUTS),
+        SummaryBoolean("summary_boolean", "(Fn, Node, Pos, Positive) — formal or constant (-1)", EmitLayers::SUMMARY_INPUTS),
         ValueEntry("value_entry", "(FnId, Entry) — outer CFG only", EmitLayers::VALUES),
         ValueParam("value_param", "(FnId, Pos, Symbol, TypeId) — receiver first", EmitLayers::VALUES),
         ValueCall("value_call", "(FnId, Call, Callee) — empty for unknown targets", EmitLayers::VALUES),
@@ -396,7 +404,7 @@ pub fn emit_documents_with_layers(
             .as_ref()
             .ok_or_else(|| "The document has no unit".to_owned())?;
         functions_loaded += emit_document(&mut emitter, doc, (unit, &records), layers);
-        if layers.has(EmitLayers::VALUES | EmitLayers::CALL_NODES) {
+        if layers.has(EmitLayers::VALUES | EmitLayers::CALL_NODES | EmitLayers::SUMMARY_INPUTS) {
             emit_tree_facts(&mut emitter, (unit, &doc.producer), &records, layers)?;
         }
     }
@@ -413,6 +421,9 @@ fn emit_tree_facts(
     let tables = rstyle_core::cpg::tree::Tables::for_producer(unit, producer)?;
     if layers.has(EmitLayers::VALUES) {
         crate::emit_values::emit_values(emitter, unit, &tables)?;
+    }
+    if layers.has(EmitLayers::SUMMARY_INPUTS) {
+        crate::summary_inputs::emit_inputs(emitter, unit, &tables)?;
     }
     if layers.has(EmitLayers::CALL_NODES) {
         crate::emit_calls::emit_calls(emitter, unit, &tables, records)?;

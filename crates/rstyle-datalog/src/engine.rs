@@ -268,7 +268,7 @@ impl CpgEngine {
     pub fn run(&self, input: &str) -> Result<RunReport, String> {
         let started = Instant::now();
         check_query_depth(input)?;
-        let program = datafox::parse_program(input.trim())
+        let mut program = datafox::parse_program(input.trim())
             .map_err(|e| format!("Datalog parse error: {e}"))?;
 
         if program.queries.is_empty() {
@@ -278,22 +278,19 @@ impl CpgEngine {
             );
         }
 
-        if !self.layers.contains(program_layers(&program)) {
+        let layers = program_layers(&program);
+        if !self.layers.contains(layers) {
             return Err(
                 "query requires facts this engine did not load: include it when loading the engine"
                     .into(),
             );
         }
-        let needed_stdlib = self.referenced_stdlib_relations(&program);
-        let stdlib_derived = if needed_stdlib.is_empty() {
-            Derived::default()
-        } else {
-            let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
-            datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
-                .expect("built-in stdlib evaluates")
-        };
-
+        let stdlib_derived = self.evaluate_stdlib(&program, layers);
         let below = Layered::new(&self.storage, &stdlib_derived);
+        if layers.has(EmitLayers::CASES) {
+            let facts = crate::summaries::derive(&below, &program)?;
+            program.facts.extend(facts);
+        }
         let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
             Derived::default()
         } else {
@@ -311,6 +308,24 @@ impl CpgEngine {
             tables,
             total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
+    }
+
+    fn evaluate_stdlib(&self, program: &Program, layers: EmitLayers) -> Derived {
+        let mut needed_stdlib = self.referenced_stdlib_relations(program);
+        if layers.has(EmitLayers::CASES) {
+            needed_stdlib.extend([
+                "summary_origin".into(),
+                "summary_closure".into(),
+                "value_field_source".into(),
+            ]);
+        }
+        if needed_stdlib.is_empty() {
+            Derived::default()
+        } else {
+            let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
+            datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
+                .expect("built-in stdlib evaluates")
+        }
     }
 
     fn referenced_stdlib_relations(&self, program: &Program) -> BTreeSet<String> {
@@ -816,6 +831,8 @@ mod tests {
             "branch_condition(F, B, P)",
             "operand(F, A, I, B)",
             "call_node(F, I, N)",
+            "function_summary(F, E, P, K, D, C)",
+            "summary_guard(F, E, S, T, B)",
             "value_at(F, K, O, N)",
             "value_pass(F, C, P, K, O, M)",
             "closure_entry(F, C, E)",

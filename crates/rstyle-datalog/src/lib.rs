@@ -13,6 +13,10 @@ mod emit_writes;
 pub mod engine;
 pub mod rules;
 pub mod stdlib;
+mod summaries;
+mod summary_effects;
+mod summary_guards;
+mod summary_inputs;
 
 pub use emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents, emit_documents_with_layers};
 pub use emit_flow::FLOW_SCHEMA;
