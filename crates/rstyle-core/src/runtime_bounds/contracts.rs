@@ -138,6 +138,7 @@ struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScalarProfile {
+    pub producer: ProducerContract,
     #[serde(default)]
     pub rules: std::collections::BTreeSet<ScalarRule>,
     pub true_constant: String,
@@ -230,11 +231,33 @@ pub struct ReflectionProfile {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowProfile {
+    pub producer: ProducerContract,
     pub calls: CallRoles,
     pub iteration: IterationRoles,
     pub communication: CommunicationRoles,
     pub permanent_blocks: String,
     pub blocking_reasons: Vec<String>,
+}
+
+/// A language name alone does not establish how a producer encodes operands
+/// and transfers. Each optional analysis specifies the revisions it understands.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProducerContract {
+    name: String,
+    versions: std::collections::BTreeSet<String>,
+}
+
+impl ProducerContract {
+    fn accepts(&self, producer: &crate::cpg::model::Producer) -> bool {
+        self.name == producer.name && self.versions.contains(&producer.version)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Profiles<'a> {
+    pub scalar: Option<&'a ScalarProfile>,
+    pub flow: Option<&'a FlowProfile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -292,6 +315,23 @@ impl Contracts {
 
     pub fn flow(&self, namespace: &str) -> Option<&FlowProfile> {
         self.flow.get(namespace)
+    }
+
+    /// Select the same optional analyses for computation and cache invalidation.
+    pub(crate) fn profiles(
+        &self,
+        language: &str,
+        producer: &crate::cpg::model::Producer,
+    ) -> Profiles<'_> {
+        if language != producer.namespace {
+            return Profiles::default();
+        }
+        Profiles {
+            scalar: self
+                .scalar(language)
+                .filter(|p| p.producer.accepts(producer)),
+            flow: self.flow(language).filter(|p| p.producer.accepts(producer)),
+        }
     }
 
     /// The contracts compiled into the engine.

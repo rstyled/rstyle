@@ -1,10 +1,10 @@
 //! Per-function and per-unit indexes, with the tree checks the derivations rely on.
 
 use super::model::{
-    Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Ref, Spread,
-    Symbol, Type, TypeKind, Unit,
+    Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Producer,
+    Ref, Spread, Symbol, Type, TypeKind, Unit,
 };
-use crate::runtime_bounds::contracts::{Contracts, FlowProfile, ScalarProfile};
+use crate::runtime_bounds::contracts::{Contracts, FlowProfile, Profiles, ScalarProfile};
 use crate::wording::Wording;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -23,11 +23,31 @@ pub struct Tables<'a> {
 }
 
 impl<'a> Tables<'a> {
+    /// An isolated unit has no producer identity. Keep only generic graph facts.
     pub fn new(unit: &'a Unit) -> Result<Self, String> {
-        Self::with_contracts(unit, Contracts::embedded())
+        Self::index_unit(unit, Profiles::default())
     }
 
+    pub fn for_producer(unit: &'a Unit, producer: &Producer) -> Result<Self, String> {
+        Self::index_unit(
+            unit,
+            Contracts::embedded().profiles(&unit.language.name, producer),
+        )
+    }
+
+    /// Isolate a transfer function with the test's explicitly supplied profiles.
+    #[cfg(test)]
     pub(crate) fn with_contracts(unit: &'a Unit, contracts: &'a Contracts) -> Result<Self, String> {
+        Self::index_unit(
+            unit,
+            Profiles {
+                scalar: contracts.scalar(&unit.language.name),
+                flow: contracts.flow(&unit.language.name),
+            },
+        )
+    }
+
+    fn index_unit(unit: &'a Unit, profiles: Profiles<'a>) -> Result<Self, String> {
         let mut functions = BTreeMap::new();
         for function in unit.functions.as_deref().unwrap_or_default() {
             // More than one body for a definition (e.g. specialization) is ambiguous.
@@ -42,8 +62,8 @@ impl<'a> Tables<'a> {
             unbounded_integers: unit.semantics.integer_overflow == "unbounded",
             wording: Wording::of(&unit.language.name),
             language: &unit.language.name,
-            flow_profile: contracts.flow(&unit.language.name),
-            scalar_profile: contracts.scalar(&unit.language.name),
+            flow_profile: profiles.flow,
+            scalar_profile: profiles.scalar,
             extensions: unit.extensions.as_ref(),
             functions,
         })

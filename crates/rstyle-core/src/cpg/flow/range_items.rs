@@ -492,7 +492,7 @@ mod tests {
             .find(|n| n.kind == NodeKind::For)
             .unwrap();
         let site = RangeSite::at(&graph, &body, head).unwrap();
-        let tables = Tables::new(unit).unwrap();
+        let tables = Tables::for_producer(unit, &doc.producer).unwrap();
         let ranges = RangeContext::new(&tables, &body, tables.flow_profile().unwrap());
         assert_eq!(
             super::super::map_updates::derive(&ranges, &graph, &site).len(),

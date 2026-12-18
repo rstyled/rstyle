@@ -70,7 +70,7 @@ fn lowered_some(
 ) -> Result<Vec<(String, crate::advisory::runtime_bounds::Input)>, String> {
     let unit = document.unit.as_ref().ok_or("The document has no unit")?;
     let sources = source::Sources::new(unit)?;
-    let tables = tree::Tables::new(unit)?;
+    let tables = tree::Tables::for_producer(unit, &document.producer)?;
     let arithmetic = arithmetic(&unit.semantics.integer_overflow);
     let pointer_bits = unit.target.pointer_width as u8;
     let destructors_are_calls = document

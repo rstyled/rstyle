@@ -202,8 +202,14 @@ from any other construct, such as an `async fn`'s, leaves the function the autho
 
 A frontend owns its operation keys, extension keys and syntax tags. Keep the mapping from those
 spellings to analysis roles in its existing `runtime_bounds/contracts/<namespace>.toml` file. Core
-selects trusted contracts by the unit's namespace once when building its tables. A capture can
-supply evidence for a role, but cannot register an operation or set the semantics of a query.
+selects trusted contracts when building its tables. Each optional profile lists the producer name
+and exact versions whose encodings it understands. The producer namespace must match the unit's
+language. A capture supplies evidence for a role, but cannot register operations or rules.
+
+Use `Tables::for_producer` for a unit read from a document. A standalone unit or an unrecognized
+producer retains ordinary graph analysis. Add a version to a profile only after checking its
+captures against native controls. For example, a string containing a replacement character may
+have lost its original bytes during capture. Its encoded length cannot establish source offsets.
 
 Use a standard CPG node, type, reference or access whenever it distinguishes the operation. When
 two forms share a CPG shape and have different semantics, add a typed role and a negative control.

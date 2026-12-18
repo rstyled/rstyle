@@ -1125,3 +1125,32 @@ fn generic_comparisons_require_the_callee_and_both_static_and_dynamic_types() {
     assert!(flows["genericSafe"].generic_comparisons.is_empty());
     assert!(flows["boxed"].generic_comparisons.is_empty());
 }
+
+#[test]
+fn legacy_and_unknown_producers_keep_generic_flow_without_assuming_exact_bytes() {
+    let original = &FLOWS["ranges"];
+    assert!(!original.range_items.is_empty());
+    assert!(!original.dominators.is_empty());
+    for (field, value) in [
+        ("version", "0.2.0"),
+        ("version", "future"),
+        ("name", "other"),
+        ("namespace", "other"),
+    ] {
+        let mut raw = CAPTURE.clone();
+        // An older capture encodes an invalid byte as a three-byte replacement
+        // character and does not preserve the original bytes in an extension.
+        let n = node(function(&mut raw, "ranges"), "literal", r#""é\xffZ""#);
+        n["value"]["value"] = json!("é�Z");
+        raw["unit"]["extensions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("go:exact-constants");
+        raw["producer"][field] = json!(value);
+        let flow = derive(raw);
+        assert!(flow["ranges"].range_items.is_empty(), "{field} {value}");
+        assert!(flow["main"].scheduled_calls.is_empty());
+        assert!(flow["ready"].select_cases.is_empty());
+        assert_eq!(flow["ranges"].dominators, original.dominators);
+    }
+}
