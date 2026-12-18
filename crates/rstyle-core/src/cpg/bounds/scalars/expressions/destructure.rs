@@ -1,6 +1,8 @@
 //! Local destructuring evaluates the whole initializer before installing
 //! scalar bindings. Positional gaps have explicit compiler evidence.
 
+mod records;
+
 use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
 
 const MAX_FIELDS: usize = 32;
@@ -15,6 +17,12 @@ impl Evaluator<'_, '_, '_> {
             return None;
         }
         match (pattern.kind, init.kind) {
+            (NodeKind::PatternConstructor, NodeKind::RecordConstruction) => {
+                let Scalar::Record(items) = self.record_subject(init, depth)? else {
+                    return None;
+                };
+                self.match_record(pattern, init, &items)?.then_some(())
+            }
             (NodeKind::PatternTuple, NodeKind::Tuple) if self.plain(pattern) => {
                 let Scalar::Tuple(items) = self.scrutinee(init, depth)? else {
                     return None;

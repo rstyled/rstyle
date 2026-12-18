@@ -330,12 +330,16 @@ pub struct NodeObservations {
     pub type_layout: String,
 }
 
-/// Compiler roles for explicit positional gaps.
+/// Closed product initializers, disjoint field identities and explicit rest positions.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldPatterns {
     pub fields: String,
     pub sequence_rest: String,
+    pub identity: String,
+    pub kind: String,
+    pub product: String,
+    pub overlay: String,
 }
 
 /// A runtime repeat evaluates its single initializer once at every fixed length.

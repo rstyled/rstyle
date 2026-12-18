@@ -73,6 +73,10 @@ type_layout = "type_layout"
 [pure_expressions.field_patterns]
 fields = "pattern_fields"
 sequence_rest = "rest"
+identity = "rust:compiler-identity"
+kind = "def_kind"
+product = "Struct"
+overlay = "Union"
 
 # The separate extension keys below are for replay of older archived graphs.
 [pure_expressions.layout]

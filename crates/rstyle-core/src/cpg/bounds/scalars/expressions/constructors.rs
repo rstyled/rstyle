@@ -47,20 +47,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .definition(sum.definition.as_deref()?)
             .ok()?;
         let member = self.resolved_target(node, kind, None)?;
-        let belongs = |d: &Definition| {
-            d.compilation == owner.compilation
-                && d.scope == owner.scope
-                && d.standard == owner.standard
-                && d.extensions
-                    .get(&roles.identity)
-                    .and_then(|row| row.get(&roles.nominal))
-                    .and_then(|id| id.as_str())
-                    == Some(owner.id.as_str())
-        };
-
         let variant = match kind {
             TargetKind::Variant => member,
-            TargetKind::Constructor if member.kind == DefinitionKind::Other && belongs(member) => {
+            TargetKind::Constructor if member.kind == DefinitionKind::Other => {
+                self.sum_member(owner, member)?;
                 let facts = member.extensions.get(&roles.identity)?;
                 self.facts
                     .tables
@@ -69,8 +59,19 @@ impl<'a> Evaluator<'_, '_, 'a> {
             }
             _ => return None,
         };
-        (owner.compilation.is_some() && variant.kind == DefinitionKind::Variant && belongs(variant))
-            .then_some(variant.id.as_str())
+        self.sum_member(owner, variant)?;
+        (variant.kind == DefinitionKind::Variant).then_some(variant.id.as_str())
+    }
+
+    pub(super) fn sum_member(&self, owner: &Definition, member: &Definition) -> Option<()> {
+        let roles = self.profile.constructors.as_ref()?;
+        let links = member.extensions.get(&roles.identity)?;
+        (owner.compilation.is_some()
+            && member.compilation == owner.compilation
+            && member.scope == owner.scope
+            && member.standard == owner.standard
+            && links.get(&roles.nominal)?.as_str()? == owner.id.as_str())
+        .then_some(())
     }
 
     pub(super) fn unit_variant(&self, node: &Node, expected: NodeKind) -> Option<&'a str> {

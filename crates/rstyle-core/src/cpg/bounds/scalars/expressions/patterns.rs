@@ -15,7 +15,9 @@ impl Evaluator<'_, '_, '_> {
         }
         let (subject, arms) = node.children.split_first()?;
         let subject = self.facts.body.node(subject).ok()?;
-        let value = if self.facts.ty(subject)?.kind == TypeKind::Sum {
+        let value = if subject.kind == NodeKind::RecordConstruction {
+            Scrutinee::Value(self.record_subject(subject, depth)?)
+        } else if self.facts.ty(subject)?.kind == TypeKind::Sum {
             Scrutinee::Unit(self.unit_variant(subject, NodeKind::Identifier)?)
         } else {
             Scrutinee::Value(self.scrutinee(subject, depth)?)
@@ -55,6 +57,9 @@ impl Evaluator<'_, '_, '_> {
     }
 
     fn select_pattern(&mut self, pattern: &Node, subject: &Node, value: &Scalar) -> Option<bool> {
+        if let Scalar::Record(items) = value {
+            return self.match_record(pattern, subject, items);
+        }
         if let Scalar::Tuple(items) = value {
             return self.match_tuple(pattern, subject, items);
         }

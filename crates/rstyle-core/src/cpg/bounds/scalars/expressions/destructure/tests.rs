@@ -3,7 +3,7 @@ use super::super::tests::{expression, profile};
 use super::super::{ExactValue, PureExpressions, result};
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::model::Document;
-use crate::runtime_bounds::contracts::FieldPatterns;
+use crate::runtime_bounds::contracts::{FieldPatterns, SumConstructors};
 use serde_json::{Value, json};
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
@@ -17,6 +17,16 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         field_patterns: enabled.then(|| FieldPatterns {
             fields: "mapping".into(),
             sequence_rest: "gap".into(),
+            identity: "example:identity".into(),
+            kind: "category".into(),
+            product: "product".into(),
+            overlay: "overlay".into(),
+        }),
+        constructors: enabled.then(|| SumConstructors {
+            identity: "example:identity".into(),
+            nominal: "parent".into(),
+            variant: "built".into(),
+            single_payload: Default::default(),
         }),
         ..base
     };
@@ -145,6 +155,155 @@ fn a_sequence_gap_must_be_one_wildcard_with_the_exact_remaining_length() {
         doc["unit"]["functions"][1]["nodes"][index][key] = bad;
         check(doc, true, None);
     }
+}
+
+fn declaration(category: &str) -> Value {
+    json!({"id":"decl","kind":"type","name":"decl","stable_identity":"decl","scope":"unit",
+        "extensions":{"example:identity":{"category":category}}})
+}
+
+fn record() -> Value {
+    let mut doc = local(
+        "record_construction",
+        node("pattern", "pattern_constructor", &["a", "b"]),
+        json!({"id":"group","spelling":"group","kind":"record","definition":"decl","fields":[
+            {"name":"first","type":"type:u32"}, {"name":"second","type":"type:u32"},
+            {"name":"third","type":"type:u32"}]}),
+    );
+    doc["unit"]["definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(declaration("product"));
+    let f = &mut doc["unit"]["functions"][1];
+    f["nodes"][3]["members"] = json!(["second", "third", "first"]);
+    f["refs"].as_array_mut().unwrap().push(json!({
+        "node":"pattern","status":"resolved","target":{"kind":"definition","id":"decl"}
+    }));
+    f["extensions"] = json!({"example:node-data":{"pattern":{
+        "mapping":{"members":["first","second"],"rest":true}
+    }}});
+    doc
+}
+
+#[test]
+fn bindings_follow_member_names_instead_of_either_source_order() {
+    check(record(), true, Some(7));
+    for bad in [
+        json!({"members":["first","first"],"rest":true}),
+        json!({"members":["first","other"],"rest":true}),
+        json!({"members":["first","second"],"rest":false}),
+        json!({"members":["first"],"rest":true}),
+        Value::Null,
+    ] {
+        let mut doc = record();
+        doc["unit"]["functions"][1]["extensions"]["example:node-data"]["pattern"]["mapping"] = bad;
+        check(doc, true, None);
+    }
+    let mut doc = record();
+    doc["unit"]["functions"][1]["refs"][2]["target"]["id"] = json!("other");
+    check(doc, true, None);
+}
+
+fn comparison(category: &str) -> Value {
+    let mut doc = record();
+    *doc["unit"]["definitions"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap() = declaration(category);
+    let f = &mut doc["unit"]["functions"][1];
+    let mut input = f["nodes"][3].clone();
+    if category == "overlay" {
+        input["members"] = json!(["second"]);
+        input["children"] = json!(["x"]);
+    }
+    f["refs"] = json!([f["refs"][2]]);
+    f["symbols"] = json!([]);
+    f["accesses"] = json!([]);
+    f["nodes"] = json!([
+        node("top.block", "block", &["choice"]),
+        node("choice", "match", &["input", "arm", "else"]),
+        input,
+        node("arm", "match_arm", &["pattern", "hit"]),
+        node("pattern", "pattern_constructor", &["test"]),
+        node("test", "pattern_literal", &[]),
+        number("hit", 1),
+        node("else", "match_arm", &["any", "miss"]),
+        node("any", "pattern_wildcard", &[]),
+        number("miss", 0),
+        number("x", 4),
+        number("y", 7),
+        number("z", 11)
+    ]);
+    f["extensions"] = json!({"example:node-data":{
+        "pattern":{"mapping":{"members":["second"],"rest":category != "overlay"}},
+        "test":{"value":{"kind":"integer","value":"4"}}
+    }});
+    doc
+}
+
+#[test]
+fn a_different_overlay_field_is_unknown_even_when_types_coincide() {
+    for category in ["product", "overlay"] {
+        let mut doc = comparison(category);
+        check(doc.clone(), true, Some(1));
+        doc["unit"]["functions"][1]["nodes"][10]["value"]["value"] = json!("5");
+        check(doc, true, Some(0));
+    }
+    let mut doc = comparison("overlay");
+    doc["unit"]["functions"][1]["extensions"]["example:node-data"]["pattern"]["mapping"]["members"] =
+        json!(["first"]);
+    check(doc, true, None);
+    check(comparison("unrecognized"), true, None);
+}
+
+fn singleton() -> Value {
+    let mut doc = comparison("sum");
+    let unit = &mut doc["unit"];
+    let definitions = unit["definitions"].as_array_mut().unwrap();
+    definitions.last_mut().unwrap()["compilation"] = json!("unit-1");
+    definitions.push(json!({
+        "id":"case","kind":"variant","name":"member","stable_identity":"case","scope":"unit",
+        "compilation":"unit-1","extensions":{"example:identity":{"parent":"decl"}}
+    }));
+    let ty = unit["types"].as_array_mut().unwrap().last_mut().unwrap();
+    *ty = json!({"id":"group","spelling":"group","kind":"sum","definition":"decl",
+        "variants":[{"name":"member","definition":"case","shape":"record","fields":ty["fields"]}]});
+    unit["functions"][1]["refs"][0]["target"] = json!({"kind":"variant","id":"case"});
+    doc
+}
+
+#[test]
+fn a_single_record_variant_must_still_belong_to_its_sum() {
+    for (key, bad) in [
+        ("compilation", json!("unit-2")),
+        (
+            "extensions",
+            json!({"example:identity":{"parent":"elsewhere"}}),
+        ),
+        ("extensions", json!({})),
+    ] {
+        let mut doc = singleton();
+        let definitions = doc["unit"]["definitions"].as_array_mut().unwrap();
+        definitions.last_mut().unwrap()[key] = bad;
+        check(doc, true, None);
+    }
+}
+
+#[test]
+fn a_record_without_a_variant_reference_needs_an_unambiguous_declaration() {
+    let mut doc = singleton();
+    check(doc.clone(), true, Some(1));
+    let ty = doc["unit"]["types"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    ty["variants"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"other","shape":"unit"}));
+    check(doc, true, None);
 }
 
 #[test]

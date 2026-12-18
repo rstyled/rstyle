@@ -42,7 +42,7 @@ impl Evaluator<'_, '_, '_> {
         let depth = depth.checked_sub(1)?;
         if matches!(
             pattern.kind,
-            NodeKind::PatternTuple | NodeKind::PatternSequence
+            NodeKind::PatternConstructor | NodeKind::PatternTuple | NodeKind::PatternSequence
         ) && self.plain(node)
         {
             return self.destructure(pattern, init, depth);
