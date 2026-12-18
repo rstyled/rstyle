@@ -122,7 +122,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         self.symbol_sites(function, symbol)
     }
 
-    fn symbol_sites(&self, function: &'a Function, symbol: &Symbol) -> Option<()> {
+    pub(in crate::cpg::bounds::scalars::expressions::updates) fn symbol_sites(
+        &self,
+        function: &'a Function,
+        symbol: &Symbol,
+    ) -> Option<()> {
         let mut writes = direct_writes(function, symbol)?;
         let mut accesses = BTreeMap::new();
         for access in &function.accesses {

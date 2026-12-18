@@ -75,6 +75,10 @@ facts = "rust:type-layouts"
 size = "rust:core::mem::size_of"
 alignment = "rust:core::mem::align_of"
 
+[pure_expressions.discarded_aggregates]
+modifiers = ["const"]
+runtime_repeat = "expr_repeat"
+
 [pure_expressions.projected_writes]
 modifiers = ["const"]
 identity = "rust:compiler-identity"

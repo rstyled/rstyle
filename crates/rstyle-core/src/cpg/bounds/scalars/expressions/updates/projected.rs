@@ -26,30 +26,33 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<Scalar> {
         let roles = self.profile.projected_writes.as_ref()?;
         let function = self.facts.body.function;
+        self.closed_aggregate(root, &roles.modifiers)?;
+        if function.refs.len() != function.places.len() + 1 {
+            return None;
+        }
+        let mut cursor = Cursor::linear(function, symbol, || self.projected_places(symbol))?;
+        let value = self.projected_block(root, &mut cursor, depth)?;
+        (cursor.finished(function) && fits(&value, self.kind(root)?)).then_some(value)
+    }
+
+    pub(super) fn closed_aggregate(&self, root: &Node, modifiers: &BTreeSet<String>) -> Option<()> {
+        let function = self.facts.body.function;
         let signature = &function.signature;
         if !signature.parameters.is_empty()
             || signature.receiver.is_some()
             || !signature.generics.is_empty()
             || !signature.constants.is_empty()
             || root.ty.as_ref()? != &signature.result
-            || !signature
-                .modifiers
-                .iter()
-                .all(|m| roles.modifiers.contains(m))
+            || !signature.modifiers.iter().all(|m| modifiers.contains(m))
             || !self.parameters.is_empty()
             || function.cfg.edges.len() > LIMIT + 1
             || function.places.len() > LIMIT
-            || function.refs.len() != function.places.len() + 1
+            || function.accesses.len() > LIMIT
         {
             return None;
         }
         let inert = self.checked_sites()?;
-        let mut cursor = Cursor::linear(function, symbol, || self.projected_places(symbol))?;
-        if function.cfg.edges.len() + inert != function.nodes.len() + 1 {
-            return None;
-        }
-        let value = self.projected_block(root, &mut cursor, depth)?;
-        (cursor.finished(function) && fits(&value, self.kind(root)?)).then_some(value)
+        (function.cfg.edges.len() + inert == function.nodes.len() + 1).then_some(())
     }
 
     fn checked_sites(&self) -> Option<usize> {

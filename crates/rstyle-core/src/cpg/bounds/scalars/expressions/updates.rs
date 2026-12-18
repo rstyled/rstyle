@@ -3,6 +3,7 @@
 //! An unsuccessful walk discards its private copy of the local environment.
 
 mod control;
+mod discarded;
 mod projected;
 
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, binary, fits};
@@ -143,6 +144,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return self.projected_result(root, symbol, depth);
         }
+        if function
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::PatternWildcard)
+        {
+            self.discard_inputs(root, symbol)?;
+        }
         let mut cursor = Cursor::linear(function, symbol, || direct_writes(function, symbol))?;
         let value = self.clone().run_block(root, &mut cursor, depth)?;
         cursor.finished(function).then_some(value)
@@ -208,6 +216,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             (NodeKind::LocalDeclaration, [_, _]) if self.locals.is_empty() => {
                 self.initialize_local(node, cursor, depth)
             }
+            (NodeKind::LocalDeclaration, [_, _]) => self.discard_aggregate(node, cursor, depth),
             (NodeKind::ExpressionStatement, [_])
                 if node.ty.is_none() && !self.locals.is_empty() =>
             {

@@ -268,6 +268,8 @@ pub struct PureExpressions {
     pub mutable_locals: bool,
     /// A single flat, mutable product with nonescaping projected write places.
     pub projected_writes: Option<ProjectedWrites>,
+    /// A wildcard declaration evaluates a runtime aggregate before discarding it.
+    pub discarded_aggregates: Option<DiscardedAggregates>,
     /// Childless item declarations outside executable control flow have no runtime effects.
     #[serde(default)]
     pub inert_items: bool,
@@ -322,6 +324,14 @@ pub struct NodeObservations {
     pub pattern_literal: String,
     pub binary_literal: String,
     pub type_layout: String,
+}
+
+/// A runtime repeat evaluates its single initializer once at every fixed length.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardedAggregates {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub runtime_repeat: String,
 }
 
 /// The producer identifies disjoint record fields through a declaration fact.
