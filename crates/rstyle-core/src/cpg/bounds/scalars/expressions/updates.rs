@@ -381,6 +381,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
 #[cfg(test)]
 mod tests {
+    mod discarded;
     use super::super::tests::{expression, profile};
     use super::super::{ExactValue, PureExpressions, result};
     use crate::cpg::bounds::scalars::test_support::with_facts;
