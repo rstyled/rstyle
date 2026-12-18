@@ -54,7 +54,8 @@ pub(in crate::cpg::bounds) fn result(
     let kind = eval.kind(root)?;
     let value = eval
         .value(root, 32)
-        .or_else(|| eval.updated_result(root, 32))?;
+        .or_else(|| eval.updated_result(root, 32))
+        .or_else(|| eval.controlled_result(root, 32))?;
     let exact = match (kind, value) {
         (Kind::Bool, Scalar::Bool(b)) => ExactValue::Boolean(b),
         (Kind::Int(_), Scalar::Int(i)) => ExactValue::Integer(i.to_string()),

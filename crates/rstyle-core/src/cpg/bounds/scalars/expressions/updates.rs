@@ -2,6 +2,8 @@
 //! determines evaluation order and every runtime step must agree with the CFG.
 //! An unsuccessful walk discards its private copy of the local environment.
 
+mod control;
+
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, binary, fits};
 use crate::cpg::model::{AccessMode, Function, PlaceMode, RefStatus, Symbol};
 use std::collections::{BTreeMap, BTreeSet};

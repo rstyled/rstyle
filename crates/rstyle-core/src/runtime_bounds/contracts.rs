@@ -257,6 +257,8 @@ pub struct PureExpressions {
     pub layout: Option<LayoutQueries>,
     pub node_observations: Option<NodeObservations>,
     pub leaf_calls: Option<LeafCalls>,
+    /// Closed control transfers have explicit labels, branch edges and loop roles.
+    pub structured_control: Option<StructuredControl>,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
@@ -282,6 +284,15 @@ pub struct SumConstructors {
     pub nominal: String,
     pub variant: String,
     pub single_payload: std::collections::BTreeSet<String>,
+}
+
+/// Typed bottom coercion and the synthetic false arm of a pre-test loop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructuredControl {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub bottom_coercion: String,
+    pub while_lowering: String,
 }
 
 /// Direct calls to functions with a closed body and by-value scalar parameters.

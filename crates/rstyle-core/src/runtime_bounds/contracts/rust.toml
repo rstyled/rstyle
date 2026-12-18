@@ -51,6 +51,11 @@ nominal = "enum"
 variant = "variant_definition"
 single_payload = ["rust:Option"]
 
+[pure_expressions.structured_control]
+modifiers = ["const"]
+bottom_coercion = "rust:never-to-any"
+while_lowering = "while"
+
 [pure_expressions.leaf_calls]
 modifiers = ["const"]
 bottom_coercion = "rust:never-to-any"
