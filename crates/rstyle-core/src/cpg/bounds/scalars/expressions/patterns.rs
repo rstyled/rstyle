@@ -1,7 +1,12 @@
 //! Ordered scalar matches. A pattern with insufficient evidence blocks every
 //! later arm. A wildcard can only follow a proven mismatch.
 
-use super::{Evaluator, Kind, Node, NodeKind, Scalar, fits};
+use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, fits};
+
+enum Scrutinee<'a> {
+    Value(Scalar),
+    Unit(&'a str),
+}
 
 impl Evaluator<'_, '_, '_> {
     pub(super) fn match_value(&self, node: &Node, depth: usize) -> Option<Scalar> {
@@ -10,7 +15,11 @@ impl Evaluator<'_, '_, '_> {
         }
         let (subject, arms) = node.children.split_first()?;
         let subject = self.facts.body.node(subject).ok()?;
-        let value = self.scrutinee(subject, depth)?;
+        let value = if self.facts.ty(subject)?.kind == TypeKind::Sum {
+            Scrutinee::Unit(self.unit_variant(subject, NodeKind::Identifier)?)
+        } else {
+            Scrutinee::Value(self.scrutinee(subject, depth)?)
+        };
         for id in arms {
             let arm = self.facts.body.node(id).ok()?;
             let [pattern, body] = arm.children.as_slice() else {
@@ -26,7 +35,14 @@ impl Evaluator<'_, '_, '_> {
             }
             let pattern = self.facts.body.node(pattern).ok()?;
             let mut scope = self.clone();
-            if !scope.select_pattern(pattern, subject, &value)? {
+            let matched = match &value {
+                Scrutinee::Value(value) => scope.select_pattern(pattern, subject, value)?,
+                Scrutinee::Unit(tag) if pattern.ty == subject.ty => {
+                    self.unit_variant(pattern, NodeKind::PatternConstructor)? == *tag
+                }
+                _ => return None,
+            };
+            if !matched {
                 continue;
             }
             let body = self.facts.body.node(body).ok()?;

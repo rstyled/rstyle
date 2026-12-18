@@ -3,6 +3,7 @@
 //! by short circuiting. Never infer that the skipped node executed.
 
 mod bytes;
+mod constructors;
 mod layout;
 mod leaf;
 mod locals;
@@ -118,7 +119,9 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
             (NodeKind::If, [condition, yes, no]) => {
-                self.tuple_condition(node, [child(condition)?, child(yes)?, child(no)?], depth)?
+                let parts = [child(condition)?, child(yes)?, child(no)?];
+                self.tuple_condition(node, parts, depth)
+                    .or_else(|| self.constructor_condition(node, parts, depth))?
             }
             (NodeKind::Call, [_]) => self.call(node, depth).or_else(|| self.leaf(node, depth))?,
             (NodeKind::Call, [_, _, ..]) => self.leaf(node, depth)?,

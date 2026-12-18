@@ -243,6 +243,7 @@ pub struct PureExpressions {
     /// Tuple patterns and their alternatives follow child order and share binding identities.
     #[serde(default)]
     pub tuple_patterns: bool,
+    pub constructors: Option<SumConstructors>,
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,
@@ -269,6 +270,18 @@ pub struct PureExpressions {
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,
+}
+
+/// The producer links sum constructors to their variant and nominal declarations.
+/// Each listed library type has one empty variant and one variant containing its
+/// sole type argument. Only the declaration links distinguish their identities.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SumConstructors {
+    pub identity: String,
+    pub nominal: String,
+    pub variant: String,
+    pub single_payload: std::collections::BTreeSet<String>,
 }
 
 /// Direct calls to functions with a closed body and by-value scalar parameters.
