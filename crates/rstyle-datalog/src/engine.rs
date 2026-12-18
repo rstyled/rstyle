@@ -816,6 +816,8 @@ mod tests {
             "branch_condition(F, B, P)",
             "operand(F, A, I, B)",
             "call_node(F, I, N)",
+            "value_at(F, K, O, N)",
+            "value_pass(F, C, P, K, O, M)",
             "closure_entry(F, C, E)",
             "flow_member(F, E, N)",
         ] {

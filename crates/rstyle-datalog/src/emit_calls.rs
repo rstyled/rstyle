@@ -2,7 +2,7 @@
 
 use rstyle_core::cpg::defects::Examined;
 use rstyle_core::cpg::defects::value_flow::{CallSite, call_sites};
-use rstyle_core::cpg::model::{Producer, Unit};
+use rstyle_core::cpg::model::Unit;
 use rstyle_core::cpg::records::{Measured, Record};
 use rstyle_core::cpg::tree::{Body, Tables};
 
@@ -11,10 +11,9 @@ use crate::emit::{Arg, Emitter, Rel};
 pub(crate) fn emit_calls(
     emitter: &mut Emitter,
     unit: &Unit,
-    producer: &Producer,
+    tables: &Tables<'_>,
     records: &[Record],
 ) -> Result<(), String> {
-    let tables = Tables::for_producer(unit, producer)?;
     let functions = unit.functions.as_deref().unwrap_or_default();
 
     // records() preserves document order. Use the same eligibility as flow_call.
@@ -25,7 +24,7 @@ pub(crate) fn emit_calls(
         if !matches!(record.measured, Measured::Known(_)) || flows.calls.is_empty() {
             continue;
         }
-        let sites = call_sites(&Body::new(function)?, &tables)?;
+        let sites = call_sites(&Body::new(function)?, tables)?;
         if sites.len() != flows.calls.len() {
             return Err(format!(
                 "Call sites disagree with value flows in {}",
