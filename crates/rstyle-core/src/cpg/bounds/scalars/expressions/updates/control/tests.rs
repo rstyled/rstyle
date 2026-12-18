@@ -1,25 +1,29 @@
 mod examples;
 mod fixtures;
+mod guards;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::model::Document;
-use crate::runtime_bounds::contracts::StructuredControl;
+use crate::runtime_bounds::contracts::{PureExpressions, StructuredControl};
 use examples::{block, counted, nested, pretest};
 use serde_json::{Value, json};
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     let doc: Document = serde_json::from_value(doc).unwrap();
-    let mut roles = profile();
+    let mut roles = PureExpressions {
+        local_bindings: true,
+        mutable_locals: true,
+        structured_control: enabled.then(|| StructuredControl {
+            guarded_patterns: false,
+            modifiers: Default::default(),
+            bottom_coercion: "example:coerce".to_owned(),
+            while_lowering: "example:pretest".to_owned(),
+        }),
+        ..profile()
+    };
     roles.types.insert("example:bool".to_owned());
     roles.operators.extend(["lt".to_owned(), "eq".to_owned()]);
-    roles.local_bindings = true;
-    roles.mutable_locals = true;
-    roles.structured_control = enabled.then(|| StructuredControl {
-        modifiers: Default::default(),
-        bottom_coercion: "example:coerce".to_owned(),
-        while_lowering: "example:pretest".to_owned(),
-    });
     with_facts(&doc, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &roles), want);
