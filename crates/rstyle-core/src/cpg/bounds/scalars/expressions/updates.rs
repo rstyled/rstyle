@@ -223,6 +223,15 @@ impl<'a> Evaluator<'_, '_, 'a> {
         cursor: &mut Cursor<'a>,
         depth: usize,
     ) -> Option<()> {
+        let (binding, init) = self.local_inputs(node)?;
+        let initial = self.operand(init, cursor, depth)?;
+        cursor.visit(node, None)?;
+        cursor.visit(binding, Some(AccessMode::Write))?;
+        self.locals.insert(binding.id.clone(), initial);
+        Some(())
+    }
+
+    fn local_inputs(&self, node: &'a Node) -> Option<(&'a Node, &'a Node)> {
         let binding = self.facts.body.child(node, 0).ok()?;
         let init = self.facts.body.child(node, 1).ok()?;
         let symbol = self.facts.body.function.symbols.first()?;
@@ -237,12 +246,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-
-        let initial = self.operand(init, cursor, depth)?;
-        cursor.visit(node, None)?;
-        cursor.visit(binding, Some(AccessMode::Write))?;
-        self.locals.insert(binding.id.clone(), initial);
-        Some(())
+        Some((binding, init))
     }
 
     fn update_local(
@@ -251,6 +255,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
         cursor: &mut Cursor<'a>,
         depth: usize,
     ) -> Option<()> {
+        let (place, rhs, mode) = self.write_inputs(node)?;
+        let symbol = self.facts.body.function.symbols.first()?;
+        let next = self.operand(rhs, cursor, depth.checked_sub(1)?)?;
+        cursor.write(place, mode, node)?;
+        let key = symbol.node.as_ref()?;
+        let value = self.updated_value(node, self.kind(place)?, key, next)?;
+        *self.locals.get_mut(key)? = value;
+        Some(())
+    }
+
+    fn write_inputs(&self, node: &'a Node) -> Option<(&'a Node, &'a Node, AccessMode)> {
         let mode = match node.kind {
             NodeKind::Assignment if node.operator.is_none() => AccessMode::Write,
             NodeKind::CompoundAssignment => AccessMode::ReadWrite,
@@ -278,13 +293,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-
-        let next = self.operand(rhs, cursor, depth.checked_sub(1)?)?;
-        cursor.write(place, mode, node)?;
-        let key = symbol.node.as_ref()?;
-        let value = self.updated_value(node, self.kind(place)?, key, next)?;
-        *self.locals.get_mut(key)? = value;
-        Some(())
+        Some((place, rhs, mode))
     }
 
     fn updated_value(&self, node: &Node, kind: Kind, key: &str, next: Scalar) -> Option<Scalar> {
