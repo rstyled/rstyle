@@ -281,6 +281,8 @@ pub struct PureExpressions {
     pub projected_writes: Option<ProjectedWrites>,
     /// A wildcard declaration evaluates a runtime aggregate before discarding it.
     pub discarded_aggregates: Option<DiscardedAggregates>,
+    /// A direct exclusive reference can update its single, proven local target.
+    pub exclusive_alias: Option<ExclusiveAlias>,
     /// Childless item declarations outside executable control flow have no runtime effects.
     #[serde(default)]
     pub inert_items: bool,
@@ -361,6 +363,17 @@ pub struct FieldPatterns {
     pub overlay: String,
     pub product_constructor: String,
     pub variant_constructor: String,
+}
+
+/// Opt in only when the escape bit records a write crossing the reference
+/// root. The borrow itself must have a separate nonescaping place.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExclusiveAlias {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub reference_mode: String,
+    pub borrow_modifier: String,
+    pub dereference: String,
 }
 
 /// A runtime repeat evaluates its single initializer once at every fixed length.

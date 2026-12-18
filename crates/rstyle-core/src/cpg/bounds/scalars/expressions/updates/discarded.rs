@@ -8,7 +8,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn discard_inputs(&self, root: &Node, symbol: &Symbol) -> Option<()> {
         let roles = self.profile.discarded_aggregates.as_ref()?;
         let function = self.facts.body.function;
-        self.closed_aggregate(root, &roles.modifiers)?;
+        self.closed_update(root, &roles.modifiers)?;
         if function.refs.len() > LIMIT {
             return None;
         }

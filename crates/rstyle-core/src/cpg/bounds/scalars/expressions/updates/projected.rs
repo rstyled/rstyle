@@ -22,7 +22,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn projected_result(&self, root: &'a Node, depth: usize) -> Option<Scalar> {
         let roles = self.profile.projected_writes.as_ref()?;
         let function = self.facts.body.function;
-        self.closed_aggregate(root, &roles.modifiers)?;
+        self.closed_update(root, &roles.modifiers)?;
         let symbol = self.product_slot()?;
         let mut cursor = if function.symbols.len() == 2 {
             self.indexed_cursor(symbol)?
@@ -40,7 +40,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         (cursor.finished(function) && fits(&value, self.kind(root)?)).then_some(value)
     }
 
-    pub(super) fn closed_aggregate(&self, root: &Node, modifiers: &BTreeSet<String>) -> Option<()> {
+    pub(super) fn closed_update(&self, root: &Node, modifiers: &BTreeSet<String>) -> Option<()> {
         let function = self.facts.body.function;
         let signature = &function.signature;
         if !signature.parameters.is_empty()

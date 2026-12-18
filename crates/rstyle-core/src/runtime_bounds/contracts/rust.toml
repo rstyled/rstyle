@@ -95,6 +95,13 @@ size = "rust:core::mem::size_of"
 alignment = "rust:core::mem::align_of"
 borrowed_size = "rust:core::mem::size_of_val"
 
+# The driver's place escape bit marks a dereference across the root reference.
+[pure_expressions.exclusive_alias]
+modifiers = ["const"]
+reference_mode = "exclusive"
+borrow_modifier = "mutable"
+dereference = "deref"
+
 [pure_expressions.discarded_aggregates]
 modifiers = ["const"]
 runtime_repeat = "expr_repeat"

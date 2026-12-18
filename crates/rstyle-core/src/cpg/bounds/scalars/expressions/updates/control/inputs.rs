@@ -185,7 +185,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         })
     }
 
-    pub(super) fn plain_reference(&self, node: &Node, symbol: &Symbol) -> Option<()> {
+    pub(in crate::cpg::bounds::scalars::expressions::updates) fn plain_reference(
+        &self,
+        node: &Node,
+        symbol: &Symbol,
+    ) -> Option<()> {
         let reference = self.facts.reference(node)?;
         if node.ty != symbol.ty
             || !node.children.is_empty()

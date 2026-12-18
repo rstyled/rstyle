@@ -1,7 +1,8 @@
-//! Root-only fallback for bounded, unaliased mutable bindings. The statement tree
+//! Root-only fallback for bounded local writes. The statement tree
 //! determines evaluation order and every runtime step must agree with the CFG.
 //! An unsuccessful walk discards its private copy of the local environment.
 
+mod alias;
 mod control;
 mod discarded;
 mod projected;
@@ -114,6 +115,9 @@ fn direct_place(place: &Place, symbol: &Symbol) -> bool {
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn updated_result(&self, root: &'a Node, depth: usize) -> Option<Scalar> {
         let function = self.facts.body.function;
+        if matches!(function.symbols.as_slice(), [a, b] if a.mutable != b.mutable) {
+            return self.alias_result(root, depth);
+        }
         let [exit] = function.cfg.exits.as_slice() else {
             return None;
         };
@@ -380,6 +384,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
 #[cfg(test)]
 mod tests {
+    mod alias;
     mod discarded;
     use super::super::tests::{expression, profile};
     use super::super::{ExactValue, PureExpressions, result};
