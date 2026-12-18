@@ -6,6 +6,8 @@ use crate::cpg::model::Document;
 use crate::runtime_bounds::contracts::{FieldPatterns, SumConstructors};
 use serde_json::{Value, json};
 
+mod products;
+
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     let mut base = profile();
     base.operators.insert("sub".into());
@@ -21,6 +23,8 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             kind: "category".into(),
             product: "product".into(),
             overlay: "overlay".into(),
+            product_constructor: "make.record".into(),
+            variant_constructor: "make.case".into(),
         }),
         constructors: enabled.then(|| SumConstructors {
             identity: "example:identity".into(),

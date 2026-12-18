@@ -8,7 +8,7 @@ use crate::cpg::model::{Definition, DefinitionKind, Dispatch, RefStatus, Scope, 
 mod tests;
 
 impl<'a> Evaluator<'_, '_, 'a> {
-    fn resolved_target(
+    pub(super) fn resolved_target(
         &self,
         node: &Node,
         kind: TargetKind,
@@ -36,7 +36,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
         self.facts.tables.definition(target.id.as_deref()?).ok()
     }
 
-    fn variant_identity(&self, node: &Node, sum: &Type, kind: TargetKind) -> Option<&'a str> {
+    pub(super) fn variant_identity(
+        &self,
+        node: &Node,
+        sum: &Type,
+        kind: TargetKind,
+    ) -> Option<&'a str> {
         let roles = self.profile.constructors.as_ref()?;
         if sum.kind != TypeKind::Sum || !self.facts.tables.no_own_destructor(sum) {
             return None;

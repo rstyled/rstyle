@@ -60,6 +60,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
     }
 
+    pub(super) fn product_fields(&self, subject: &Node) -> Option<&'a [TypeField]> {
+        let record = self.record_shape(subject)?;
+        (!record.overlay).then_some(record.fields)
+    }
+
     pub(in super::super) fn record_subject(&self, node: &Node, depth: usize) -> Option<Scalar> {
         let record = self.record_shape(node)?;
         let names = node.members.as_deref()?;
@@ -116,12 +121,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .then_some(())
     }
 
-    fn record_members(
+    pub(super) fn record_members(
         &self,
         pattern: &Node,
-        record: &Record<'_>,
+        subject: &Node,
         width: usize,
     ) -> Option<&'a [serde_json::Value]> {
+        let record = self.record_shape(subject)?;
+        self.record_target(pattern, record.target)?;
         let roles = self.field_observation(pattern)?;
         let members = roles.get("members")?.as_array()?;
         let rest = roles.get("rest")?.as_bool()?;
@@ -151,9 +158,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return Some(true);
         }
-        let record = self.record_shape(subject)?;
-        self.record_target(pattern, record.target)?;
-        let members = self.record_members(pattern, &record, values.len())?;
+        let members = self.record_members(pattern, subject, values.len())?;
         let mut seen = BTreeSet::new();
         let mut matched = true;
         for (id, name) in pattern.children.iter().zip(members) {
@@ -165,14 +170,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             let field = self.facts.body.child(subject, index).ok()?;
             let part = self.facts.body.node(id).ok()?;
             let value = values.get(name)?;
-            if part.ty != field.ty {
-                return None;
-            }
-            if matches!(part.kind, NodeKind::PatternLiteral | NodeKind::PatternRange) {
-                matched &= self.accepts(part, field, value)?;
-            } else {
-                self.bind_part(part, value)?;
-            }
+            matched &= self.match_field(part, field, value)?;
         }
         Some(matched)
     }

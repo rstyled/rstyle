@@ -30,10 +30,35 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         node: &Node,
     ) -> Option<&'a serde_json::Map<String, Value>> {
-        let table = &self.profile.node_observations.as_ref()?.extension;
+        self.optional_fields(node)?
+    }
+
+    /// Full positional patterns need no gap fact. A malformed fact must
+    /// never look like an omitted one.
+    pub(super) fn optional_fields(
+        &self,
+        node: &Node,
+    ) -> Option<Option<&'a serde_json::Map<String, Value>>> {
+        let roles = self.profile.node_observations.as_ref()?;
         let role = &self.profile.field_patterns.as_ref()?.fields;
-        let extensions = self.facts.body.function.extensions.as_ref()?;
-        extensions.get(table)?.get(&node.id)?.get(role)?.as_object()
+        let Some(table) = self
+            .facts
+            .body
+            .function
+            .extensions
+            .as_ref()
+            .and_then(|e| e.get(&roles.extension))
+        else {
+            return Some(None);
+        };
+        let Some(row) = table.as_object()?.get(&node.id) else {
+            return Some(None);
+        };
+        let observations = row.as_object()?;
+        if observations.len() != 1 {
+            return None;
+        }
+        Some(Some(observations.get(role)?.as_object()?))
     }
 
     pub(super) fn pattern_constant(&self, node: &Node, kind: Kind) -> Option<Scalar> {

@@ -340,6 +340,8 @@ pub struct FieldPatterns {
     pub kind: String,
     pub product: String,
     pub overlay: String,
+    pub product_constructor: String,
+    pub variant_constructor: String,
 }
 
 /// A runtime repeat evaluates its single initializer once at every fixed length.

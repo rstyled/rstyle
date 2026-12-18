@@ -1,7 +1,10 @@
 //! Local destructuring evaluates the whole initializer before installing
 //! scalar bindings. Positional gaps have explicit compiler evidence.
 
+mod products;
 mod records;
+
+pub(super) use products::Payload;
 
 use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
 
@@ -10,10 +13,18 @@ const MAX_FIELDS: usize = 32;
 impl Evaluator<'_, '_, '_> {
     pub(super) fn destructure(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
         self.profile.field_patterns.as_ref()?;
-        if !self.profile.ordered_patterns
-            || !self.plain(init)
-            || pattern.children.len() > MAX_FIELDS
-        {
+        if !self.profile.ordered_patterns || pattern.children.len() > MAX_FIELDS {
+            return None;
+        }
+        if pattern.kind == NodeKind::PatternConstructor && init.kind == NodeKind::Call {
+            let payload = self.closed_product(init, depth)?;
+            return self.match_product(pattern, init, &payload)?.then_some(());
+        }
+        self.aggregate_bindings(pattern, init, depth)
+    }
+
+    fn aggregate_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        if !self.plain(init) {
             return None;
         }
         match (pattern.kind, init.kind) {
@@ -108,6 +119,17 @@ impl Evaluator<'_, '_, '_> {
             self.bind_part(part, value)?;
         }
         Some(())
+    }
+
+    fn match_field(&mut self, part: &Node, field: &Node, value: &Scalar) -> Option<bool> {
+        if part.ty != field.ty {
+            return None;
+        }
+        if matches!(part.kind, NodeKind::PatternLiteral | NodeKind::PatternRange) {
+            return self.accepts(part, field, value);
+        }
+        self.bind_part(part, value)?;
+        Some(true)
     }
 
     fn bind_part(&mut self, part: &Node, value: &Scalar) -> Option<()> {

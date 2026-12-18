@@ -6,22 +6,32 @@ use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, fits};
 enum Scrutinee<'a> {
     Value(Scalar),
     Unit(&'a str),
+    Product(super::destructure::Payload<'a>),
 }
 
-impl Evaluator<'_, '_, '_> {
+impl<'a> Evaluator<'_, '_, 'a> {
+    fn match_subject(&self, subject: &Node, depth: usize) -> Option<Scrutinee<'a>> {
+        match (subject.kind, self.facts.ty(subject)?.kind) {
+            (NodeKind::RecordConstruction, _) => {
+                self.record_subject(subject, depth).map(Scrutinee::Value)
+            }
+            (NodeKind::Call, TypeKind::Record | TypeKind::Sum) => {
+                self.closed_product(subject, depth).map(Scrutinee::Product)
+            }
+            (_, TypeKind::Sum) => self
+                .unit_variant(subject, NodeKind::Identifier)
+                .map(Scrutinee::Unit),
+            _ => self.scrutinee(subject, depth).map(Scrutinee::Value),
+        }
+    }
+
     pub(super) fn match_value(&self, node: &Node, depth: usize) -> Option<Scalar> {
         if !self.profile.ordered_patterns || !node.modifiers.is_empty() {
             return None;
         }
         let (subject, arms) = node.children.split_first()?;
         let subject = self.facts.body.node(subject).ok()?;
-        let value = if subject.kind == NodeKind::RecordConstruction {
-            Scrutinee::Value(self.record_subject(subject, depth)?)
-        } else if self.facts.ty(subject)?.kind == TypeKind::Sum {
-            Scrutinee::Unit(self.unit_variant(subject, NodeKind::Identifier)?)
-        } else {
-            Scrutinee::Value(self.scrutinee(subject, depth)?)
-        };
+        let value = self.match_subject(subject, depth)?;
         for id in arms {
             let arm = self.facts.body.node(id).ok()?;
             let [pattern, body] = arm.children.as_slice() else {
@@ -39,6 +49,7 @@ impl Evaluator<'_, '_, '_> {
             let mut scope = self.clone();
             let matched = match &value {
                 Scrutinee::Value(value) => scope.select_pattern(pattern, subject, value)?,
+                Scrutinee::Product(payload) => scope.match_product(pattern, subject, payload)?,
                 Scrutinee::Unit(tag) if pattern.ty == subject.ty => {
                     self.unit_variant(pattern, NodeKind::PatternConstructor)? == *tag
                 }
