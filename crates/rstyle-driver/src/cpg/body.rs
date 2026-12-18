@@ -1089,9 +1089,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             }
             ExprKind::Call(callee, args) => {
                 self.type_callee(callee);
-                if args.is_empty()
-                    && let Some(layout) = self.layout_fact(callee)
-                {
+                if let Some(layout) = self.layout_fact(callee, args) {
                     self.observe(id.to_owned(), "type_layout", layout);
                 }
                 Some(self.call_reference(callee))
@@ -1217,7 +1215,14 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
 
     /// Query only the type named by a direct standard layout intrinsic. Asking
     /// for layouts of arbitrary interned types can force unresolved projections.
-    fn layout_fact(&mut self, callee: &'tcx Expr<'tcx>) -> Option<Value> {
+    fn layout_fact(
+        &mut self,
+        callee: &'tcx Expr<'tcx>,
+        operands: &'tcx [Expr<'tcx>],
+    ) -> Option<Value> {
+        if !matches!(operands, [] | [_]) {
+            return None;
+        }
         let ExprKind::Path(ref path) = callee.kind else {
             return None;
         };
@@ -1226,8 +1231,8 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         };
         if def.is_local()
             || !matches!(
-                self.tcx.get_diagnostic_name(def)?.as_str(),
-                "mem_size_of" | "mem_align_of"
+                (self.tcx.get_diagnostic_name(def)?.as_str(), operands),
+                ("mem_size_of" | "mem_align_of", []) | ("mem_size_of_val", [_])
             )
             || !compiler::standard(self.tcx, def)
             || self.typeck.qpath_res(path, callee.hir_id) != Res::Def(DefKind::Fn, def)
@@ -1243,9 +1248,16 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             || arg.has_bound_vars()
             || arg.has_aliases()
             || arg.has_coroutines()
+            || operands
+                .first()
+                .is_some_and(|input| !self.borrowed_tuple(input, arg))
         {
             return None;
         }
+        self.concrete_layout(arg)
+    }
+
+    fn concrete_layout(&mut self, arg: ty::Ty<'tcx>) -> Option<Value> {
         let env = ty::TypingEnv::post_analysis(self.tcx, self.owner);
         if !arg.is_sized(self.tcx, env) {
             return None;
@@ -1258,6 +1270,30 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 "alignment": layout.align.abi.bytes(),
             })
         })
+    }
+
+    // The layout of a statically sized local tuple requires no runtime metadata.
+    // Do not issue layout queries for arbitrary borrowed expressions.
+    fn borrowed_tuple(&self, operand: &'tcx Expr<'tcx>, arg: ty::Ty<'tcx>) -> bool {
+        let ExprKind::AddrOf(hir::BorrowKind::Ref, mutability, value) = operand.kind else {
+            return false;
+        };
+        let ExprKind::Path(ref path) = value.kind else {
+            return false;
+        };
+        let ty::Tuple(fields) = arg.kind() else {
+            return false;
+        };
+        !mutability.is_mut()
+            && matches!(self.typeck.qpath_res(path, value.hir_id), Res::Local(_))
+            && self.typeck.expr_ty(value) == arg
+            && fields.len() <= 32
+            && fields.iter().all(|part| {
+                matches!(
+                    part.kind(),
+                    ty::Int(_) | ty::Uint(_) | ty::Char | ty::Bool | ty::Float(_)
+                )
+            })
     }
 
     fn call_reference(&mut self, callee: &'tcx Expr<'tcx>) -> Value {
