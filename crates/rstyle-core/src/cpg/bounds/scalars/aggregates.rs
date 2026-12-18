@@ -173,26 +173,29 @@ impl<'a> Walk<'_, '_, 'a> {
         {
             return None;
         }
+        // Evaluate in source order. Removing a field also detects repeated initializers.
+        let mut remaining = BTreeMap::new();
+        for field in fields {
+            if remaining.insert(&field.name, field).is_some() {
+                return None;
+            }
+        }
         for (i, child) in node.children.iter().enumerate() {
             let name = match &node.members {
                 Some(names) => names.get(i)?,
                 None => &fields.get(i)?.name,
             };
-            let def = fields.iter().find(|field| &field.name == name)?;
+            let def = remaining.remove(name)?;
             let value = self.item_value(
                 self.facts.type_of(&def.ty)?,
                 self.facts.body.node(child).ok()?,
                 depth,
             )?;
-            if items.insert(def.name.clone(), value).is_some() {
-                return None;
-            }
+            items.insert(def.name.clone(), value);
         }
-        for field in fields {
-            if !items.contains_key(&field.name) {
-                let zero = self.zero(self.facts.type_of(&field.ty)?)?;
-                items.insert(field.name.clone(), zero);
-            }
+        for field in remaining.into_values() {
+            let zero = self.zero(self.facts.type_of(&field.ty)?)?;
+            items.insert(field.name.clone(), zero);
         }
         let value = Scalar::Record(Arc::new(items));
         if ty.kind == TypeKind::Reference {
@@ -278,6 +281,67 @@ mod tests {
                 None
             );
         });
+    }
+
+    fn point_literal(names: &[&str], members: &[&str]) -> Option<Scalar> {
+        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let point = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["spelling"] == "example.org/scalars.Point")
+            .unwrap();
+        let ty = point["fields"][0]["type"].clone();
+        point["fields"] = names
+            .iter()
+            .map(|name| json!({"name": name, "type": ty}))
+            .collect();
+        let function = doc["unit"]["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "namedPtr")
+            .unwrap();
+        let nodes = function["nodes"].as_array_mut().unwrap();
+        let mut second = nodes
+            .iter()
+            .rfind(|n| n["kind"] == "literal")
+            .unwrap()
+            .clone();
+        second["id"] = json!("second-initializer");
+        let literal = nodes
+            .iter_mut()
+            .find(|n| n["kind"] == "record_construction")
+            .unwrap();
+        literal["members"] = json!(members);
+        if members.len() == 2 {
+            literal["children"]
+                .as_array_mut()
+                .unwrap()
+                .push(second["id"].clone());
+            nodes.push(second);
+        }
+        let mut result = None;
+        with_walk(&doc.to_string(), "namedPtr", |walk| {
+            result = walk.record(node(walk, NodeKind::RecordConstruction, 0), 0);
+        });
+        result
+    }
+
+    #[test]
+    fn named_fields_are_consumed_once_and_missing_fields_use_their_zero_value() {
+        let fields = ["X", "Y"];
+        assert_eq!(point_literal(&["X", "X"], &["X"]), None);
+        assert_eq!(point_literal(&fields, &["Z"]), None);
+        assert_eq!(point_literal(&fields, &["Y", "Y"]), None);
+        for (names, expected_x) in [(&["Y"][..], 0), (&["Y", "X"][..], 5)] {
+            let items = [
+                ("X".into(), Scalar::Int(expected_x)),
+                ("Y".into(), Scalar::Int(3)),
+            ];
+            let expected = Scalar::Record(super::Arc::new(super::BTreeMap::from(items)));
+            assert_eq!(point_literal(&fields, names), Some(expected));
+        }
     }
 
     #[test]
