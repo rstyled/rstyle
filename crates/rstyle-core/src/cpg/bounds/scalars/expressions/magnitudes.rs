@@ -5,7 +5,10 @@ use super::{Integer, Kind, Node, Scalar, narrow};
 
 pub(super) fn integer_literal(node: &Node, kind: Kind, negative: bool) -> Option<Scalar> {
     let Kind::Int(ty) = kind else { return None };
-    let value = node.value.as_ref()?;
+    integer_value(magnitude(node.value.as_ref()?)?, ty, negative).map(Scalar::Int)
+}
+
+pub(super) fn magnitude(value: &crate::cpg::model::Literal) -> Option<u128> {
     if value.kind != "integer"
         || value.items.is_some()
         || value.fields.is_some()
@@ -17,7 +20,7 @@ pub(super) fn integer_literal(node: &Node, kind: Kind, negative: bool) -> Option
     if !text.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    integer_value(text.parse().ok()?, ty, negative).map(Scalar::Int)
+    text.parse().ok()
 }
 
 fn integer_value(magnitude: u128, ty: Integer, negative: bool) -> Option<i128> {

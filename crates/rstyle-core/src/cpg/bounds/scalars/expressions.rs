@@ -15,6 +15,7 @@ mod projections;
 mod reals;
 mod tuples;
 mod updates;
+mod wide;
 
 use super::operations::{compare, integers, narrow};
 use super::{Facts, Node, NodeKind, Scalar, TypeKind};
@@ -124,8 +125,10 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
-                let x = self.value(arg, depth)?;
-                convert(self.profile, x, from, kind)?
+                match self.value(arg, depth) {
+                    Some(x) => convert(self.profile, x, from, kind)?,
+                    None => self.wide_float(arg, kind, depth)?,
+                }
             }
             (NodeKind::Operator, _) => self.operation(node, kind, depth)?,
             _ => return None,

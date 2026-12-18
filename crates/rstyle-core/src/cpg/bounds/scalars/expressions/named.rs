@@ -1,10 +1,10 @@
 //! Resolve constant reads by declaration identity, including bounds of patterns.
 
 use super::{Evaluator, Kind, Node, Scalar, decode};
-use crate::cpg::model::{RefStatus, TargetKind};
+use crate::cpg::model::{Literal, RefStatus, TargetKind};
 
-impl Evaluator<'_, '_, '_> {
-    pub(super) fn named(&self, node: &Node, kind: Kind) -> Option<Scalar> {
+impl<'a> Evaluator<'_, '_, 'a> {
+    pub(super) fn constant_literal(&self, node: &Node) -> Option<&'a Literal> {
         let reference = self.facts.reference(node)?;
         let target = reference.target.as_ref()?;
         if !self.profile.named_constants
@@ -19,10 +19,13 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
-        let constant = self
-            .facts
+        self.facts
             .tables
-            .constant(target.id.as_deref()?, node.ty.as_deref()?)?;
+            .constant(target.id.as_deref()?, node.ty.as_deref()?)
+    }
+
+    pub(super) fn named(&self, node: &Node, kind: Kind) -> Option<Scalar> {
+        let constant = self.constant_literal(node)?;
         if let Kind::Real(bits) = kind {
             if constant.kind != "float"
                 || constant.items.is_some()
