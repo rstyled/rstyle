@@ -6,6 +6,9 @@ mod graph;
 mod inputs;
 mod structure;
 
+#[cfg(test)]
+mod tests;
+
 use super::{Evaluator, Kind, LIMIT, Node, NodeKind, Scalar, TypeKind, fits};
 use graph::{Action, Edge, Program};
 
