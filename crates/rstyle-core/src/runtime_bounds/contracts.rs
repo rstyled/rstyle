@@ -237,6 +237,9 @@ pub struct PureExpressions {
     pub types: std::collections::BTreeSet<String>,
     pub operators: std::collections::BTreeSet<String>,
     pub casts: std::collections::BTreeSet<String>,
+    /// Evaluate unguarded scalar patterns in order, with explicit endpoint roles.
+    #[serde(default)]
+    pub ordered_patterns: bool,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,

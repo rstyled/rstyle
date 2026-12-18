@@ -3,6 +3,7 @@
 //! by short circuiting. Never infer that the skipped node executed.
 
 mod locals;
+mod patterns;
 mod projections;
 
 use super::operations::{compare, integers, narrow};
@@ -86,6 +87,7 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self.projection(node, depth)?,
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node)?,
+            (NodeKind::Match, _) => self.match_value(node, depth)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;
