@@ -94,6 +94,7 @@ struct File {
     schema: String,
     namespace: String,
     scalar: Option<ScalarProfile>,
+    pure_expressions: Option<PureExpressions>,
     flow: Option<FlowProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
@@ -226,6 +227,18 @@ pub struct ReflectionProfile {
     pub tag_member: String,
 }
 
+/// A typed block yields its tail expression. The producer distinguishes overloaded
+/// operators from built-in ones and emits decoded primitive literals. Only the
+/// listed primitive type keys, operators and conversions can be interpreted.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PureExpressions {
+    pub producer: ProducerContract,
+    pub types: std::collections::BTreeSet<String>,
+    pub operators: std::collections::BTreeSet<String>,
+    pub casts: std::collections::BTreeSet<String>,
+}
+
 /// Trusted roles for the optional extended flow analyses. The capture supplies
 /// evidence, never which interpretation of that evidence to use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -257,6 +270,7 @@ impl ProducerContract {
 #[derive(Default)]
 pub(crate) struct Profiles<'a> {
     pub scalar: Option<&'a ScalarProfile>,
+    pub pure_expressions: Option<&'a PureExpressions>,
     pub flow: Option<&'a FlowProfile>,
 }
 
@@ -265,6 +279,7 @@ pub(crate) struct Profiles<'a> {
 pub struct Contracts {
     operations: BTreeMap<String, Contract>,
     scalar: BTreeMap<String, ScalarProfile>,
+    pure_expressions: BTreeMap<String, PureExpressions>,
     flow: BTreeMap<String, FlowProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
@@ -308,9 +323,26 @@ fn declare<'a, T: Clone>(
     Ok(())
 }
 
+fn declare_profile<T: Clone>(
+    table: &mut BTreeMap<String, T>,
+    (namespace, role): (&str, &str),
+    profile: Option<&T>,
+) -> Result<(), String> {
+    if let Some(profile) = profile
+        && table.insert(namespace.into(), profile.clone()).is_some()
+    {
+        return Err(format!("Duplicate {role} semantics for {namespace}"));
+    }
+    Ok(())
+}
+
 impl Contracts {
     pub fn scalar(&self, namespace: &str) -> Option<&ScalarProfile> {
         self.scalar.get(namespace)
+    }
+
+    pub fn pure_expressions(&self, namespace: &str) -> Option<&PureExpressions> {
+        self.pure_expressions.get(namespace)
     }
 
     pub fn flow(&self, namespace: &str) -> Option<&FlowProfile> {
@@ -329,6 +361,9 @@ impl Contracts {
         Profiles {
             scalar: self
                 .scalar(language)
+                .filter(|p| p.producer.accepts(producer)),
+            pure_expressions: self
+                .pure_expressions(language)
                 .filter(|p| p.producer.accepts(producer)),
             flow: self.flow(language).filter(|p| p.producer.accepts(producer)),
         }
@@ -369,24 +404,18 @@ impl Contracts {
         self.extend_roles(&file)
     }
 
+    fn extend_profiles(&mut self, file: &File) -> Result<(), String> {
+        let ns = file.namespace.as_str();
+        declare_profile(&mut self.scalar, (ns, "scalar"), file.scalar.as_ref())?;
+        declare_profile(&mut self.flow, (ns, "flow"), file.flow.as_ref())?;
+        let role = (ns, "pure_expressions");
+        let pure = file.pure_expressions.as_ref();
+        declare_profile(&mut self.pure_expressions, role, pure)
+    }
+
     fn extend_operations(&mut self, file: &File) -> Result<(), String> {
+        self.extend_profiles(file)?;
         let namespace = file.namespace.as_str();
-        if let Some(profile) = &file.scalar
-            && self
-                .scalar
-                .insert(namespace.into(), profile.clone())
-                .is_some()
-        {
-            return Err(format!("Duplicate scalar semantics for {namespace}"));
-        }
-        if let Some(profile) = &file.flow
-            && self
-                .flow
-                .insert(namespace.into(), profile.clone())
-                .is_some()
-        {
-            return Err(format!("Duplicate flow semantics for {namespace}"));
-        }
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {
                 steps: entry.steps.clone(),
@@ -583,7 +612,10 @@ impl Contracts {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty() && self.scalar.is_empty() && self.flow.is_empty()
+        self.operations.is_empty()
+            && self.scalar.is_empty()
+            && self.pure_expressions.is_empty()
+            && self.flow.is_empty()
     }
 }
 
@@ -597,12 +629,12 @@ mod tests {
 
     #[test]
     fn semantics_require_an_unambiguous_contract() {
-        let profiles = EMBEDDED
-            .iter()
-            .find(|text| text.contains("[scalar]"))
-            .unwrap();
-        let mut data: toml::Table = toml::from_str(profiles).unwrap();
-        for role in ["scalar", "flow"] {
+        for role in ["scalar", "flow", "pure_expressions"] {
+            let profiles = EMBEDDED
+                .iter()
+                .find(|text| text.contains(&format!("[{role}]")))
+                .unwrap();
+            let mut data: toml::Table = toml::from_str(profiles).unwrap();
             let profile = file(
                 &toml::to_string(&toml::Table::from_iter([(
                     role.to_owned(),
@@ -613,6 +645,47 @@ mod tests {
             assert!(!Contracts::parse_all(&[&profile]).unwrap().is_empty());
             let error = Contracts::parse_all(&[&profile, &profile]).unwrap_err();
             assert_eq!(error, format!("Duplicate {role} semantics for t"));
+        }
+    }
+
+    const PURE: &str = r#"
+[pure_expressions]
+producer = { name = "example", versions = ["1"] }
+types = ["t:word"]
+operators = ["add"]
+casts = []
+"#;
+
+    #[test]
+    fn pure_expressions_require_a_known_producer_and_version() {
+        let contracts = Contracts::parse_all(&[&file(PURE)]).unwrap();
+        let accepted = |name: &str, version: &str, namespace: &str| {
+            let producer = crate::cpg::model::Producer {
+                name: name.into(),
+                version: version.into(),
+                namespace: namespace.into(),
+                revision: None,
+            };
+            contracts
+                .profiles("t", &producer)
+                .pure_expressions
+                .is_some()
+        };
+        assert!(accepted("example", "1", "t"));
+        assert!(!accepted("other", "1", "t"));
+        assert!(!accepted("example", "2", "t"));
+        assert!(!accepted("example", "1", "other"));
+    }
+
+    #[test]
+    fn pure_expressions_reject_missing_or_unknown_fields() {
+        for malformed in [
+            PURE.replace("casts = []", ""),
+            PURE.replace("operators", "operations"),
+            PURE.replace("producer", "frontend"),
+            format!("{PURE}default_all = true"),
+        ] {
+            assert!(Contracts::parse_all(&[&file(&malformed)]).is_err());
         }
     }
 

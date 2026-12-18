@@ -17,6 +17,22 @@
 schema = "rstyle.library-contracts/1"
 namespace = "rust"
 
+# A typed expression block yields its tail. Primitive operators have no
+# dispatch reference. Literal values have already been decoded by rustc.
+[pure_expressions]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+types = [
+    "rust:bool", "rust:char",
+    "rust:i8", "rust:i16", "rust:i32", "rust:i64", "rust:i128", "rust:isize",
+    "rust:u8", "rust:u16", "rust:u32", "rust:u64", "rust:u128", "rust:usize",
+]
+operators = [
+    "neg", "not", "add", "sub", "mul", "div", "rem",
+    "bit_and", "bit_or", "bit_xor", "shl", "shr",
+    "eq", "ne", "lt", "le", "gt", "ge", "and", "or",
+]
+casts = ["integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char"]
+
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.
 # Cleanup positions include the receiver at 0; arity counts only arguments after it.
 
