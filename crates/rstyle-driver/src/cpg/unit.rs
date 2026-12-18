@@ -467,6 +467,7 @@ impl<'tcx> Unit<'tcx> {
         let modifiers: Vec<&str> = [
             (tcx.asyncness(def_id).is_async(), "async"),
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (tcx.is_const_fn(def_id), "const"),
             (foreign, "foreign"),
             (
@@ -646,6 +647,7 @@ impl<'tcx> Unit<'tcx> {
         }
         let modifiers: Vec<&str> = [
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (
                 signature.abi() != rustc_abi::ExternAbi::Rust,
                 "rust:foreign-abi",
@@ -1078,19 +1080,18 @@ fn definition_kind(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> &'static st
 fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str> {
     match kind {
         DefKind::Fn | DefKind::AssocFn => {
-            let unsafe_call = tcx
-                .fn_sig(def_id)
-                .skip_binder()
-                .skip_binder()
-                .safety()
-                .is_unsafe();
+            let signature = tcx.fn_sig(def_id).skip_binder().skip_binder();
             let without_body = kind == DefKind::AssocFn
                 && tcx.trait_of_assoc(def_id).is_some()
                 && !tcx.associated_item(def_id).defaultness(tcx).has_value();
-            [(unsafe_call, "unsafe"), (without_body, "abstract")]
-                .into_iter()
-                .filter_map(|(holds, modifier)| holds.then_some(modifier))
-                .collect()
+            [
+                (signature.safety().is_unsafe(), "unsafe"),
+                (signature.c_variadic(), "variadic"),
+                (without_body, "abstract"),
+            ]
+            .into_iter()
+            .filter_map(|(holds, modifier)| holds.then_some(modifier))
+            .collect()
         }
         DefKind::Static { mutability, .. } if mutability.is_mut() => vec!["mutable"],
         _ => vec![],

@@ -969,6 +969,13 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.symbols.push(symbol);
     }
 
+    /// A variadic function creates its final VaList in the body. Only the fixed
+    /// arguments have types in the callable signature.
+    pub fn parameter_type(&mut self, pat: &Pat<'tcx>, input: Option<ty::Ty<'tcx>>) -> String {
+        self.unit
+            .ty(input.unwrap_or_else(|| self.typeck.pat_ty(pat)))
+    }
+
     /// A parameter's symbol, and the symbols of every binding its pattern declares.
     /// Parameter patterns are not body nodes, so these symbols name no node.
     pub fn parameter(&mut self, pat: &'tcx Pat<'tcx>, position: usize) -> (String, Vec<String>) {

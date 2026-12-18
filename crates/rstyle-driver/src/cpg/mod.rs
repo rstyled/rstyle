@@ -459,7 +459,7 @@ fn signature<'tcx>(
     let mut signature = json!({"parameters": parameters, "result": builder.unit.ty(fn_sig.output()),
                                "generics": generics(builder.unit, id), "lifetimes": lifetimes(builder.unit, id),
                                "constants": constants(builder.unit, id),
-                               "outlives": [], "modifiers": fn_modifiers(sig.header)});
+                               "outlives": [], "modifiers": fn_modifiers(sig)});
     if let Some(provenance) = declared_provenance(builder, sig.span) {
         signature["provenance"] = provenance;
     }
@@ -490,7 +490,7 @@ fn parameters<'tcx>(
     let mut receiver = None;
     for (index, param) in body.params.iter().enumerate() {
         let (symbol, bindings) = builder.parameter(param.pat, index);
-        let ty = builder.unit.ty(fn_sig.inputs()[index]);
+        let ty = builder.parameter_type(param.pat, fn_sig.inputs().get(index).copied());
         let declared = declared_provenance(builder, param.pat.span);
         if has_self && index == 0 {
             let annotation = sig.decl.inputs.first().map(|ty| ty.span);
@@ -610,10 +610,12 @@ fn generics(unit: &mut unit::Unit<'_>, id: LocalDefId) -> Vec<Value> {
         .collect()
 }
 
-fn fn_modifiers(header: rustc_hir::FnHeader) -> Vec<&'static str> {
+fn fn_modifiers(sig: &rustc_hir::FnSig<'_>) -> Vec<&'static str> {
+    let header = sig.header;
     [
         (header.is_async(), "async"),
         (header.is_unsafe(), "unsafe"),
+        (sig.decl.c_variadic(), "variadic"),
         (header.constness != rustc_hir::Constness::NotConst, "const"),
         (header.abi != rustc_abi::ExternAbi::Rust, "rust:foreign-abi"),
     ]

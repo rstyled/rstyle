@@ -835,6 +835,64 @@ fn a_method_a_trait_declares_without_a_body_is_marked_abstract() {
     assert_eq!(modifiers("single::Shape::twice"), json!([]));
 }
 
+const VARIADIC_FUNCTIONS: &str = r#"pub unsafe extern "C" fn all(args: ...) { let _ = &args; }
+pub unsafe extern "C" fn prefixed(n: i32, mut rest: ...) { let _ = (n, &mut rest); }
+pub unsafe extern "C" fn ordinary(n: i32) { let _ = n; }
+"#;
+
+#[test]
+fn variadic_bindings_are_typed_without_extending_the_callers_fixed_inputs() {
+    let dir = one_crate(VARIADIC_FUNCTIONS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        check_signatures(&documents);
+    }
+}
+
+fn check_signatures(documents: &[Value]) {
+    check_variadic(documents, "all", "args", &[]);
+    check_variadic(documents, "prefixed", "rest", &["type:i32"]);
+    let ordinary = function(documents, "ordinary");
+    assert_eq!(
+        ordinary["signature"]["modifiers"],
+        json!(["unsafe", "rust:foreign-abi"])
+    );
+}
+
+fn check_variadic(documents: &[Value], name: &str, binding: &str, fixed: &[&str]) {
+    let body = function(documents, name);
+    let signature = &body["signature"];
+    let parameters = signature["parameters"].as_array().unwrap();
+    assert_eq!(parameters.len(), fixed.len() + 1);
+    let tail = &parameters[fixed.len()];
+    let symbol = body["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == binding)
+        .unwrap();
+    assert_eq!(tail["position"], fixed.len());
+    assert_eq!(tail["symbol"], symbol["id"]);
+    assert_eq!(tail["type"], symbol["type"]);
+    assert!(tail["type"].as_str().unwrap().contains("VaList"));
+
+    let definition = documents
+        .iter()
+        .flat_map(|d| d["unit"]["definitions"].as_array().unwrap())
+        .find(|d| d["id"] == body["definition"])
+        .unwrap();
+    assert_eq!(definition["callable"]["parameters"], json!(fixed));
+    for entry in [definition, &definition["callable"], signature] {
+        assert!(
+            entry["modifiers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("variadic"))
+        );
+    }
+}
+
 #[test]
 fn a_signature_projecting_through_a_const_parameter_is_captured() {
     let dir = one_crate(PROJECTS_THROUGH_A_CONST);
