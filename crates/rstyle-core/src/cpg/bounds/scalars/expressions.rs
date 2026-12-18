@@ -2,6 +2,7 @@
 //! Only publish the root. A statically reducible operand can still be skipped
 //! by short circuiting. Never infer that the skipped node executed.
 
+mod bytes;
 mod layout;
 mod locals;
 mod named;
@@ -92,11 +93,13 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [tail]) if child(tail)?.ty == node.ty => {
                 self.value(child(tail)?, depth)?
             }
-            (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self.projection(node, depth)?,
+            (NodeKind::FieldAccess | NodeKind::IndexAccess, _) => self
+                .projection(node, depth)
+                .or_else(|| self.byte_index(node, depth))?,
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
-            (NodeKind::Call, [_]) => self.layout_query(node)?,
+            (NodeKind::Call, [_]) => self.layout_query(node).or_else(|| self.byte_length(node))?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;

@@ -243,6 +243,7 @@ pub struct PureExpressions {
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,
+    pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
@@ -259,6 +260,20 @@ pub struct LayoutQueries {
     pub facts: String,
     pub size: String,
     pub alignment: String,
+}
+
+/// Shared byte views of decoded literals and their standard operations.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByteReads {
+    pub byte_constants: String,
+    pub text_type: String,
+    pub terminated_type: String,
+    pub text_length: String,
+    pub text_bytes: String,
+    pub sequence_length: String,
+    pub without_terminator: String,
+    pub with_terminator: String,
 }
 
 /// Trusted roles for the optional extended flow analyses. The capture supplies

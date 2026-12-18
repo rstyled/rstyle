@@ -45,6 +45,16 @@ facts = "rust:type-layouts"
 size = "rust:core::mem::size_of"
 alignment = "rust:core::mem::align_of"
 
+[pure_expressions.byte_reads]
+byte_constants = "rust:exact-constants"
+text_type = "rust:str"
+terminated_type = "rust:cstr_type"
+text_length = "rust:str.len"
+text_bytes = "rust:str.as_bytes"
+sequence_length = "rust:slice.len"
+without_terminator = "rust:cstr_type.to_bytes"
+with_terminator = "rust:cstr_type.to_bytes_with_nul"
+
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.
 # Cleanup positions include the receiver at 0; arity counts only arguments after it.
 
