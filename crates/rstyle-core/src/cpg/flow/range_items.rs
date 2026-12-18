@@ -232,12 +232,11 @@ impl<'a> RangeContext<'a> {
 
     fn received_type(&self, ty: &Type) -> Option<String> {
         let roles = &self.profile.communication;
-        let ch = self.tables.extension(&roles.channel_types)?.get(&ty.id)?;
-        let direction = ch["direction"].as_str()?;
+        let (direction, element) = super::channels::channel_type(self.tables, roles, ty)?;
         if direction != roles.receive_only && direction != roles.bidirectional {
             return None;
         }
-        self.type_name(ch["element"].as_str())
+        Some(element.spelling.clone())
     }
 
     fn source_type(&self, n: &Node) -> Option<&Type> {

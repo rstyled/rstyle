@@ -2,9 +2,9 @@
 //! for later execution or its results are returned to a caller.
 
 use super::{Derived, Flow};
-use crate::cpg::model::{Exit, Function, Node, NodeKind, Type, TypeKind};
+use crate::cpg::model::{Dispatch, Exit, Function, Node, NodeKind, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
-use crate::runtime_bounds::contracts::{CallRoles, CallRule};
+use crate::runtime_bounds::contracts::{CallRoles, CallRule, CommunicationRoles};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -45,13 +45,15 @@ struct Frame<'a> {
     body: Body<'a>,
     tables: &'a Tables<'a>,
     roles: &'a CallRoles,
-    channel_types: &'a str,
+    communication: &'a CommunicationRoles,
 }
 
 impl Frame<'_> {
     fn target(&self, call: &Node) -> Option<Target> {
         let reference = self.body.reference(&call.id)?;
         if let Some(id) = &reference.closure {
+            self.tables
+                .resolved_function(reference, Dispatch::FunctionValue)?;
             let arm = self.function.cfg.closures.iter().find(|c| c.node == *id)?;
             let shared = self
                 .body
@@ -65,12 +67,7 @@ impl Frame<'_> {
                 .collect();
             return Some(target(Flow::of_closure(arm)?, &arm.exits, shared));
         }
-        if reference.dispatch != Some(crate::cpg::model::Dispatch::Static) {
-            return None;
-        }
-        let callee = self
-            .tables
-            .function(reference.target.as_ref()?.id.as_deref()?)?;
+        let callee = self.tables.static_callee(reference)?;
         Some(target(Flow::of(callee)?, &callee.cfg.exits, Vec::new()))
     }
 
@@ -138,12 +135,7 @@ impl Frame<'_> {
 
     fn initial_value(&self, ty: &Type) -> Option<&str> {
         let results = &self.roles.results;
-        if self
-            .tables
-            .extension(self.channel_types)
-            .and_then(|types| types.get(&ty.id))
-            .is_some()
-        {
+        if super::channels::channel_type(self.tables, self.communication, ty).is_some() {
             return results.channel_default.as_deref();
         }
         if ty.kind == TypeKind::Sequence && ty.fixed == Some(false) {
@@ -283,7 +275,7 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
         body,
         tables,
         roles,
-        channel_types: &profile.communication.channel_types,
+        communication: &profile.communication,
     };
     super::each_reached(function, derived, |graph, reached, own| {
         own.result_slots = frame.slots(graph.closure).unwrap_or_default();

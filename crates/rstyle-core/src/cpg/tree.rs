@@ -2,7 +2,7 @@
 
 use super::model::{
     Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Producer,
-    Ref, Spread, Symbol, Type, TypeKind, Unit,
+    Ref, RefStatus, Spread, Symbol, TargetKind, Type, TypeKind, Unit,
 };
 use crate::runtime_bounds::contracts::{Contracts, FlowProfile, Profiles, ScalarProfile};
 use crate::wording::Wording;
@@ -85,6 +85,43 @@ impl<'a> Tables<'a> {
     /// The unique body of a resolved definition in this unit.
     pub fn function(&self, id: &str) -> Option<&'a Function> {
         *self.functions.get(id)?
+    }
+
+    /// An ID can survive an unresolved call or name a different kind of entity.
+    pub(super) fn resolved_function(
+        &self,
+        reference: &Ref,
+        dispatch: Dispatch,
+    ) -> Option<&'a Definition> {
+        let target = reference.target.as_ref()?;
+        if reference.status != RefStatus::Resolved
+            || reference.dispatch != Some(dispatch)
+            || target.kind != TargetKind::Definition
+        {
+            return None;
+        }
+        let def = self.named_definition(target.id.as_deref())?;
+        (def.kind == DefinitionKind::Function).then_some(def)
+    }
+
+    pub(super) fn static_callee(&self, reference: &Ref) -> Option<&'a Function> {
+        self.function(&self.resolved_function(reference, Dispatch::Static)?.id)
+    }
+
+    pub(super) fn builtin_operation(&self, reference: &Ref) -> Option<&'a str> {
+        let def = self.resolved_function(reference, Dispatch::Builtin)?;
+        def.operation.as_deref().filter(|_| def.standard)
+    }
+
+    /// Only opaque types can acquire a channel interpretation from a frontend.
+    pub(super) fn channel_type(&self, key: &str, ty: &Type) -> Option<(&'a str, &'a Type)> {
+        if ty.kind != TypeKind::Opaque {
+            return None;
+        }
+        let row = self.extension(key)?.get(&ty.id)?;
+        let direction = row.get("direction")?.as_str()?;
+        let element = self.ty(row.get("element")?.as_str()?).ok()?;
+        Some((direction, element))
     }
 
     /// A registered, namespaced unit fact, if this producer emitted it.
