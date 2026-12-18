@@ -822,11 +822,13 @@ fn a_basic_query_releases_optional_analyses_without_changing_function_facts() {
 
 #[test]
 fn changes_to_a_local_callee_invalidate_callers_for_value_sensitive_demands() {
-    let before: Value =
-        serde_json::from_str(include_str!("../../testdata/callables-go.cpg.json")).unwrap();
+    let before: Value = serde_json::from_str(crate::cpg::test_captures::FRAMES).unwrap();
     let mut after = before.clone();
     let functions = after["unit"]["functions"].as_array_mut().unwrap();
-    let callee = functions.iter_mut().find(|f| f["name"] == "count").unwrap();
+    let callee = functions
+        .iter_mut()
+        .find(|f| f["name"] == "combine")
+        .unwrap();
     let literal = callee["nodes"]
         .as_array_mut()
         .unwrap()
@@ -842,7 +844,7 @@ fn changes_to_a_local_callee_invalidate_callers_for_value_sensitive_demands() {
             .as_ref()
             .unwrap()
             .iter()
-            .find(|f| f.name == "Immediate")
+            .find(|f| f.name == "multi")
             .unwrap();
         Keys::new(&document, unit, "scope", demand)
             .key(caller)

@@ -200,14 +200,14 @@ fn goroutine_and_main_report_escaping_panics() {
     let main = &FLOWS["main"];
     let guarded = &FLOWS["startGuarded"];
     assert_eq!(only(&guarded.scheduled_calls).mode, "goroutine");
-    assert!(guarded.goroutine_panics.is_empty());
+    assert!(guarded.async_panics.is_empty());
     assert_eq!(
         only(&FLOWS["guardedPanic"].panic_paths)
             .direct_recovers
             .len(),
         1
     );
-    let worker = only(&main.goroutine_panics);
+    let worker = only(&main.async_panics);
     let direct = only(&main.panic_paths);
     assert!(worker.unhandled_program_exit && worker.report_payload);
     assert!(direct.unhandled_program_exit && direct.report_payload);
@@ -478,6 +478,27 @@ fn a_nil_slice_and_a_partially_initialized_array_are_distinct() {
 }
 
 #[test]
+fn a_nil_spelling_alone_does_not_prove_an_empty_range() {
+    let (id, row) = FLOWS["sparse"]
+        .range_items
+        .iter()
+        .find(|(_, r)| r.load_element == Some(false))
+        .unwrap();
+    assert_eq!(row.items, Some(Vec::new()));
+
+    let mut raw = CAPTURE.clone();
+    let null = raw["unit"]["definitions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|d| d["operation"] == "go:nil")
+        .unwrap();
+    assert_eq!(null["name"], "nil");
+    null.as_object_mut().unwrap().remove("operation").unwrap();
+    assert!(derive(raw)["sparse"].range_items[id].items.is_none());
+}
+
+#[test]
 fn call_and_field_read_have_no_order_beyond_local_prerequisites() {
     let read = only(&FLOWS["read"].evaluation_orders);
     assert!(
@@ -514,7 +535,7 @@ fn a_non_exceptional_transfer_cannot_propagate_the_recorded_panic() {
     let flows = derive(raw);
     assert!(flows["inner"].panic_paths.is_empty());
     assert!(flows["ordered"].panic_paths.is_empty());
-    assert!(flows["main"].goroutine_panics.is_empty());
+    assert!(flows["main"].async_panics.is_empty());
     assert_eq!(flows["main"].panic_paths.len(), 1);
 }
 
@@ -640,7 +661,7 @@ fn a_non_exceptional_exit_cannot_escape_to_a_caller_or_another_goroutine() {
     let flows = derive(raw);
     assert_eq!(flows["inner"].panic_paths.len(), 1);
     assert!(flows["ordered"].panic_paths.is_empty());
-    assert!(flows["main"].goroutine_panics.is_empty());
+    assert!(flows["main"].async_panics.is_empty());
 }
 
 #[test]
@@ -738,6 +759,41 @@ fn absent_or_conflicting_direction_data_cannot_claim_delivery() {
             .values()
             .all(|r| r.order != "receive")
     );
+}
+
+#[test]
+fn channel_range_requires_an_explicit_receive_direction() {
+    let before = &FLOWS["ranges"].range_items;
+    let (id, channel) = before
+        .iter()
+        .find(|(_, row)| row.order == "receive")
+        .unwrap();
+    assert_eq!(channel.components, ["int16"]);
+
+    for direction in [Some("both"), Some("unknown"), None] {
+        let mut raw = CAPTURE.clone();
+        let ty = raw["unit"]["extensions"]["go:channel-types"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .find(|ty| ty["direction"] == "receive")
+            .unwrap();
+        if let Some(value) = direction {
+            ty["direction"] = json!(value);
+        } else {
+            ty.as_object_mut().unwrap().remove("direction").unwrap();
+        }
+
+        let flows = derive(raw);
+        let after = &flows["ranges"].range_items;
+        if direction == Some("both") {
+            assert_eq!(after[id].order, "receive");
+            assert_eq!(after[id].components, channel.components);
+        } else {
+            assert!(!after.contains_key(id));
+            assert_eq!(after.len() + 1, before.len());
+        }
+    }
 }
 
 #[test]
@@ -852,7 +908,7 @@ fn an_ambiguous_unwind_cannot_be_propagated_as_a_single_defer_chain() {
         let flows = derive(raw);
         assert_eq!(only(&flows["inner"].panic_paths).defers.len(), 1);
         assert!(flows["ordered"].panic_paths.is_empty());
-        assert!(flows["main"].goroutine_panics.is_empty());
+        assert!(flows["main"].async_panics.is_empty());
     }
 }
 
@@ -871,7 +927,7 @@ fn a_defer_without_a_resolved_target_cannot_prove_the_cause_of_a_caller_panic() 
         let flows = derive(raw);
         assert_eq!(only(&flows["inner"].panic_paths).defers.len(), 1);
         assert!(flows["ordered"].panic_paths.is_empty());
-        assert!(flows["main"].goroutine_panics.is_empty());
+        assert!(flows["main"].async_panics.is_empty());
     }
 }
 

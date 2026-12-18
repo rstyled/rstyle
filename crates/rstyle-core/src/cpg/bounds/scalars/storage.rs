@@ -307,11 +307,11 @@ impl<'a> Walk<'_, '_, 'a> {
         let mut previous = None;
         for (i, role) in roles.iter().enumerate() {
             let value = self.index(self.child(node, i + 1)?, depth)?;
+            let [lower, upper, capacity] = &self.profile.slice_roles;
             let rank = match role.as_str()? {
-                "low" => 0,
-                "high" => 1,
-                // A full slice expression always spells the high bound before max.
-                "max" if previous == Some(1) => 2,
+                r if r == lower => 0,
+                r if r == upper => 1,
+                r if r == capacity && previous == Some(1) => 2,
                 _ => return None,
             };
             if previous.is_some_and(|prior| rank <= prior) {

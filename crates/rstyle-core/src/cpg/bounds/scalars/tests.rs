@@ -2,7 +2,7 @@ use super::pointers::Address;
 use super::test_support::{node, with_capture, with_document, with_walk};
 use super::*;
 use crate::cpg::model::{Document, Function};
-const METADATA: &[u8] = include_bytes!("../../../../tests/testdata/go-metadata.cpg.json.zst");
+const METADATA: &[u8] = crate::cpg::test_captures::METADATA;
 
 #[test]
 fn predeclared_booleans_can_be_read_without_a_folded_fact() {
@@ -18,7 +18,7 @@ fn predeclared_booleans_can_be_read_without_a_folded_fact() {
 
 #[test]
 fn a_bare_return_reads_only_the_active_frames_result() {
-    let source = include_str!("../../testdata/closure-frames-go.cpg.json");
+    let source = crate::cpg::test_captures::CLOSURE_FRAMES;
     with_walk(source, "named", |walk| {
         let ret = walk
             .facts
@@ -43,7 +43,7 @@ fn a_bare_return_reads_only_the_active_frames_result() {
     });
 }
 
-const VALUES: &[u8] = include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst");
+const VALUES: &[u8] = crate::cpg::test_captures::VALUES;
 
 fn edited(
     bytes: &[u8],
@@ -315,11 +315,20 @@ fn a_truncated_assignment_cannot_write_a_default_value() {
 #[test]
 fn indexing_a_pointer_requires_its_target_to_describe_the_array_elements() {
     let mut doc: Document = serde_json::from_slice(&zstd::decode_all(METADATA).unwrap()).unwrap();
-    let unit = doc.unit.as_mut().unwrap();
-    let array = unit
+    let mut target = None;
+    with_document(&doc, "byValue", |walk| {
+        let at = node(walk, NodeKind::IndexAccess, 1);
+        let pointer = walk.child(at, 0).unwrap();
+        target.clone_from(&walk.facts.ty(pointer).unwrap().target);
+    });
+    let target = target.unwrap();
+    let array = doc
+        .unit
+        .as_mut()
+        .unwrap()
         .types
         .iter_mut()
-        .find(|t| t.spelling == "[2]int")
+        .find(|t| t.id == target)
         .unwrap();
     assert!(array.element.take().is_some());
     with_document(&doc, "byValue", |walk| {

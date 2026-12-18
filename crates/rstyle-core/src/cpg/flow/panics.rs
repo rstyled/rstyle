@@ -3,6 +3,7 @@
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{Dispatch, Exit, Function, Ref};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CallRoles;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -21,7 +22,7 @@ pub struct PanicPath {
     pub direct_recovers: BTreeMap<String, String>,
     pub exits: BTreeMap<String, String>,
     pub unhandled_program_exit: bool,
-    /// The runtime reports this panic payload when it escapes the top-level goroutine.
+    /// The runtime reports this panic payload when it escapes the top-level task.
     pub report_payload: bool,
 }
 
@@ -29,22 +30,26 @@ fn fact<'a>(f: &'a Function, key: &str) -> Option<&'a Value> {
     f.extensions.as_ref()?.get(key)
 }
 
-fn direct(f: &Function, id: &str) -> Option<PanicPath> {
-    let v = fact(f, "go:panic-causes")?.get(id)?;
-    let cause = v.get("kind")?.as_str()?;
-    let payload = match cause {
-        "explicit" if v.get("nil_interface").and_then(Value::as_bool) == Some(true) => {
-            "panic_nil_error"
-        }
-        "explicit" => "argument",
-        _ => "runtime_error",
+fn direct(f: &Function, id: &str, roles: &CallRoles) -> Option<PanicPath> {
+    let unwind = &roles.unwind;
+    let evidence = fact(f, &unwind.causes)?.get(id)?;
+    let cause = evidence.get(&unwind.cause_field)?.as_str()?;
+    let payload = if cause != unwind.explicit_cause {
+        &unwind.runtime_payload
+    } else if evidence.get(&unwind.null_marker).and_then(Value::as_bool) == Some(true) {
+        &unwind.null_payload
+    } else {
+        &unwind.argument_payload
     };
     Some(PanicPath {
         cause: cause.into(),
         origin_function: f.id.clone(),
         origin_node: id.into(),
-        payload: payload.into(),
-        argument: v.get("argument").and_then(Value::as_str).map(str::to_owned),
+        payload: payload.clone(),
+        argument: evidence
+            .get(&unwind.argument_field)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         defers: BTreeSet::new(),
         callee_defers: Vec::new(),
         direct_recovers: BTreeMap::new(),
@@ -71,8 +76,8 @@ fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
 }
 
 // A static wrapper with one forced source and nowhere to return normally.
-fn escaping(tables: &Tables<'_>, f: &Function) -> Option<PanicPath> {
-    let causes = fact(f, "go:panic-causes")?.as_object()?;
+fn escaping(tables: &Tables<'_>, f: &Function, roles: &CallRoles) -> Option<PanicPath> {
+    let causes = fact(f, &roles.unwind.causes)?.as_object()?;
     let graph = Flow::of(f)?;
     let reached = graph.reached();
     let exit = unique(
@@ -90,7 +95,7 @@ fn escaping(tables: &Tables<'_>, f: &Function) -> Option<PanicPath> {
         return None;
     }
     let body = Body::new(f).ok()?;
-    let mut path = direct(f, src)?;
+    let mut path = direct(f, src, roles)?;
     let mut cursor = at;
     let mut seen = HashSet::new();
     loop {
@@ -101,7 +106,7 @@ fn escaping(tables: &Tables<'_>, f: &Function) -> Option<PanicPath> {
             return Some(path);
         }
         let id = graph.id(*next);
-        if !seen.insert(id) || !inert_print(tables, body.reference(id)?) {
+        if !seen.insert(id) || !preserves_unwind(tables, body.reference(id)?, roles) {
             return None;
         }
         path.callee_defers.push(id.into());
@@ -109,15 +114,16 @@ fn escaping(tables: &Tables<'_>, f: &Function) -> Option<PanicPath> {
     }
 }
 
-fn inert_print(tables: &Tables<'_>, r: &Ref) -> bool {
+fn preserves_unwind(tables: &Tables<'_>, r: &Ref, roles: &CallRoles) -> bool {
     r.dispatch == Some(Dispatch::Builtin)
         && tables
             .named_definition(r.target.as_ref().and_then(|t| t.id.as_deref()))
-            .is_some_and(|d| matches!(d.operation.as_deref(), Some("go:print" | "go:println")))
+            .and_then(|d| d.operation.as_deref())
+            .is_some_and(|op| roles.unwind.transparent_operations.contains(op))
 }
 
-fn recovers(f: &Function, graph: &Flow<'_>) -> Vec<String> {
-    let Some(sites) = fact(f, "go:recover-sites").and_then(Value::as_array) else {
+fn recovers(f: &Function, graph: &Flow<'_>, roles: &CallRoles) -> Vec<String> {
+    let Some(sites) = fact(f, &roles.unwind.recovery_sites).and_then(Value::as_array) else {
         return Vec::new();
     };
     let reached = graph.reached();
@@ -129,43 +135,45 @@ fn recovers(f: &Function, graph: &Flow<'_>) -> Vec<String> {
         .collect()
 }
 
-fn handler(tables: &Tables<'_>, f: &Function, r: &Ref) -> Option<Vec<String>> {
+fn handler(tables: &Tables<'_>, f: &Function, r: &Ref, roles: &CallRoles) -> Option<Vec<String>> {
     if let Some(id) = &r.closure {
         let closure = f.cfg.closures.iter().find(|c| c.node == *id)?;
-        return Some(recovers(f, &Flow::of_closure(closure)?));
+        return Some(recovers(f, &Flow::of_closure(closure)?, roles));
     }
     let target = callee(tables, r)?;
-    Some(recovers(target, &Flow::of(target)?))
+    Some(recovers(target, &Flow::of(target)?, roles))
 }
 
-fn program_main(tables: &Tables<'_>, f: &Function) -> bool {
-    f.name == "main"
+fn is_entry(tables: &Tables<'_>, f: &Function, roles: &CallRoles) -> bool {
+    let entry = &roles.entry;
+    f.name == entry.function
         && f.signature.receiver.is_none()
         && tables
-            .extension("go:package-clauses")
+            .extension(&entry.package_declarations)
             .and_then(|m| m.get(&f.span.file))
-            .and_then(|v| v.get("name"))
+            .and_then(|v| v.get(&entry.package_name_field))
             .and_then(Value::as_str)
-            == Some("main")
+            == Some(entry.package.as_str())
 }
 
 struct Frame<'a> {
     tables: &'a Tables<'a>,
     function: &'a Function,
     body: Body<'a>,
-    main: bool,
+    roles: &'a CallRoles,
+    entry: bool,
 }
 
 impl PanicPath {
-    fn record_exit(&mut self, exit: &Exit, main: bool, active: bool) {
+    fn record_exit(&mut self, exit: &Exit, entry: bool, active: bool) {
         self.exits.insert(exit.id.clone(), exit.kind.clone());
-        self.unhandled_program_exit |= main && exit.kind == "exceptional";
+        self.unhandled_program_exit |= entry && exit.kind == "exceptional";
         self.report_payload |= self.unhandled_program_exit && active;
     }
 }
 
 impl Frame<'_> {
-    fn visit_defer(&self, path: &mut PanicPath, id: &str, active: bool) -> bool {
+    fn visit_cleanup(&self, path: &mut PanicPath, id: &str, active: bool) -> bool {
         path.defers.insert(id.into());
         if !active {
             return false;
@@ -173,14 +181,14 @@ impl Frame<'_> {
         let Some(reference) = self.body.reference(id) else {
             return false;
         };
-        if let Some(sites) = handler(self.tables, self.function, reference)
+        if let Some(sites) = handler(self.tables, self.function, reference, self.roles)
             && let [single] = sites.as_slice()
         {
             path.direct_recovers.insert(id.into(), single.clone());
         }
         // A handler may consume this panic or start another. Avoid carrying
         // the same payload through an unmodelled deferred invocation.
-        inert_print(self.tables, reference)
+        preserves_unwind(self.tables, reference, self.roles)
     }
 
     fn fill_path(
@@ -191,10 +199,10 @@ impl Frame<'_> {
     ) {
         let (graph, exits) = flow;
         let (at, own) = start;
-        let defers: HashSet<_> = own
+        let cleanups: HashSet<_> = own
             .scheduled_calls
             .values()
-            .filter(|s| s.mode == "defer")
+            .filter(|s| s.mode == self.roles.cleanup.mode)
             .map(|s| s.call.as_str())
             .collect();
         let terminals: BTreeMap<_, _> = exits.iter().map(|x| (x.id.as_str(), x)).collect();
@@ -209,10 +217,10 @@ impl Frame<'_> {
             }
             let id = graph.id(v);
             if let Some(exit) = terminals.get(id) {
-                path.record_exit(exit, self.main && graph.closure.is_none(), active);
+                path.record_exit(exit, self.entry && graph.closure.is_none(), active);
             }
-            let active = if defers.contains(id) {
-                self.visit_defer(path, id, active)
+            let active = if cleanups.contains(id) {
+                self.visit_cleanup(path, id, active)
             } else {
                 active
             };
@@ -227,26 +235,26 @@ impl Frame<'_> {
         own: &mut Derived,
     ) {
         let (graph, exits) = boundary;
-        if self.main && graph.closure.is_none() {
+        if self.entry && graph.closure.is_none() {
             for e in exits
                 .iter()
                 .filter(|e| e.kind == "normal" && reached.contains(e.id.as_str()))
             {
                 own.program_return_exits
-                    .insert(e.id.clone(), "exit_without_waiting_for_goroutines".into());
+                    .insert(e.id.clone(), self.roles.entry.normal_return.clone());
             }
         }
         for (site, registered) in &own.scheduled_calls {
-            if registered.mode == "goroutine"
+            if registered.mode == self.roles.detached.mode
                 && let Some(mut path) = self
                     .body
                     .reference(&registered.call)
                     .and_then(|r| callee(self.tables, r))
-                    .and_then(|f| escaping(self.tables, f))
+                    .and_then(|f| escaping(self.tables, f, self.roles))
             {
                 path.unhandled_program_exit = true;
                 path.report_payload = true;
-                own.goroutine_panics.insert(site.clone(), path);
+                own.async_panics.insert(site.clone(), path);
             }
         }
     }
@@ -274,10 +282,10 @@ impl Frame<'_> {
             let target = self.body.reference(id).and_then(|r| callee(self.tables, r));
             if !scheduled.contains(id)
                 && let Some(t) = target
-                && fact(t, "go:recover-sites").is_some()
+                && fact(t, &self.roles.unwind.recovery_sites).is_some()
                 && let Some(g) = Flow::of(t)
             {
-                let sites = recovers(t, &g);
+                let sites = recovers(t, &g, self.roles);
                 if !sites.is_empty() {
                     own.ordinary_recovers.insert(id.into(), sites);
                 }
@@ -285,8 +293,8 @@ impl Frame<'_> {
             if !forced(graph, at) {
                 continue;
             }
-            if let Some(mut path) =
-                direct(self.function, id).or_else(|| escaping(self.tables, target?))
+            if let Some(mut path) = direct(self.function, id, self.roles)
+                .or_else(|| escaping(self.tables, target?, self.roles))
             {
                 self.fill_path((graph, exits), (at, own), &mut path);
                 own.panic_paths.insert(id.into(), path);
@@ -296,14 +304,19 @@ impl Frame<'_> {
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
-    if tables.language() != "go"
-        || !(program_main(tables, f)
-            || fact(f, "go:panic-causes").is_some()
-            || f.refs.iter().any(|r| {
-                callee(tables, r).is_some_and(|t| {
-                    fact(t, "go:panic-causes").is_some() || fact(t, "go:recover-sites").is_some()
-                })
-            }))
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    let roles = &profile.calls;
+    let entry = is_entry(tables, f, roles);
+    if !(entry
+        || fact(f, &roles.unwind.causes).is_some()
+        || f.refs.iter().any(|r| {
+            callee(tables, r).is_some_and(|t| {
+                fact(t, &roles.unwind.causes).is_some()
+                    || fact(t, &roles.unwind.recovery_sites).is_some()
+            })
+        }))
     {
         return;
     }
@@ -312,7 +325,8 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         tables,
         function: f,
         body,
-        main: program_main(tables, f),
+        roles,
+        entry,
     };
     super::each_reached(f, derived, |g, r, own| frame.attach(g, r, own));
 }

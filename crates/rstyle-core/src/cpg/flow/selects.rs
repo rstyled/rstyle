@@ -1,10 +1,11 @@
 //! Recover each possible communication and the destinations of selected
-//! receives. Intrinsic readiness is known for nil and directly made channels;
-//! other channels may change concurrently, so receive or send readiness can vary.
+//! receives. Only explicit availability facts establish intrinsic readiness.
+//! Other channels may change concurrently.
 
-use super::Derived;
+use super::{Derived, channels::operands};
 use crate::cpg::model::{Function, Node, NodeKind};
-use crate::cpg::tree::Body;
+use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CommunicationRoles;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -28,9 +29,13 @@ pub struct Communication {
     pub receive_targets: Vec<String>,
 }
 
-fn communication<'a>(body: &Body<'a>, arm: &Node) -> Option<(&'a Node, Vec<String>)> {
+fn communication<'a>(
+    body: &Body<'a>,
+    arm: &Node,
+    roles: &CommunicationRoles,
+) -> Option<(&'a Node, Vec<String>)> {
     let header = body.child(arm, 1).ok()?;
-    if header.original_kind != "select.header" {
+    if header.original_kind != roles.select_header {
         return None;
     }
     let mut stmt = body.child(header, 0).ok()?;
@@ -40,7 +45,7 @@ fn communication<'a>(body: &Body<'a>, arm: &Node) -> Option<(&'a Node, Vec<Strin
     if matches!(stmt.kind, NodeKind::Assignment | NodeKind::LocalDeclaration) {
         let lhs = body.child(stmt, 0).ok()?;
         let receive = body.child(stmt, 1).ok()?;
-        if receive.operator.as_deref() != Some("go:receive") {
+        if receive.operator.as_deref() != Some(roles.receive.as_str()) {
             return None;
         }
         let targets = if matches!(lhs.kind, NodeKind::Tuple | NodeKind::PatternTuple) {
@@ -65,10 +70,21 @@ fn fallback(cases: &BTreeMap<String, Communication>, has_default: bool) -> &'sta
     }
 }
 
-fn readiness(fact: Option<&str>, reachable: bool) -> Option<&'static str> {
+fn readiness(
+    roles: &CommunicationRoles,
+    fact: Option<&str>,
+    reachable: bool,
+) -> Option<&'static str> {
     match (fact, reachable) {
-        (Some("ready_buffered_send"), true) => Some("ready"),
-        (Some("nil_channel" | "isolated_channel"), false) => Some("disabled"),
+        (Some(kind), true) if kind == roles.ready_buffered_send => Some("ready"),
+        (Some(kind), false)
+            if roles
+                .disabled_channels
+                .iter()
+                .any(|disabled| disabled == kind) =>
+        {
+            Some("disabled")
+        }
         (None, true) => Some("depends_on_channel"),
         _ => None,
     }
@@ -77,38 +93,39 @@ fn readiness(fact: Option<&str>, reachable: bool) -> Option<&'static str> {
 fn decision(
     body: &Body<'_>,
     node: &Node,
-    availability: Option<&serde_json::Value>,
+    roles: &CommunicationRoles,
     reached: &HashSet<&str>,
 ) -> Option<Selection> {
+    let availability = body
+        .function
+        .extensions
+        .as_ref()
+        .and_then(|e| e.get(&roles.channel_availability));
     let mut default = None;
     let mut cases = BTreeMap::new();
     for id in node.children.iter().skip(1) {
         let arm = body.node(id).ok()?;
         let pattern = body.child(arm, 0).ok()?;
-        if pattern.original_kind == "select.implicit-pattern" {
+        if pattern.original_kind == roles.implicit_pattern {
             continue;
         }
-        if pattern.original_kind == "Clause.default" {
+        if pattern.original_kind == roles.default_pattern {
             default = Some(arm.id.clone());
             continue;
         }
-        let (comm, receive_targets) = communication(body, arm)?;
-        let (channel, sent_value) = match (comm.operator.as_deref(), &comm.children[..]) {
-            (Some("go:receive"), [ch]) => (ch.clone(), None),
-            (Some("go:send"), [ch, val]) => (ch.clone(), Some(val.clone())),
-            _ => return None,
-        };
+        let (comm, receive_targets) = communication(body, arm, roles)?;
+        let (channel, sent_value) = operands(roles, comm)?;
         let fact = availability
             .and_then(|v| v.get(&comm.id))
             .and_then(|v| v.as_str());
-        let readiness = readiness(fact, reached.contains(comm.id.as_str()))?;
+        let readiness = readiness(roles, fact, reached.contains(comm.id.as_str()))?;
         cases.insert(
             arm.id.clone(),
             Communication {
                 node: comm.id.clone(),
-                channel,
+                channel: channel.to_owned(),
                 readiness: readiness.into(),
-                sent_value,
+                sent_value: sent_value.map(str::to_owned),
                 receive_targets,
             },
         );
@@ -121,11 +138,15 @@ fn decision(
     })
 }
 
-pub(crate) fn attach(function: &Function, derived: &mut Derived) {
+pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Derived) {
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    let roles = &profile.communication;
     let heads: Vec<_> = function
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Match && n.original_kind == "SelectStmt")
+        .filter(|n| n.kind == NodeKind::Match && n.original_kind == roles.select_statement)
         .collect();
     if heads.is_empty() {
         return;
@@ -133,17 +154,13 @@ pub(crate) fn attach(function: &Function, derived: &mut Derived) {
     let Ok(body) = Body::new(function) else {
         return;
     };
-    let available = function
-        .extensions
-        .as_ref()
-        .and_then(|e| e.get("go:channel-availability"));
     super::each_reached(function, derived, |_, reached, own| {
         for head in &heads {
             let Some(header) = head.children.first() else {
                 continue;
             };
             if reached.contains(header.as_str())
-                && let Some(row) = decision(&body, head, available, &reached)
+                && let Some(row) = decision(&body, head, roles, &reached)
             {
                 own.select_cases.insert(header.clone(), row);
             }

@@ -5,6 +5,7 @@ use crate::cpg::model::{
     DefinitionKind, Dispatch, Function, Node, NodeKind, RefStatus, TargetKind,
 };
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CallRoles;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -15,7 +16,7 @@ pub struct Output {
     pub terminator: Option<String>,
 }
 
-fn output(tables: &Tables<'_>, body: &Body<'_>, call: &Node) -> Option<Output> {
+fn output(tables: &Tables<'_>, body: &Body<'_>, call: &Node, roles: &CallRoles) -> Option<Output> {
     let (callee, args) = call.children.split_first()?;
     let reference = body.reference(&call.id)?;
     let name = body.reference(callee)?;
@@ -34,24 +35,22 @@ fn output(tables: &Tables<'_>, body: &Body<'_>, call: &Node) -> Option<Output> {
     if !def.standard || def.kind != DefinitionKind::Function {
         return None;
     }
-    let delimited = match def.operation.as_deref()? {
-        "go:print" => false,
-        "go:println" => true,
-        _ => return None,
-    };
+    let format = roles.outputs.get(def.operation.as_deref()?)?;
     Some(Output {
         arguments: args.to_vec(),
-        separator: delimited.then(|| " ".to_owned()),
-        terminator: delimited.then(|| "\n".to_owned()),
+        separator: format.separator.clone(),
+        terminator: format.terminator.clone(),
     })
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Derived) {
-    if tables.language() != "go"
-        || !function
-            .refs
-            .iter()
-            .any(|r| r.dispatch == Some(Dispatch::Builtin))
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    if !function
+        .refs
+        .iter()
+        .any(|r| r.dispatch == Some(Dispatch::Builtin))
     {
         return;
     }
@@ -61,7 +60,7 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
     let events: Vec<_> = function
         .nodes
         .iter()
-        .filter_map(|n| Some((&n.id, output(tables, &body, n)?)))
+        .filter_map(|n| Some((&n.id, output(tables, &body, n, &profile.calls)?)))
         .collect();
     if !events.is_empty() {
         each_reached(function, derived, |_, reached, own| {

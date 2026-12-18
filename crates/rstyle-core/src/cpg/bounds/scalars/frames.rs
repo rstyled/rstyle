@@ -1,4 +1,4 @@
-//! Checked call frames preserve scalar activation values and aliases across Go calls.
+//! Checked call frames preserve scalar activation values and aliases across calls.
 //! Caller-visible writes require a call site whose ordering is known.
 use super::{Node, Scalar, TypeKind, Walk, pointers::Address};
 use crate::cpg::model::{Function, InstanceSignature, Ref, Signature};
@@ -514,7 +514,7 @@ mod tests {
     use crate::cpg::model::NodeKind;
     use serde_json::{Value, json};
 
-    const FRAMES: &str = include_str!("../../testdata/frames-go.cpg.json");
+    const FRAMES: &str = crate::cpg::test_captures::FRAMES;
 
     #[test]
     fn tuple_evaluation_requires_matching_arity_types_and_primitive_items() {
@@ -534,7 +534,7 @@ mod tests {
             });
         }
         with_capture(
-            include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst"),
+            crate::cpg::test_captures::VALUES,
             "unverifiedPointer",
             |walk| {
                 let tuple = node(walk, NodeKind::Tuple, 0);
@@ -577,7 +577,8 @@ mod tests {
     #[test]
     fn malformed_spread_facts_block_direct_and_forwarded_argument_packs() {
         let mut doc: Value = serde_json::from_str(FRAMES).unwrap();
-        let calls = doc["unit"]["extensions"]["go:spread-arguments"]
+        let calls = doc["unit"]["extensions"]
+            [&crate::cpg::test_captures::scalars().spread_arguments]
             .as_object_mut()
             .unwrap();
         for entry in calls.values_mut() {
@@ -598,7 +599,9 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|ty| ty["spelling"] == "int")
+            .find(|ty| {
+                ty["kind"] == "integer" && ty["signed"] == true && ty["pointer_sized"] == true
+            })
             .unwrap();
         int["items"] = json!([int["id"]]);
         with_walk(&doc.to_string(), "packet", |walk| {
@@ -616,14 +619,15 @@ mod tests {
         let types = doc["unit"]["types"].as_array_mut().unwrap();
         let mut nested = types
             .iter()
-            .find(|ty| ty["spelling"] == "[]int")
+            .find(|ty| ty["kind"] == "sequence" && ty["fixed"] == false)
             .unwrap()
             .clone();
         nested["element"] = nested["id"].clone();
         nested["id"] = json!("nested");
-        nested["spelling"] = json!("[][]int");
+        nested["spelling"] = json!("nested sequence");
         types.push(nested);
-        for entry in doc["unit"]["extensions"]["go:spread-arguments"]
+        for entry in doc["unit"]["extensions"]
+            [&crate::cpg::test_captures::scalars().spread_arguments]
             .as_object_mut()
             .unwrap()
             .values_mut()

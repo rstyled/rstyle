@@ -1,4 +1,4 @@
-//! Resolved Go memory builtins within an existing, bounded allocation. A raw
+//! Resolved memory builtins within an existing, bounded allocation. A raw
 //! conversion retains its element type. Reinterpretation and an unknown
 //! allocation boundary do not yield a scalar fact.
 use super::pointers::Address;
@@ -216,7 +216,7 @@ mod tests {
     use super::{Address, Scalar, TypeKind, View};
     use crate::cpg::model::{Document, NodeKind};
 
-    const MEMORY: &str = include_str!("../../testdata/unsafe-memory-go.cpg.json");
+    const MEMORY: &str = crate::cpg::test_captures::UNSAFE_MEMORY;
 
     #[test]
     fn raw_offsets_must_be_aligned_and_stay_within_the_same_allocation() {
@@ -353,11 +353,13 @@ mod tests {
             .iter_mut()
             .find(|f| f.name == "window")
             .unwrap();
-        // Use SliceData(x) so the argument is the local itself, without x[:0].
+        // Observe the original local instead of an empty view of that local.
         let at = window
             .nodes
             .iter()
-            .position(|n| n.original_kind == "SliceExpr")
+            .position(|n| {
+                n.extension.as_ref() == Some(&crate::cpg::test_captures::scalars().slice_expression)
+            })
             .unwrap();
         let slice = window.nodes.remove(at);
         let data = window

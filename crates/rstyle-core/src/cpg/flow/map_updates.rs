@@ -1,8 +1,10 @@
 //! Effects on future visits from mutations of the range's original map.
 //! Eligibility is conditional on whether the key was absent or still unvisited.
-use super::{Flow, range_items::RangeSite};
+use super::{
+    Flow,
+    range_items::{RangeContext, RangeSite},
+};
 use crate::cpg::model::{AccessMode, Node, NodeKind};
-use crate::cpg::tree::{Body, Tables};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -30,11 +32,8 @@ impl Update {
     }
 }
 
-fn mutation<'a>(
-    body: &Body<'a>,
-    tables: &Tables<'_>,
-    node: &Node,
-) -> Option<(&'a Node, &'a Node, bool)> {
+fn mutation<'a>(ranges: &RangeContext<'a>, node: &Node) -> Option<(&'a Node, &'a Node, bool)> {
+    let body = ranges.body;
     match node.kind {
         NodeKind::Assignment => {
             let idx = body.child(node, 0).ok()?;
@@ -45,8 +44,12 @@ fn mutation<'a>(
         }
         NodeKind::Call => {
             let r = body.reference(&node.id)?;
-            let def = tables.named_definition(r.target.as_ref()?.id.as_deref())?;
-            if !def.standard || def.operation.as_deref() != Some("go:delete") {
+            let def = ranges
+                .tables
+                .named_definition(r.target.as_ref()?.id.as_deref())?;
+            if !def.standard
+                || def.operation.as_deref() != Some(ranges.profile.iteration.remove_entry.as_str())
+            {
                 return None;
             }
             Some((body.child(node, 1).ok()?, body.child(node, 2).ok()?, false))
@@ -69,17 +72,17 @@ fn repeatable(graph: &Flow<'_>, header: usize) -> HashSet<usize> {
 }
 
 pub(super) fn derive(
-    body: &Body<'_>,
-    tables: &Tables<'_>,
+    ranges: &RangeContext<'_>,
     graph: &Flow<'_>,
     site: &RangeSite<'_>,
 ) -> BTreeMap<String, Update> {
+    let body = ranges.body;
     let f = body.function;
     let mut out = BTreeMap::new();
     let Some(binding) = f
         .extensions
         .as_ref()
-        .and_then(|x| x.get("go:stable-map-ranges"))
+        .and_then(|x| x.get(&ranges.profile.iteration.stable_map_ranges))
         .and_then(|x| x.get(graph.id(site.header)))
         .and_then(|x| x.as_str())
     else {
@@ -96,8 +99,7 @@ pub(super) fn derive(
     }
     for v in repeatable(graph, site.header) {
         let id = graph.id(v);
-        let Some((base, key, store)) = body.node(id).ok().and_then(|n| mutation(body, tables, n))
-        else {
+        let Some((base, key, store)) = body.node(id).ok().and_then(|n| mutation(ranges, n)) else {
             continue;
         };
         if !reads.contains(base.id.as_str()) {

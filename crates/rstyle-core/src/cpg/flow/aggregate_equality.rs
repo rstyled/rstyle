@@ -3,6 +3,7 @@
 use super::Derived;
 use crate::cpg::model::{FileSpan, Function, Node, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::IterationRoles;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,7 +22,7 @@ pub struct Comparison {
     pub outcome: String,
 }
 
-fn shape(ty: &Type) -> Option<Vec<(usize, Option<&str>)>> {
+fn shape<'a>(ty: &'a Type, ignored: &str) -> Option<Vec<(usize, Option<&'a str>)>> {
     match ty.kind {
         TypeKind::Sequence if ty.fixed == Some(true) && ty.length? <= 64 => {
             Some((0..ty.length? as usize).map(|i| (i, None)).collect())
@@ -32,7 +33,7 @@ fn shape(ty: &Type) -> Option<Vec<(usize, Option<&str>)>> {
                 fields
                     .iter()
                     .enumerate()
-                    .filter(|(_, f)| f.name != "_")
+                    .filter(|(_, f)| f.name != ignored)
                     .map(|(i, f)| (i, Some(f.name.as_str())))
                     .collect()
             })
@@ -47,62 +48,82 @@ fn within(root: &Node, s: &FileSpan) -> bool {
     })
 }
 
-fn comparison(
-    tables: &Tables<'_>,
-    body: &Body<'_>,
-    node: &Node,
-    raw: &Value,
-) -> Option<Comparison> {
-    let invert = match node.operator.as_deref()? {
-        "eq" => false,
-        "ne" => true,
-        _ => return None,
-    };
-    let x = body.child(node, 0).ok()?;
-    let y = body.child(node, 1).ok()?;
-    if x.ty != y.ty {
-        return None;
+/// Both aggregate and parameter comparisons use the producer's equality operators.
+pub(super) struct Equality<'a> {
+    pub(super) tables: &'a Tables<'a>,
+    pub(super) roles: &'a IterationRoles,
+}
+
+impl<'a> Equality<'a> {
+    pub(super) fn of(tables: &'a Tables<'a>) -> Option<Self> {
+        Some(Self {
+            tables,
+            roles: &tables.flow_profile()?.iteration,
+        })
     }
-    let members = shape(tables.ty(x.ty.as_deref()?).ok()?)?;
-    if raw.as_array()?.len() != members.len() {
-        return None;
+
+    pub(super) fn inverted(&self, node: &Node) -> Option<bool> {
+        match node.operator.as_deref()? {
+            op if op == self.roles.equal => Some(false),
+            op if op == self.roles.unequal => Some(true),
+            _ => None,
+        }
     }
-    let mut steps: Vec<Member> = serde_json::from_value(raw.clone()).ok()?;
-    steps.sort_by_key(|v| v.index);
-    let mut compared = vec![];
-    let mut result = (!invert).to_string();
-    for (s, (index, name)) in steps.into_iter().zip(members) {
-        if s.index != index
-            || s.field.as_deref() != name
-            || !within(x, &s.left)
-            || !within(y, &s.right)
-        {
+
+    fn aggregate(&self, body: &Body<'_>, node: &Node, raw: &Value) -> Option<Comparison> {
+        let invert = self.inverted(node)?;
+        let x = body.child(node, 0).ok()?;
+        let y = body.child(node, 1).ok()?;
+        if x.ty != y.ty {
             return None;
         }
-        let stop = match s.relation.as_str() {
-            "equal" => None,
-            "unequal" => Some(invert.to_string()),
-            "incomparable" => Some("runtime_panic".into()),
-            "unknown" => Some("unknown".into()),
-            _ => return None,
-        };
-        compared.push(s);
-        if let Some(outcome) = stop {
-            result = outcome;
-            break;
+        let members = shape(
+            self.tables.ty(x.ty.as_deref()?).ok()?,
+            &self.roles.ignored_field,
+        )?;
+        if raw.as_array()?.len() != members.len() {
+            return None;
         }
+        let mut steps: Vec<Member> = serde_json::from_value(raw.clone()).ok()?;
+        steps.sort_by_key(|v| v.index);
+        let mut compared = vec![];
+        let mut result = (!invert).to_string();
+        for (s, (index, name)) in steps.into_iter().zip(members) {
+            if s.index != index
+                || s.field.as_deref() != name
+                || !within(x, &s.left)
+                || !within(y, &s.right)
+            {
+                return None;
+            }
+            let stop = match s.relation.as_str() {
+                "equal" => None,
+                "unequal" => Some(invert.to_string()),
+                "incomparable" => Some("runtime_panic".into()),
+                "unknown" => Some("unknown".into()),
+                _ => return None,
+            };
+            compared.push(s);
+            if let Some(outcome) = stop {
+                result = outcome;
+                break;
+            }
+        }
+        Some(Comparison {
+            evaluated: compared,
+            outcome: result,
+        })
     }
-    Some(Comparison {
-        evaluated: compared,
-        outcome: result,
-    })
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
+    let Some(equality) = Equality::of(tables) else {
+        return;
+    };
     let Some(cases) = f
         .extensions
         .as_ref()
-        .and_then(|e| e.get("go:aggregate-comparisons"))
+        .and_then(|e| e.get(&equality.roles.aggregate_comparisons))
         .and_then(Value::as_object)
     else {
         return;
@@ -112,7 +133,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
         for (site, source) in cases {
             if reached.contains(site.as_str())
                 && let Ok(node) = body.node(site)
-                && let Some(row) = comparison(tables, &body, node, source)
+                && let Some(row) = equality.aggregate(&body, node, source)
             {
                 own.aggregate_comparisons.insert(site.clone(), row);
             }

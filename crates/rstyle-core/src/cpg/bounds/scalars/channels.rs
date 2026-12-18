@@ -1,4 +1,4 @@
-//! Sequential operations on private bounded channels. A blocked operation, a goroutine,
+//! Sequential operations on private bounded channels. A blocked operation, a concurrent task,
 //! or an escape outside the modeled function ends the walk.
 use super::{Node, NodeKind, Scalar, TypeKind, Walk};
 use crate::cpg::model::Type;
@@ -20,10 +20,13 @@ impl<'a> Walk<'_, '_, 'a> {
             .tables
             .extension(&self.profile.channel_types)?
             .get(&ty.id)?;
-        if !matches!(
-            fact.get("direction")?.as_str()?,
-            "both" | "send" | "receive"
-        ) {
+        let direction = fact.get("direction")?.as_str()?;
+        if !self
+            .profile
+            .channel_directions
+            .iter()
+            .any(|d| d == direction)
+        {
             return None;
         }
         self.facts.type_of(fact.get("element")?.as_str()?)
@@ -178,11 +181,11 @@ mod tests {
     use super::super::test_support::{node, with_walk};
     use super::{NodeKind, Scalar};
 
-    const GO: &str = include_str!("../../testdata/scalars-go.cpg.json");
+    const SOURCE: &str = crate::cpg::test_captures::SCALARS;
 
     #[test]
     fn closing_needs_a_single_channel_argument_and_a_sequenced_write() {
-        with_walk(GO, "drain", |walk| {
+        with_walk(SOURCE, "drain", |walk| {
             let close = &walk.profile.close;
             let make_call = node(walk, NodeKind::Call, 0);
             let close_call = node(walk, NodeKind::Call, 1);
@@ -194,13 +197,35 @@ mod tests {
             walk.call_statement(close_call, 0).unwrap();
             assert!(walk.channels[0].closed);
         });
-        with_walk(GO, "mapAlias", |walk| {
+        with_walk(SOURCE, "mapAlias", |walk| {
             walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
                 .unwrap();
             let call = node(walk, NodeKind::Call, 0);
             let arg = walk.child(call, 1).unwrap();
             assert_eq!(walk.value(arg, 0), Some(Scalar::Int(3)));
             assert_eq!(walk.channel_builtin(call, &walk.profile.close, 0), None);
+        });
+    }
+
+    #[test]
+    fn unfamiliar_channel_directions_require_a_matching_profile() {
+        let mut doc: crate::cpg::model::Document = serde_json::from_str(SOURCE).unwrap();
+        let key = &crate::cpg::test_captures::scalars().channel_types;
+        let types = &mut doc.unit.as_mut().unwrap().extensions.as_mut().unwrap()[key];
+        for entry in types.as_object_mut().unwrap().values_mut() {
+            entry["direction"] = serde_json::json!("duplex");
+        }
+        super::super::test_support::with_document(&doc, "drain", |walk| {
+            let channel = walk
+                .facts
+                .ty(node(walk, NodeKind::TypeAnnotation, 0))
+                .unwrap();
+            assert!(walk.channel_element(channel).is_none());
+            let mut profile = walk.profile.clone();
+            profile.channel_directions = vec!["duplex".into()];
+            let changed = super::Walk::new(walk.facts, &profile, 2048);
+            let element = changed.channel_element(channel).unwrap();
+            assert_eq!(element.id, walk.facts.body.function.signature.result);
         });
     }
 }

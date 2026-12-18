@@ -389,8 +389,8 @@ mod tests {
 
     #[test]
     fn a_call_with_an_exact_integer_result_counts_once_as_the_range_source() {
-        let bytes = include_bytes!("../../../tests/testdata/go-metadata.cpg.json.zst");
-        let raw = zstd::decode_all(&bytes[..]).unwrap();
+        let bytes = crate::cpg::test_captures::METADATA;
+        let raw = zstd::decode_all(bytes).unwrap();
         let doc: Document = serde_json::from_slice(&raw).unwrap();
         with_facts(&doc, "sliceNil", |facts| {
             let mut collector = Collector::new(facts, Arithmetic::Wrapping);

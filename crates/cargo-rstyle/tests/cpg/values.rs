@@ -5,7 +5,7 @@ fn values(args: &[&str]) -> Output {
     Command::new(cargo_bin("cargo-rstyle"))
         .args(["rstyle", "cpg", "values"])
         .args(args)
-        .arg(workspace_root().join("crates/rstyle-core/src/cpg/testdata/scalars-go.cpg.json"))
+        .arg(workspace_root().join("tests/frontends/go/testdata/scalars-go.cpg.json"))
         .output()
         .unwrap()
 }

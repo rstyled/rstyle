@@ -20,6 +20,10 @@ byte_constants = "go:exact-constants"
 exact_integer_types = ["go:untyped-int", "go:untyped-rune"]
 slice_expression = "go:slice"
 slice_bounds = "go:slice-bounds"
+slice_roles = ["low", "high", "max"]
+ignored_field = "_"
+channel_directions = ["both", "send", "receive"]
+type_parameter_binding = "type_parameter"
 capacity = "go:cap"
 make = "go:make"
 new_variable = "go:new"
@@ -58,6 +62,8 @@ channel_types = "go:channel-types"
 spread_arguments = "go:spread-arguments"
 counted_loop_header = "for.header"
 named_results = "go:named-results"
+lexical_bindings = "go:lexical-bindings"
+primitive_aliases = { byte = "uint8", rune = "int32" }
 nil = "go:nil"
 minimum = "go:min"
 maximum = "go:max"
@@ -70,6 +76,108 @@ type_object = "go:reflect.Type"
 struct_field = "go:reflect.StructField"
 struct_tag = "go:reflect.StructTag"
 tags = "go:field-tags"
+tag_member = "Tag"
+
+[flow]
+permanent_blocks = "go:permanent-blocks"
+blocking_reasons = ["nil_channel", "isolated_channel", "no_enabled_select_case"]
+
+[flow.calls]
+synchronous_calls = ["CallExpr", "PackageInit.call", "ProgramStart.call"]
+detached = { extension = "go:go", mode = "goroutine" }
+cleanup = { extension = "go:defer", mode = "defer" }
+
+[flow.calls.results]
+named_slots = "go:named-results"
+return_statement = "ReturnStmt"
+expression_list = "ExprList"
+numeric_default = "0"
+boolean_default = "false"
+string_default = ""
+null_default = "nil"
+
+[flow.calls.initialization]
+modifier = "go:package-initialization"
+groups = "go:initializer-groups"
+assignment = "ValueSpec.initialize"
+
+[flow.calls.entry]
+function = "main"
+package = "main"
+package_declarations = "go:package-clauses"
+package_name_field = "name"
+normal_return = "exit_without_waiting_for_goroutines"
+
+[flow.calls.unwind]
+causes = "go:panic-causes"
+recovery_sites = "go:recover-sites"
+cause_field = "kind"
+argument_field = "argument"
+null_marker = "nil_interface"
+explicit_cause = "explicit"
+argument_payload = "argument"
+null_payload = "panic_nil_error"
+runtime_payload = "runtime_error"
+transparent_operations = ["go:print", "go:println"]
+
+[flow.calls.outputs]
+"go:print" = {}
+"go:println" = { separator = " ", terminator = "\n" }
+
+[flow.communication]
+channel_types = "go:channel-types"
+channel_operands = "go:channel-operands"
+channel_availability = "go:channel-availability"
+send = "go:send"
+receive = "go:receive"
+bidirectional = "both"
+send_only = "send"
+receive_only = "receive"
+length = "go:len"
+capacity = "go:cap"
+ready_buffered_send = "ready_buffered_send"
+disabled_channels = ["nil_channel", "isolated_channel"]
+closed_send_cause = "send_closed_channel"
+select_statement = "SelectStmt"
+select_header = "select.header"
+implicit_pattern = "select.implicit-pattern"
+default_pattern = "Clause.default"
+operand_modes = "go:operand-modes"
+call_expression = "CallExpr"
+unary_expression = "UnaryExpr"
+map_entry = "KeyValueExpr"
+logical_and = "and"
+logical_or = "or"
+dereference = "deref"
+
+[flow.iteration]
+range_statement = "RangeStmt"
+omitted_pattern = "RangeStmt.range"
+max_yield_arity = 2
+logical_not = "not"
+iteration_bindings = "go:iteration-bindings"
+reuse_binding = "reuse"
+copy_binding = "copy_before_post"
+item_binding = "range_item"
+stable_map_ranges = "go:stable-map-ranges"
+remove_entry = "go:delete"
+byte_constants = "go:exact-constants"
+index_type = "int"
+code_point_type = "rune"
+null_operation = "go:nil"
+null_literal = "nil"
+type_switch = "TypeSwitchStmt"
+type_arguments_open = "["
+sequence_open = "["
+sequence_close = "]"
+pointer_prefix = "*"
+primitive_aliases = { byte = "uint8", rune = "int32" }
+aggregate_comparisons = "go:aggregate-comparisons"
+ignored_field = "_"
+conversion = "CallExpr.conversion"
+statement_wrapper = "Stmt"
+equal = "eq"
+unequal = "ne"
 
 [[allocation]]
 basis = "The built-in allocator creates a fresh native slice header and backing storage with exactly the requested length; replacing an element invokes no setter and leaves the header's length unchanged. The type operand is static; length evaluation and allocation costs remain separate."

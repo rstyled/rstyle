@@ -1,10 +1,11 @@
-//! Join synchronous Go call sites to normal continuations. An exit is a
+//! Join synchronous call sites to normal continuations. An exit is a
 //! conditional return boundary. Listing it does not assert that the callee returns.
 use super::{Derived, Flow, each_reached};
 use crate::cpg::model::{
     DefinitionKind, Dispatch, Function, Node, NodeKind, RefStatus, TargetKind,
 };
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CallRoles;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -21,13 +22,14 @@ pub struct Boundary {
     pub normal_exits: Vec<String>,
 }
 
-fn resolved<'a>(tables: &'a Tables<'a>, body: &Body<'_>, node: &Node) -> Option<&'a str> {
-    // A normal continuation has Go call semantics for an actual call expression
-    // and for the frontend's implicit initializer invocations.
-    if !matches!(
-        node.original_kind.as_str(),
-        "CallExpr" | "PackageInit.call" | "ProgramStart.call"
-    ) {
+fn resolved<'a>(
+    tables: &'a Tables<'a>,
+    body: &Body<'_>,
+    node: &Node,
+    roles: &CallRoles,
+) -> Option<&'a str> {
+    // Only source and implicit calls with synchronous semantics can resume here.
+    if !roles.synchronous_calls.contains(&node.original_kind) {
         return None;
     }
     let reference = body.reference(&node.id)?;
@@ -72,12 +74,14 @@ fn continuation(graph: &Flow<'_>, site: &str) -> Vec<String> {
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Derived) {
-    // Static dispatch alone is insufficient for another language's async functions.
-    if tables.language() != "go"
-        || !function
-            .refs
-            .iter()
-            .any(|r| r.dispatch == Some(Dispatch::Static))
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    let roles = &profile.calls;
+    if !function
+        .refs
+        .iter()
+        .any(|r| r.dispatch == Some(Dispatch::Static))
     {
         return;
     }
@@ -87,14 +91,14 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
     let postponed: HashSet<_> = function
         .nodes
         .iter()
-        .filter(|n| matches!(n.extension.as_deref(), Some("go:go" | "go:defer")))
+        .filter(|n| roles.scheduled_mode(n.extension.as_deref()).is_some())
         .flat_map(|n| &n.children)
         .collect();
     let calls: Vec<_> = function
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::Call && !postponed.contains(&n.id))
-        .filter_map(|n| Some((&n.id, resolved(tables, &body, n)?)))
+        .filter_map(|n| Some((&n.id, resolved(tables, &body, n, roles)?)))
         .collect();
     if calls.is_empty() {
         return;

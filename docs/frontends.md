@@ -198,6 +198,30 @@ risk compares it as a function, by its graph and by its own text: its span, less
 A change to a method is that method's, and a decorator's is the module's, since that's where it runs. A desugaring
 from any other construct, such as an `async fn`'s, leaves the function the author's.
 
+### Analysis roles
+
+A frontend owns its operation keys, extension keys and syntax tags. Keep the mapping from those
+spellings to analysis roles in its existing `runtime_bounds/contracts/<namespace>.toml` file. Core
+selects trusted contracts by the unit's namespace once when building its tables. A capture can
+supply evidence for a role, but cannot register an operation or set the semantics of a query.
+
+Use a standard CPG node, type, reference or access whenever it distinguishes the operation. When
+two forms share a CPG shape and have different semantics, add a typed role and a negative control.
+For example, an ordinary call and an invocation saved during registration can have identical
+operands. The scheduling role determines when to consume the arguments and which frame can run
+the invocation. A name or a matching list of operands alone is insufficient.
+
+The optional `scalar` contract selects evaluation with fixed-width wrapping integers, byte-indexed
+strings and bounded local storage. The unit must also declare wrapping arithmetic. The optional
+`flow` contract specifies the call, iteration and communication roles for extended flow results.
+Missing profiles leave those analyses inactive. Existing generic control and data flow still run.
+Register a profile only when its semantics apply, including the timing of cleanup calls, iteration
+binding lifetimes and communication completion. A superficial similarity in syntax is insufficient.
+
+Exercise the generic analysis with alternate role names and an unregistered namespace. Keep native
+programs, their captured documents and producer-specific expectations under `tests/frontends/`.
+Run those contract tests with `cargo test --locked -p rstyle-core --test frontend_contracts`.
+
 ### A language's words
 
 Core says its reasons, labels and proposals in neutral terms, such as a writable reference or a closure

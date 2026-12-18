@@ -21,8 +21,8 @@ mod channels;
 pub(crate) use channels::attach as attach_channels;
 mod evaluation_order;
 pub(crate) use evaluation_order::attach as attach_evaluation_order;
-mod go_frames;
-pub(crate) use go_frames::attach as attach_go_frames;
+mod call_frames;
+pub(crate) use call_frames::attach as attach_call_frames;
 mod iterator_calls;
 pub(crate) use iterator_calls::attach as attach_iterator_calls;
 mod panics;
@@ -812,25 +812,26 @@ pub struct ExecutionEdge {
 pub struct Derived {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_readiness: Option<package_init::Readiness>,
-    /// Reachable returns at the program boundary and their effect on pending goroutines.
+    /// Reachable returns at the program boundary and their effect on pending asynchronous calls.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub program_return_exits: BTreeMap<String, String>,
-    /// Goroutine registrations with a forced unhandled panic from their entry function.
+    /// Asynchronous registrations with a forced unhandled panic from their entry function.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub goroutine_panics: BTreeMap<String, panics::PanicPath>,
+    #[serde(rename = "goroutine_panics")]
+    pub async_panics: BTreeMap<String, panics::PanicPath>,
     /// Forced panic sources and the reachable outcomes of unwinding this frame.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub panic_paths: BTreeMap<String, panics::PanicPath>,
     /// Ordinary calls of a function containing a direct recover, which returns nil in this invocation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ordinary_recovers: BTreeMap<String, Vec<String>>,
-    /// Language-guaranteed ordering of events within a Go operand expression.
+    /// Language-guaranteed ordering of events within an operand expression.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub evaluation_orders: BTreeMap<String, evaluation_order::EvaluationOrder>,
-    /// Go channel operations and their possible completion conditions.
+    /// Channel operations and their possible completion conditions.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub communications: BTreeMap<String, channels::Communication>,
-    /// Go channel length and capacity observations.
+    /// Channel length and capacity observations.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channel_observations: BTreeMap<String, channels::Observation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -845,16 +846,16 @@ pub struct Derived {
     pub range_callbacks: BTreeMap<String, iterator_calls::Callback>,
     /// Deferred and asynchronous invocations, their saved operands and execution boundaries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub scheduled_calls: BTreeMap<String, go_frames::Invocation>,
+    pub scheduled_calls: BTreeMap<String, call_frames::Invocation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub output: BTreeMap<String, output::Output>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub call_returns: BTreeMap<String, call_returns::CallReturn>,
     /// Result slots initialized on entry, and their explicit or implicit sources at return.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub result_slots: Vec<go_frames::ResultSlot>,
+    pub result_slots: Vec<call_frames::ResultSlot>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub return_sources: BTreeMap<String, Vec<go_frames::ResultSource>>,
+    pub return_sources: BTreeMap<String, Vec<call_frames::ResultSource>>,
     /// Types and finite items offered by range iteration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub range_items: BTreeMap<String, range_items::RangeItems>,
@@ -1126,7 +1127,7 @@ fn derived_of(
     let mut reasons = limits((function, flow), read, (&aliased, &late));
     reasons.extend(too_large);
     let (iteration_storage, iteration_phases) =
-        iteration_storage::derive(function, flow, &dominators);
+        iteration_storage::derive(tables, function, flow, &dominators);
 
     Derived {
         standing: match reasons.is_empty() {
@@ -1147,7 +1148,7 @@ fn derived_of(
         iteration_storage,
         iteration_phases,
         loops: loops(flow),
-        permanent_blocks: permanent_blocks(function, flow),
+        permanent_blocks: permanent_blocks(tables, function, flow),
         ..Derived::default()
     }
 }
@@ -1273,11 +1274,18 @@ fn execution_edges(flow: &Flow<'_>, dominators: &Tree) -> Vec<ExecutionEdge> {
         .collect()
 }
 
-fn permanent_blocks(function: &Function, flow: &Flow<'_>) -> BTreeMap<String, String> {
+fn permanent_blocks(
+    tables: &Tables<'_>,
+    function: &Function,
+    flow: &Flow<'_>,
+) -> BTreeMap<String, String> {
+    let Some(profile) = tables.flow_profile() else {
+        return BTreeMap::new();
+    };
     let Some(facts) = function
         .extensions
         .as_ref()
-        .and_then(|ext| ext.get("go:permanent-blocks"))
+        .and_then(|ext| ext.get(&profile.permanent_blocks))
         .and_then(|rows| rows.as_object())
     else {
         return BTreeMap::new();
@@ -1288,10 +1296,7 @@ fn permanent_blocks(function: &Function, flow: &Flow<'_>) -> BTreeMap<String, St
             let node = flow.vertex(id)?;
             let reason = why.as_str()?;
             (flow.forward.successors[node].is_empty()
-                && matches!(
-                    reason,
-                    "nil_channel" | "isolated_channel" | "no_enabled_select_case"
-                ))
+                && profile.blocking_reasons.iter().any(|r| r == reason))
             .then(|| (id.clone(), reason.to_owned()))
         })
         .collect()

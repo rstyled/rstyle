@@ -1,6 +1,6 @@
 //! Run scalar transfer functions with the same body, type and source indexes
 //! used by the values query, including for edited negative controls.
-use super::{Contracts, Facts, Node, NodeKind, Walk};
+use super::{Facts, Node, NodeKind, Walk};
 use crate::cpg::model::Document;
 use crate::cpg::source::Sources;
 use crate::cpg::tree::{Body, Tables};
@@ -12,9 +12,7 @@ pub(super) fn with_walk(source: &str, name: &str, test: impl FnOnce(&mut Walk<'_
 
 pub(super) fn with_document(doc: &Document, name: &str, test: impl FnOnce(&mut Walk<'_, '_, '_>)) {
     with_facts(doc, name, |facts| {
-        let profile = Contracts::embedded()
-            .scalar(facts.tables.language())
-            .unwrap();
+        let profile = facts.tables.scalar_profile().unwrap();
         test(&mut Walk::new(facts, profile, 2048));
     });
 }

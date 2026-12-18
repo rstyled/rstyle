@@ -1,4 +1,4 @@
-//! Counted Go loops with scalar-local state and a known condition on every visit.
+//! Counted loops with scalar-local state and a known condition on every visit.
 use super::{Node, NodeKind, Scalar, TypeKind, Walk};
 
 impl<'a> Walk<'_, '_, 'a> {
@@ -96,19 +96,15 @@ mod tests {
 
     #[test]
     fn a_non_boolean_condition_cannot_execute_the_body_or_post() {
-        with_capture(
-            include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst"),
-            "simpleLoop",
-            |walk| {
-                let condition = node(walk, NodeKind::Literal, 0);
-                let region = walk.child(node(walk, NodeKind::While, 0), 1).unwrap();
-                let body = walk.child(region, 1).unwrap();
-                let post = walk.child(region, 0);
-                assert_eq!(walk.run_loop((condition, body, post), 0), None);
-                assert_eq!(walk.values.len(), 1);
-                assert!(walk.values.contains_key(condition.id.as_str()));
-                assert!(walk.locals.is_empty());
-            },
-        );
+        with_capture(crate::cpg::test_captures::VALUES, "simpleLoop", |walk| {
+            let condition = node(walk, NodeKind::Literal, 0);
+            let region = walk.child(node(walk, NodeKind::While, 0), 1).unwrap();
+            let body = walk.child(region, 1).unwrap();
+            let post = walk.child(region, 0);
+            assert_eq!(walk.run_loop((condition, body, post), 0), None);
+            assert_eq!(walk.values.len(), 1);
+            assert!(walk.values.contains_key(condition.id.as_str()));
+            assert!(walk.locals.is_empty());
+        });
     }
 }

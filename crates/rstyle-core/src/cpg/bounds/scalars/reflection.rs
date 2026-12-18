@@ -1,4 +1,4 @@
-//! Observe ordered field metadata from a concrete reflect.TypeFor instantiation.
+//! Observe ordered field metadata from a concrete type descriptor.
 //! Unknown tag syntax, missing metadata and a nonstandard receiver stay unknown.
 use super::{DefinitionKind, Node, NodeKind, Scalar, TypeKind, Walk};
 use crate::cpg::model::{Definition, Dispatch, Type};
@@ -122,13 +122,16 @@ impl<'a> Walk<'_, '_, 'a> {
         // Keep only the field whose value is established. Other metadata members
         // of the returned struct cannot be fetched from this partial record.
         Some(Scalar::Record(std::sync::Arc::new(
-            std::collections::BTreeMap::from([("Tag".to_owned(), Scalar::Text(bytes))]),
+            std::collections::BTreeMap::from([(
+                self.profile.reflect.tag_member.clone(),
+                Scalar::Text(bytes),
+            )]),
         )))
     }
 }
 
-// Follow the valid, unescaped subset of Go's reflect.StructTag.Lookup syntax.
-// An escape needs Go string unquoting, and malformed tags have unspecified Get results.
+// Follow unescaped name and quoted-value pairs.
+// An escape requires the producer’s string decoding rules, and malformed tags have unspecified Get results.
 fn tag_get<'a>(mut bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     std::str::from_utf8(bytes).ok()?;
     let mut found = None;
@@ -167,7 +170,7 @@ mod tests {
     use crate::cpg::model::{Document, Function};
     use serde_json::json;
 
-    const METADATA: &[u8] = include_bytes!("../../../../tests/testdata/go-metadata.cpg.json.zst");
+    const METADATA: &[u8] = crate::cpg::test_captures::METADATA;
 
     fn metadata() -> Document {
         serde_json::from_slice(&zstd::decode_all(METADATA).unwrap()).unwrap()
@@ -233,20 +236,16 @@ mod tests {
             assert_eq!(walk.tag_value(get, index, 0), None);
             assert_eq!(walk.tag_value(field, tag, 0), None);
         });
-        with_walk(
-            include_str!("../../testdata/go-numeric-records.cpg.json"),
-            "tags",
-            |walk| {
-                let field = node(walk, NodeKind::Call, 1);
-                let receiver = walk.child(field, 0).unwrap();
-                let symbol = walk.facts.local(receiver).unwrap();
-                walk.store(symbol, Scalar::Interface(None)).unwrap();
-                assert_eq!(walk.call(field, 0), None);
-                walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
-                    .unwrap();
-                assert!(matches!(walk.call(field, 0), Some(Scalar::Record(_))));
-            },
-        );
+        with_walk(crate::cpg::test_captures::NUMERIC_RECORDS, "tags", |walk| {
+            let field = node(walk, NodeKind::Call, 1);
+            let receiver = walk.child(field, 0).unwrap();
+            let symbol = walk.facts.local(receiver).unwrap();
+            walk.store(symbol, Scalar::Interface(None)).unwrap();
+            assert_eq!(walk.call(field, 0), None);
+            walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
+                .unwrap();
+            assert!(matches!(walk.call(field, 0), Some(Scalar::Record(_))));
+        });
     }
 
     #[test]
@@ -265,7 +264,8 @@ mod tests {
             json!({"0":"zz"}),
             json!({"0":"00".repeat(4097)}),
         ] {
-            doc.unit.as_mut().unwrap().extensions.as_mut().unwrap()["go:field-tags"][&id] = invalid;
+            doc.unit.as_mut().unwrap().extensions.as_mut().unwrap()
+                [&crate::cpg::test_captures::scalars().reflect.tags][&id] = invalid;
             with_document(&doc, "fieldName", |walk| {
                 assert_eq!(walk.metadata_field(&id, 0), None);
             });

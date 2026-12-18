@@ -1,4 +1,4 @@
-//! Specialize a direct call of an explicitly instantiated Go method value.
+//! Specialize a direct call of an explicitly instantiated method value.
 //! Receiver and method parameters have separate numbering, so key the map by
 //! the source parameter's type identity rather than its position alone.
 use super::{Node, Scalar, TypeKind, Walk};
@@ -27,12 +27,15 @@ impl<'a> Walk<'_, '_, 'a> {
         if xs.len() != func.signature.generics.len() {
             return None;
         }
-        let decls = self.facts.tables.extension("go:lexical-bindings")?;
+        let decls = self
+            .facts
+            .tables
+            .extension(&self.profile.lexical_bindings)?;
         for (i, (generic, actual)) in func.signature.generics.iter().zip(xs).enumerate() {
             let span = generic.span.as_ref()?;
             let decl = decls.get(format!("{}:{}", span.file, span.start))?;
             let ty = decl.get("type")?.as_str()?;
-            if decl.get("kind")?.as_str()? != "type_parameter"
+            if decl.get("kind")?.as_str()? != self.profile.type_parameter_binding
                 || generic.position != Some(i as u32)
                 || self.facts.type_of(ty)?.kind != TypeKind::Parameter
                 || subst.insert(ty.to_owned(), actual.clone()).is_some()

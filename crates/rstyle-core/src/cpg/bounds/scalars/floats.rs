@@ -119,7 +119,7 @@ fn binary(op: &str, (a, b): (f64, f64), bits: u32, rounded: bool) -> Option<f64>
     exact.then_some(out)
 }
 
-/// Smith's division used by Go's runtime. An exactness check on *each*
+/// Smith's scaled complex division. An exactness check on *each*
 /// intermediate also covers a narrower complex type evaluated at wider precision.
 fn complex_quotient((a, b): (f64, f64), (c, d): (f64, f64), bits: u32) -> Option<Scalar> {
     let part = |op, x, y| binary(op, (x, y), bits, false);
@@ -363,7 +363,7 @@ mod tests {
     use super::super::test_support::{node, with_capture, with_walk};
     use super::*;
     use Scalar::{Bool, Complex, Real};
-    const CAPTURE: &[u8] = include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst");
+    const CAPTURE: &[u8] = crate::cpg::test_captures::VALUES;
 
     #[test]
     fn inexact_intermediates_require_an_explicit_rounding_boundary() {

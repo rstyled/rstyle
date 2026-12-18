@@ -30,7 +30,7 @@ mod unsafe_memory;
 use super::super::model::{DefinitionKind, Literal, Node, NodeKind, RefStatus, TypeKind};
 use super::facts::Facts;
 use crate::runtime_bounds::Arithmetic;
-use crate::runtime_bounds::contracts::{Contracts, ScalarProfile};
+use crate::runtime_bounds::contracts::ScalarProfile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -63,10 +63,7 @@ pub(super) enum Scalar {
 type Values<'a> = BTreeMap<&'a str, Scalar>;
 
 pub(super) fn known<'a>(facts: &Facts<'_, 'a>, arithmetic: Arithmetic) -> Values<'a> {
-    let (Some(profile), Ok(root)) = (
-        Contracts::embedded().scalar(facts.tables.language()),
-        facts.body.root(),
-    ) else {
+    let (Some(profile), Ok(root)) = (facts.tables.scalar_profile(), facts.body.root()) else {
         return Values::new();
     };
     if arithmetic != Arithmetic::Wrapping || !matches!(facts.pointer_bits, 8 | 16 | 32 | 64) {

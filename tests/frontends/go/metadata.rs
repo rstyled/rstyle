@@ -1,9 +1,8 @@
 //! Native control: run testdata/go-metadata.go with Go 1.27.2.
 //! Capture module example.org/metadata (Go 1.27) with rstyle-go cpg
 //! --source . --out <capture>, then compress its unit with zstd.
-mod go_support;
 
-use go_support::{Returns, capture, integer, returns};
+use super::support::{Returns, capture, integer, returns};
 use rstyle_core::cpg::bounds::ExactValue;
 use serde_json::{Value, json};
 use std::sync::LazyLock;

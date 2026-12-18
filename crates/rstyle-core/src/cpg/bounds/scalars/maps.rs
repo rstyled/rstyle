@@ -25,12 +25,12 @@ type Items = BTreeMap<Key, Scalar>;
 pub(super) type Maps = Vec<Items>;
 
 impl Key {
-    pub(super) fn of(v: Scalar) -> Option<Self> {
+    fn of(v: &Scalar, ignored_field: &str) -> Option<Self> {
         let mut remaining = super::storage::MAX_ITEMS;
-        Self::part(&v, &mut remaining)
+        Self::part(v, ignored_field, &mut remaining)
     }
 
-    fn part(v: &Scalar, remaining: &mut usize) -> Option<Self> {
+    fn part(v: &Scalar, ignored_field: &str, remaining: &mut usize) -> Option<Self> {
         *remaining = remaining.checked_sub(1)?;
         match v {
             Scalar::Int(n) => Some(Self::Int(*n)),
@@ -40,14 +40,14 @@ impl Key {
             // Any dynamic key's type must be canonicalized by map_key first.
             Scalar::Sequence(a) => Some(Self::Array(
                 a.iter()
-                    .map(|x| Self::part(x, remaining))
+                    .map(|x| Self::part(x, ignored_field, remaining))
                     .collect::<Option<_>>()?,
             )),
             Scalar::Record(fields) => Some(Self::Record(
                 fields
                     .iter()
-                    .filter(|(name, _)| name.as_str() != "_")
-                    .map(|(n, v)| Some((n.clone(), Self::part(v, remaining)?)))
+                    .filter(|(name, _)| name.as_str() != ignored_field)
+                    .map(|(n, v)| Some((n.clone(), Self::part(v, ignored_field, remaining)?)))
                     .collect::<Option<_>>()?,
             )),
             _ => None,
@@ -65,7 +65,7 @@ impl<'a> Walk<'_, '_, 'a> {
             return self.pointer_key(declared, v);
         }
         if declared.kind != TypeKind::Interface {
-            return Key::of(v);
+            return Key::of(&v, &self.profile.ignored_field);
         }
         self.dynamic_key(self.interface_value(declared, node, v)?)
     }
@@ -89,11 +89,11 @@ impl<'a> Walk<'_, '_, 'a> {
         let identity = if ty.definition.is_some() {
             ty.id.as_str()
         } else {
-            super::interfaces::primitive(ty)?
+            self.primitive_name(ty)?
         };
         Some(Key::Dynamic(
             identity.to_owned(),
-            Box::new(Key::of(pair.1)?),
+            Box::new(Key::of(&pair.1, &self.profile.ignored_field)?),
         ))
     }
 
@@ -106,7 +106,7 @@ impl<'a> Walk<'_, '_, 'a> {
                     .tables
                     .extension(&self.profile.address_layouts)?
                     .get(ty.target.as_deref()?)?;
-                // Go permits distinct zero-size objects to compare equal.
+                // Distinct zero-sized objects may share an address.
                 (layout.get("size")?.as_u64()? > 0).then_some(Key::HeapPointer(Some(i)))
             }
             _ => None,

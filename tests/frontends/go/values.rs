@@ -2,9 +2,8 @@
 //! testdata/go-values.go under Go 1.27.2. Rebuild the capture in module
 //! example.org/values (go 1.27) with rstyle-go cpg --source . --out <capture>,
 //! then compress the resulting unit with zstd.
-mod go_support;
 
-use go_support::{Returns, capture, integer, returns};
+use super::support::{Returns, capture, integer, returns};
 use rstyle_core::cpg::bounds::ExactValue;
 use serde_json::{Value, json};
 use std::sync::LazyLock;

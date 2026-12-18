@@ -1,8 +1,9 @@
-//! Go leaves many sibling operand evaluations unsequenced. Build the language
-//! partial order independently of the concrete order used by the emitted CFG.
+//! Derive a partial order for expressions with unsequenced sibling operands.
+//! The control-flow graph establishes reachability but may choose one of many valid orders.
 use super::Derived;
 use crate::cpg::model::{AccessMode, Function, Node, NodeKind, TypeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CommunicationRoles;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -18,11 +19,16 @@ pub struct EvaluationOrder {
 struct Context<'a, 'b> {
     body: &'b Body<'a>,
     tables: &'b Tables<'a>,
+    roles: &'b CommunicationRoles,
     reads: HashSet<&'a str>,
 }
 
+fn short_circuit(roles: &CommunicationRoles, op: &str) -> bool {
+    op == roles.logical_and || op == roles.logical_or
+}
+
 // Expression events and their transitive predecessor sets, capped at 48
-// interesting operations; larger expressions receive no partial summary.
+// interesting operations. Larger expressions receive no partial summary.
 struct Walk<'a, 'b, 'c> {
     ctx: &'c Context<'a, 'b>,
     reached: &'c HashSet<&'a str>,
@@ -33,24 +39,25 @@ struct Walk<'a, 'b, 'c> {
 
 impl<'a> Walk<'a, '_, '_> {
     fn event(&self, n: &Node, map_entry: bool) -> Option<(&'static str, bool)> {
+        let roles = self.ctx.roles;
         match n.kind {
-            NodeKind::Tuple if map_entry && n.original_kind == "KeyValueExpr" => {
+            NodeKind::Tuple if map_entry && n.original_kind == roles.map_entry => {
                 Some(("map_store", false))
             }
-            NodeKind::Call if n.original_kind == "CallExpr" => {
+            NodeKind::Call if n.original_kind == roles.call_expression => {
                 let constant = self
                     .ctx
                     .tables
-                    .extension("go:operand-modes")
+                    .extension(&roles.operand_modes)
                     .and_then(|m| m.get(&n.id))
                     .and_then(|v| v.get("constant"))
                     .and_then(|v| v.as_bool());
                 (constant != Some(true)).then_some(("call", true))
             }
             NodeKind::Operator => match n.operator.as_deref()? {
-                "go:receive" => Some(("receive", true)),
-                "and" | "or" => Some(("logical", true)),
-                "deref" => Some(("indirection", false)),
+                op if op == roles.receive => Some(("receive", true)),
+                op if short_circuit(roles, op) => Some(("logical", true)),
+                op if op == roles.dereference => Some(("indirection", false)),
                 _ => None,
             },
             NodeKind::IndexAccess => Some(("index", false)),
@@ -75,8 +82,10 @@ impl<'a> Walk<'a, '_, '_> {
                 .as_deref()
                 .and_then(|id| self.ctx.tables.ty(id).ok())
                 .is_some_and(|t| t.kind == TypeKind::Map);
-        let short =
-            n.kind == NodeKind::Operator && matches!(n.operator.as_deref(), Some("and" | "or"));
+        let short = n.kind == NodeKind::Operator
+            && n.operator
+                .as_deref()
+                .is_some_and(|op| short_circuit(self.ctx.roles, op));
         let mut predecessors = guard;
         for (i, c) in n.children.iter().enumerate() {
             let prior = if short && i == 1 { predecessors } else { guard };
@@ -149,20 +158,22 @@ fn root<'a>(body: &Body<'a>, n: &Node) -> Option<&'a Node> {
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
-    if tables.language() != "go"
-        || !f.nodes.iter().any(|n| {
-            matches!(
-                n.original_kind.as_str(),
-                "CallExpr" | "KeyValueExpr" | "UnaryExpr"
-            )
-        })
-    {
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    let roles = &profile.communication;
+    if !f.nodes.iter().any(|n| {
+        n.original_kind == roles.call_expression
+            || n.original_kind == roles.map_entry
+            || n.original_kind == roles.unary_expression
+    }) {
         return;
     }
     let Ok(body) = Body::new(f) else { return };
     let ctx = Context {
         body: &body,
         tables,
+        roles,
         reads: f
             .accesses
             .iter()

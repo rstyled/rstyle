@@ -1,8 +1,9 @@
-//! Describe when a reached Go communication completes and the source of a sent
+//! Describe when a reached communication completes and the source of a sent
 //! value. A channel's capacity alone does not determine its current occupancy.
-use super::{Derived, Flow};
-use crate::cpg::model::{AccessMode, Function, Node};
+use super::{Derived, Flow, channel_buffers};
+use crate::cpg::model::{AccessMode, Dispatch, Function, Node, Ref};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::CommunicationRoles;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -24,8 +25,21 @@ pub struct Communication {
     pub queued_value_source: Option<String>,
 }
 
+/// The first operand identifies the channel. Only sends supply a payload.
+pub(super) fn operands<'a>(
+    roles: &CommunicationRoles,
+    node: &'a Node,
+) -> Option<(&'a str, Option<&'a str>)> {
+    match (node.operator.as_deref()?, node.children.as_slice()) {
+        (op, [channel]) if op == roles.receive => Some((channel, None)),
+        (op, [channel, value]) if op == roles.send => Some((channel, Some(value))),
+        _ => None,
+    }
+}
+
 struct Frame<'a, 'b> {
     body: Body<'a>,
+    roles: &'b CommunicationRoles,
     types: &'b Value,
     reads: HashMap<&'a str, &'a str>,
 }
@@ -36,18 +50,20 @@ impl Frame<'_, '_> {
     }
 
     fn event(&self, n: &Node) -> Option<(bool, Communication)> {
-        let (send, ch, val) = match (n.operator.as_deref()?, &n.children[..]) {
-            ("go:receive", [ch]) => (false, ch, None),
-            ("go:send", [ch, val]) => (true, ch, Some(val.clone())),
-            _ => return None,
-        };
+        let (ch, val) = operands(self.roles, n)?;
+        let send = val.is_some();
         let ty = self.types.get(self.body.node(ch).ok()?.ty.as_deref()?)?;
         let dir = ty.get("direction")?.as_str()?;
-        if (send && dir == "receive") || (!send && dir == "send") {
+        let required = if send {
+            &self.roles.send_only
+        } else {
+            &self.roles.receive_only
+        };
+        if dir != self.roles.bidirectional && dir != required {
             return None;
         }
-        let fact = self.fact("go:channel-operands", &n.id);
-        let binding = self.reads.get(ch.as_str()).copied();
+        let fact = self.fact(&self.roles.channel_operands, &n.id);
+        let binding = self.reads.get(ch).copied();
         let saved = fact.filter(|f| f.get("binding").and_then(Value::as_str) == binding);
         let capacity = saved
             .and_then(|r| r.get("capacity"))
@@ -56,10 +72,10 @@ impl Frame<'_, '_> {
         Some((
             closed,
             Communication {
-                channel: ch.clone(),
+                channel: ch.to_owned(),
                 element: ty.get("element")?.as_str()?.into(),
                 operation: if send { "send" } else { "receive" }.into(),
-                sent_value: val,
+                sent_value: val.map(str::to_owned),
                 queued_value_source: None,
                 binding: binding.map(str::to_owned),
                 capacity,
@@ -78,7 +94,7 @@ impl Frame<'_, '_> {
         let (event, closed) = ch;
         let (graph, own) = flow;
         let availability = self
-            .fact("go:channel-availability", &n.id)
+            .fact(&self.roles.channel_availability, &n.id)
             .and_then(Value::as_str);
         if own.permanent_blocks.contains_key(&n.id)
             && graph
@@ -94,12 +110,12 @@ impl Frame<'_, '_> {
         if own
             .panic_paths
             .get(&n.id)
-            .is_some_and(|p| p.cause == "send_closed_channel")
+            .is_some_and(|p| p.cause == self.roles.closed_send_cause)
         {
             return "immediate_panic";
         }
-        if availability == Some("ready_buffered_send") && send {
-            return "immediate_buffered_send";
+        if availability == Some(self.roles.ready_buffered_send.as_str()) && send {
+            return channel_buffers::BUFFERED_SEND;
         }
         match (send, event.capacity) {
             (true, Some(0)) => "waiting_receiver_or_closed",
@@ -111,25 +127,25 @@ impl Frame<'_, '_> {
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
-    let Some(types) = tables.extension("go:channel-types") else {
+    let Some(profile) = tables.flow_profile() else {
         return;
     };
-    if !f
-        .nodes
-        .iter()
-        .any(|n| matches!(n.operator.as_deref(), Some("go:send" | "go:receive")))
-        && !f.refs.iter().any(|r| {
-            r.dispatch == Some(crate::cpg::model::Dispatch::Builtin)
-                && tables
-                    .named_definition(r.target.as_ref().and_then(|t| t.id.as_deref()))
-                    .is_some_and(|d| matches!(d.operation.as_deref(), Some("go:len" | "go:cap")))
-        })
+    let roles = &profile.communication;
+    let Some(types) = tables.extension(&roles.channel_types) else {
+        return;
+    };
+    if !f.nodes.iter().any(|n| operands(roles, n).is_some())
+        && !f
+            .refs
+            .iter()
+            .any(|r| observed_operation(tables, roles, r).is_some())
     {
         return;
     }
     let Ok(body) = Body::new(f) else { return };
     let frame = Frame {
         body,
+        roles,
         types,
         reads: f
             .accesses
@@ -147,7 +163,7 @@ pub(crate) fn attach(tables: &Tables<'_>, f: &Function, derived: &mut Derived) {
                 own.channel_observations.insert(n.id.clone(), row);
             }
         }
-        super::channel_buffers::attach(f, graph, own);
+        channel_buffers::attach(f, graph, own);
     });
 }
 
@@ -160,17 +176,28 @@ pub struct Observation {
     pub binding: Option<String>,
 }
 
-fn observations(tables: &Tables<'_>, frame: &Frame<'_, '_>, n: &Node) -> Option<Observation> {
-    let r = frame.body.reference(&n.id)?;
-    if r.dispatch != Some(crate::cpg::model::Dispatch::Builtin) {
+fn observed_operation<'a>(
+    tables: &Tables<'a>,
+    roles: &CommunicationRoles,
+    reference: &Ref,
+) -> Option<(&'a str, &'static str)> {
+    if reference.dispatch != Some(Dispatch::Builtin) {
         return None;
     }
-    let def = tables.named_definition(r.target.as_ref()?.id.as_deref())?;
-    let name = match def.operation.as_deref()? {
-        "go:len" => "current_buffered_count",
-        "go:cap" => "fixed_capacity",
-        _ => return None,
-    };
+    let def = tables.named_definition(reference.target.as_ref()?.id.as_deref())?;
+    let op = def.operation.as_deref()?;
+    if op == roles.length {
+        Some((op, "current_buffered_count"))
+    } else if op == roles.capacity {
+        Some((op, "fixed_capacity"))
+    } else {
+        None
+    }
+}
+
+fn observations(tables: &Tables<'_>, frame: &Frame<'_, '_>, n: &Node) -> Option<Observation> {
+    let r = frame.body.reference(&n.id)?;
+    let (operation, snapshot) = observed_operation(tables, frame.roles, r)?;
     let [_, channel] = n.children.as_slice() else {
         return None;
     };
@@ -179,8 +206,82 @@ fn observations(tables: &Tables<'_>, frame: &Frame<'_, '_>, n: &Node) -> Option<
         .get(frame.body.node(channel).ok()?.ty.as_deref()?)?;
     Some(Observation {
         channel: channel.clone(),
-        operation: def.operation.clone()?,
-        snapshot: name.into(),
+        operation: operation.into(),
+        snapshot: snapshot.into(),
         binding: frame.reads.get(channel.as_str()).map(|s| (*s).to_owned()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Communication, Derived, Tables, attach};
+    use crate::cpg::model::{Document, Unit};
+    use crate::cpg::test_captures::{FLOW, contract};
+    use crate::runtime_bounds::contracts::Contracts;
+
+    fn buffered(unit: &Unit, contracts: &Contracts) -> Vec<Communication> {
+        let tables = Tables::with_contracts(unit, contracts).unwrap();
+        let function = unit
+            .functions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| f.name == "buffered")
+            .unwrap();
+        let mut flow = Derived::default();
+        attach(&tables, function, &mut flow);
+        function
+            .nodes
+            .iter()
+            .filter_map(|n| flow.communications.remove(&n.id))
+            .collect()
+    }
+
+    #[test]
+    fn delivery_depends_on_the_registered_namespace_and_its_operator_roles() {
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(FLOW).unwrap()).unwrap();
+        let mut unit = doc.unit.unwrap();
+        let mut profile = contract();
+        unit.language.name = "pipe".into();
+        profile.insert("namespace".into(), unit.language.name.clone().into());
+        let roles = profile
+            .get_mut("flow")
+            .unwrap()
+            .get_mut("communication")
+            .unwrap()
+            .as_table_mut()
+            .unwrap();
+        let replacements = [("send", "pipe:put"), ("receive", "pipe:take")].map(|(role, token)| {
+            let old = roles.insert(role.into(), token.into()).unwrap();
+            (old.as_str().unwrap().to_owned(), token)
+        });
+        let contracts = Contracts::parse_all(&[&toml::to_string(&profile).unwrap()]).unwrap();
+        assert!(buffered(&unit, &contracts).is_empty());
+
+        // Change only the operation spelling. Node identities, accesses and flow are unchanged.
+        let function = unit
+            .functions
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f.name == "buffered")
+            .unwrap();
+        for op in function
+            .nodes
+            .iter_mut()
+            .filter_map(|n| n.operator.as_mut())
+        {
+            if let Some((_, token)) = replacements.iter().find(|(old, _)| old == op.as_str()) {
+                *op = (*token).into();
+            }
+        }
+        let ordered = buffered(&unit, &contracts);
+        assert_eq!(ordered.len(), 4);
+        for i in 0..2 {
+            assert!(ordered[i].sent_value.is_some());
+            assert_eq!(ordered[i + 2].queued_value_source, ordered[i].sent_value);
+        }
+        unit.language.name = "unregistered".into();
+        assert!(buffered(&unit, &contracts).is_empty());
+    }
 }

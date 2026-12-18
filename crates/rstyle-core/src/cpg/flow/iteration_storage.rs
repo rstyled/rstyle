@@ -4,6 +4,8 @@
 
 use super::{Flow, Tree, Vertex};
 use crate::cpg::model::{AccessMode, Capture, Function, NodeKind};
+use crate::cpg::tree::Tables;
+use crate::runtime_bounds::contracts::IterationRoles;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -66,11 +68,14 @@ impl StorageUse<'_> {
     }
 }
 
-fn bindings(function: &Function) -> Option<BTreeMap<&str, LoopBindings<'_>>> {
+fn bindings<'a>(
+    function: &'a Function,
+    roles: &IterationRoles,
+) -> Option<BTreeMap<&'a str, LoopBindings<'a>>> {
     let facts = function
         .extensions
         .as_ref()
-        .and_then(|e| e.get("go:iteration-bindings"))?;
+        .and_then(|e| e.get(&roles.iteration_bindings))?;
     BTreeMap::deserialize(facts).ok()
 }
 
@@ -110,7 +115,7 @@ impl PhaseFrame<'_, '_> {
     fn phase(
         &self,
         info: (&str, &str, &LoopBindings<'_>),
-        policy: &str,
+        copy_before_post: bool,
         natural: &HashSet<Vertex>,
     ) -> Option<IterationPhase> {
         let (owner, symbol, b) = info;
@@ -133,7 +138,7 @@ impl PhaseFrame<'_, '_> {
         let post = b
             .post_entry
             .and_then(|id| f.vertex(id))
-            .filter(|n| natural.contains(n) && policy == "copy_before_post");
+            .filter(|n| natural.contains(n) && copy_before_post);
         Some(IterationPhase {
             loop_node: owner.into(),
             symbol: symbol.into(),
@@ -177,11 +182,16 @@ fn backedges(flow: &Flow<'_>) -> HashMap<Vertex, Vec<Vertex>> {
 }
 
 pub(super) fn derive(
+    tables: &Tables<'_>,
     function: &Function,
     flow: &Flow<'_>,
     dom: &Tree,
 ) -> (Vec<IterationStorage>, Vec<IterationPhase>) {
-    let Some(facts) = bindings(function) else {
+    let Some(profile) = tables.flow_profile() else {
+        return (Vec::new(), Vec::new());
+    };
+    let roles = &profile.iteration;
+    let Some(facts) = bindings(function, roles) else {
         return (Vec::new(), Vec::new());
     };
     let tails = backedges(flow);
@@ -198,12 +208,12 @@ pub(super) fn derive(
             continue;
         };
         for (&symbol, &policy) in &fact.bindings {
-            phases.extend(frame.phase((loop_node, symbol, &fact), policy, &natural_loop));
-            let distinct = match policy {
-                "reuse" => false,
-                "copy_before_post" | "range_item" => true,
-                _ => continue,
-            };
+            let copy = policy == roles.copy_binding;
+            phases.extend(frame.phase((loop_node, symbol, &fact), copy, &natural_loop));
+            let distinct = copy || policy == roles.item_binding;
+            if !distinct && policy != roles.reuse_binding {
+                continue;
+            }
             out.extend(
                 sites
                     .iter()

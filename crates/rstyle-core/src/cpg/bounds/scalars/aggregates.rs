@@ -257,17 +257,17 @@ mod tests {
     use super::{NodeKind, Scalar};
     use serde_json::{Value, json};
 
-    const GO: &str = include_str!("../../testdata/scalars-go.cpg.json");
+    const SOURCE: &str = crate::cpg::test_captures::SCALARS;
 
     #[test]
     fn record_fields_must_exist_and_their_initializers_must_evaluate() {
-        with_walk(GO, "namedPtr", |walk| {
+        with_walk(SOURCE, "namedPtr", |walk| {
             let literal = node(walk, NodeKind::RecordConstruction, 0);
             assert!(matches!(walk.record(literal, 0), Some(Scalar::Record(_))));
             walk.remaining = 0;
             assert_eq!(walk.record(literal, 0), None);
         });
-        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let mut doc: Value = serde_json::from_str(SOURCE).unwrap();
         let point = doc["unit"]["types"]
             .as_array_mut()
             .unwrap()
@@ -284,7 +284,7 @@ mod tests {
     }
 
     fn point_literal(names: &[&str], members: &[&str]) -> Option<Scalar> {
-        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let mut doc: Value = serde_json::from_str(SOURCE).unwrap();
         let point = doc["unit"]["types"]
             .as_array_mut()
             .unwrap()
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_full_map_allows_replacement_but_rejects_growth_without_writing() {
-        with_walk(GO, "mapAlias", |walk| {
+        with_walk(SOURCE, "mapAlias", |walk| {
             for i in 0..2 {
                 walk.statement(node(walk, NodeKind::LocalDeclaration, i), 0)
                     .unwrap();

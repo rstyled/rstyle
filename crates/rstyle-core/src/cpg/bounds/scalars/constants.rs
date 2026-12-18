@@ -120,7 +120,7 @@ mod tests {
     use super::super::test_support::{node, with_capture, with_walk};
     use super::*;
 
-    const SCALARS: &str = include_str!("../../testdata/scalars-go.cpg.json");
+    const SCALARS: &str = crate::cpg::test_captures::SCALARS;
 
     #[test]
     fn a_literal_requires_a_known_kind_and_a_remaining_walk_budget() {
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn a_folded_complex_call_needs_a_resolved_builtin_and_constant_arguments() {
-        let capture = include_bytes!("../../../../tests/testdata/go-values.cpg.json.zst");
+        let capture = crate::cpg::test_captures::VALUES;
         with_capture(capture, "explicitComplex", |walk| {
             let call = node(walk, NodeKind::Call, 0);
             assert!(walk.constant_tree(call, 0));

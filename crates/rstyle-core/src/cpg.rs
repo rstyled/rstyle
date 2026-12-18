@@ -4,6 +4,10 @@
 //! This module derives the facts of the style rules, and the parameter details,
 //! signature shapes, mutated types and dependence graphs the pattern analyses read.
 
+#[cfg(test)]
+#[path = "../../../tests/frontends/captures.rs"]
+pub(crate) mod test_captures;
+
 pub mod bounds;
 mod comments;
 pub mod defects;

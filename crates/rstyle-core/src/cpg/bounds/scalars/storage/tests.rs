@@ -3,8 +3,8 @@ use super::super::test_support::{node, with_capture, with_walk};
 use super::*;
 use crate::cpg::model::Document;
 
-const SOURCE: &str = include_str!("../../../testdata/scalars-go.cpg.json");
-const STORAGE: &[u8] = include_bytes!("../../../../../tests/testdata/go-storage.cpg.json.zst");
+const SOURCE: &str = crate::cpg::test_captures::SCALARS;
+const STORAGE: &[u8] = crate::cpg::test_captures::STORAGE;
 
 #[test]
 fn zero_initialization_checks_depth_and_unique_field_names() {
@@ -115,10 +115,11 @@ fn missing_sequence_shape_or_non_list_slice_roles_are_not_defaults() {
     let ty = unit
         .types
         .iter_mut()
-        .find(|t| t.spelling == "[]int")
+        .find(|t| t.kind == TypeKind::Sequence && t.fixed == Some(false))
         .unwrap();
     ty.fixed = None;
-    let roles = unit.extensions.as_mut().unwrap()["go:slice-bounds"]
+    let roles = unit.extensions.as_mut().unwrap()
+        [&crate::cpg::test_captures::scalars().slice_bounds]
         .as_object_mut()
         .unwrap();
     for entry in roles.values_mut() {
@@ -138,13 +139,13 @@ fn invalid_element_types_prevent_spread_and_clear() {
     let types = &mut doc.unit.as_mut().unwrap().types;
     let unit = types
         .iter()
-        .find(|t| t.spelling == "()")
+        .find(|t| t.kind == TypeKind::Unit)
         .unwrap()
         .id
         .clone();
     for ty in types
         .iter_mut()
-        .filter(|t| matches!(t.spelling.as_str(), "[]int" | "[]byte"))
+        .filter(|t| t.kind == TypeKind::Sequence && t.fixed == Some(false))
     {
         ty.element = Some(unit.clone());
     }

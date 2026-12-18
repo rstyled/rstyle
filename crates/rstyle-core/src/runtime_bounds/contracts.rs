@@ -6,15 +6,21 @@
 //! The same files declare each operation's iteration and extent roles, so a frontend
 //! recognizes traversals by key instead of carrying its own method tables.
 mod allocation;
+mod call_roles;
+mod communication_roles;
 mod extension;
 mod invocation;
 mod iteration;
+mod iteration_roles;
 mod loops;
 mod ranges;
 mod state;
 
 pub use allocation::{Allocation, Storage};
+pub use call_roles::CallRoles;
+pub use communication_roles::CommunicationRoles;
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
+pub use iteration_roles::IterationRoles;
 pub use state::{StateArgument, StateCallbackFree};
 
 pub use extension::{Control, Extension, Implicit};
@@ -86,6 +92,7 @@ struct File {
     schema: String,
     namespace: String,
     scalar: Option<ScalarProfile>,
+    flow: Option<FlowProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -137,6 +144,11 @@ pub struct ScalarProfile {
     pub exact_integer_types: Vec<String>,
     pub slice_expression: String,
     pub slice_bounds: String,
+    /// Lower, upper and capacity operands, in the order they may occur.
+    pub slice_roles: [String; 3],
+    pub ignored_field: String,
+    pub channel_directions: Vec<String>,
+    pub type_parameter_binding: String,
     pub capacity: String,
     pub make: String,
     pub new_variable: String,
@@ -176,6 +188,8 @@ pub struct ScalarProfile {
     pub spread_arguments: String,
     pub counted_loop_header: String,
     pub named_results: String,
+    pub lexical_bindings: String,
+    pub primitive_aliases: BTreeMap<String, String>,
     pub nil: String,
     pub minimum: String,
     pub maximum: String,
@@ -192,6 +206,19 @@ pub struct ReflectionProfile {
     pub struct_field: String,
     pub struct_tag: String,
     pub tags: String,
+    pub tag_member: String,
+}
+
+/// Trusted roles for the optional extended flow analyses. The capture supplies
+/// evidence, never which interpretation of that evidence to use.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowProfile {
+    pub calls: CallRoles,
+    pub iteration: IterationRoles,
+    pub communication: CommunicationRoles,
+    pub permanent_blocks: String,
+    pub blocking_reasons: Vec<String>,
 }
 
 /// Contracts by namespaced operation key.
@@ -199,6 +226,7 @@ pub struct ReflectionProfile {
 pub struct Contracts {
     operations: BTreeMap<String, Contract>,
     scalar: BTreeMap<String, ScalarProfile>,
+    flow: BTreeMap<String, FlowProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -246,6 +274,10 @@ impl Contracts {
         self.scalar.get(namespace)
     }
 
+    pub fn flow(&self, namespace: &str) -> Option<&FlowProfile> {
+        self.flow.get(namespace)
+    }
+
     /// The contracts compiled into the engine.
     pub fn embedded() -> &'static Self {
         static CONTRACTS: OnceLock<Contracts> = OnceLock::new();
@@ -290,6 +322,14 @@ impl Contracts {
                 .is_some()
         {
             return Err(format!("Duplicate scalar semantics for {namespace}"));
+        }
+        if let Some(profile) = &file.flow
+            && self
+                .flow
+                .insert(namespace.into(), profile.clone())
+                .is_some()
+        {
+            return Err(format!("Duplicate flow semantics for {namespace}"));
         }
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {
@@ -487,7 +527,7 @@ impl Contracts {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty()
+        self.operations.is_empty() && self.scalar.is_empty() && self.flow.is_empty()
     }
 }
 
@@ -500,10 +540,24 @@ mod tests {
     }
 
     #[test]
-    fn scalar_semantics_must_be_unique_per_language() {
-        let go = include_str!("contracts/go.toml");
-        let error = Contracts::parse_all(&[go, go]).unwrap_err();
-        assert_eq!(error, "Duplicate scalar semantics for go");
+    fn semantics_require_an_unambiguous_contract() {
+        let profiles = EMBEDDED
+            .iter()
+            .find(|text| text.contains("[scalar]"))
+            .unwrap();
+        let mut data: toml::Table = toml::from_str(profiles).unwrap();
+        for role in ["scalar", "flow"] {
+            let profile = file(
+                &toml::to_string(&toml::Table::from_iter([(
+                    role.to_owned(),
+                    data.remove(role).unwrap(),
+                )]))
+                .unwrap(),
+            );
+            assert!(!Contracts::parse_all(&[&profile]).unwrap().is_empty());
+            let error = Contracts::parse_all(&[&profile, &profile]).unwrap_err();
+            assert_eq!(error, format!("Duplicate {role} semantics for t"));
+        }
     }
 
     #[test]

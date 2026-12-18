@@ -426,7 +426,7 @@ fn flow_of(
         super::flow::attach_type_switches(tables, function, &mut derived);
         super::flow::attach_range_items(tables, function, &mut derived);
         super::flow::attach_iterator_calls(tables, function, &mut derived);
-        super::flow::attach_go_frames(tables, function, &mut derived);
+        super::flow::attach_call_frames(tables, function, &mut derived);
         super::flow::attach_output(tables, function, &mut derived);
         super::flow::attach_call_returns(tables, function, &mut derived);
         super::flow::attach_package_readiness(tables, function, &mut derived);
@@ -434,7 +434,7 @@ fn flow_of(
         super::flow::attach_aggregate_equality(tables, function, &mut derived);
         super::flow::attach_generic_equality(tables, function, &mut derived);
         super::flow::attach_channels(tables, function, &mut derived);
-        super::flow::attach_select_cases(function, &mut derived);
+        super::flow::attach_select_cases(tables, function, &mut derived);
         super::flow::attach_evaluation_order(tables, function, &mut derived);
         derived
     })

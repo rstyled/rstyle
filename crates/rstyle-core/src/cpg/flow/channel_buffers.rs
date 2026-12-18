@@ -4,6 +4,8 @@ use super::{Derived, Flow, Vertex, channels::Communication};
 use crate::cpg::model::{AccessMode, Function};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub(super) const BUFFERED_SEND: &str = "immediate_buffered_send";
+
 fn private<'a>(f: &'a Function, own: &Derived) -> HashMap<&'a str, VecDeque<String>> {
     let reads: HashSet<&str> = own
         .communications
@@ -65,7 +67,7 @@ fn complete(row: &mut Communication, queues: &mut HashMap<&str, VecDeque<String>
         if queue.len() as u64 >= capacity {
             return false;
         }
-        row.completion = "immediate_buffered_send".into();
+        row.completion = BUFFERED_SEND.into();
         queue.push_back(value.clone());
     } else if let Some(value) = queue.pop_front() {
         row.completion = "immediate_buffered_receive".into();

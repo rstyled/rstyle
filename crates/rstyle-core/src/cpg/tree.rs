@@ -4,6 +4,7 @@ use super::model::{
     Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Ref, Spread,
     Symbol, Type, TypeKind, Unit,
 };
+use crate::runtime_bounds::contracts::{Contracts, FlowProfile, ScalarProfile};
 use crate::wording::Wording;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -15,12 +16,18 @@ pub struct Tables<'a> {
     wording: Wording,
     /// The unit's language, the namespace of its contracts.
     language: &'a str,
+    flow_profile: Option<&'a FlowProfile>,
+    scalar_profile: Option<&'a ScalarProfile>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
 
 impl<'a> Tables<'a> {
     pub fn new(unit: &'a Unit) -> Result<Self, String> {
+        Self::with_contracts(unit, Contracts::embedded())
+    }
+
+    pub(crate) fn with_contracts(unit: &'a Unit, contracts: &'a Contracts) -> Result<Self, String> {
         let mut functions = BTreeMap::new();
         for function in unit.functions.as_deref().unwrap_or_default() {
             // More than one body for a definition (e.g. specialization) is ambiguous.
@@ -35,6 +42,8 @@ impl<'a> Tables<'a> {
             unbounded_integers: unit.semantics.integer_overflow == "unbounded",
             wording: Wording::of(&unit.language.name),
             language: &unit.language.name,
+            flow_profile: contracts.flow(&unit.language.name),
+            scalar_profile: contracts.scalar(&unit.language.name),
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -43,6 +52,14 @@ impl<'a> Tables<'a> {
     /// The unit's language, such as `cxx`, which keys its contracts.
     pub fn language(&self) -> &'a str {
         self.language
+    }
+
+    pub(crate) fn flow_profile(&self) -> Option<&'a FlowProfile> {
+        self.flow_profile
+    }
+
+    pub(crate) fn scalar_profile(&self) -> Option<&'a ScalarProfile> {
+        self.scalar_profile
     }
 
     /// The unique body of a resolved definition in this unit.

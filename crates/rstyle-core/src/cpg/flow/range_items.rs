@@ -1,10 +1,11 @@
-//! Bounded value transport from a fresh Go range operand to its iteration
+//! Bounded value transport from a fresh range operand to its iteration
 //! positions. The items describe what a continuing loop can consume, independently
 //! of an early break. Mutable or unknown backing storage has no concrete listing.
 
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{Function, Literal, Node, NodeKind, Type, TypeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::{FlowProfile, IterationRoles};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,18 +42,48 @@ impl<'a> RangeSite<'a> {
     }
 }
 
-struct Range<'a> {
-    tables: &'a Tables<'a>,
-    body: &'a Body<'a>,
+pub(super) fn heads<'a>(function: &'a Function, roles: &IterationRoles) -> Vec<&'a Node> {
+    function
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::For && n.original_kind == roles.range_statement)
+        .collect()
+}
+
+pub(super) struct RangeContext<'a> {
+    pub(super) tables: &'a Tables<'a>,
+    pub(super) body: &'a Body<'a>,
+    pub(super) profile: &'a FlowProfile,
     values: BTreeMap<&'a str, &'a Literal>,
 }
 
-impl Range<'_> {
+impl<'a> RangeContext<'a> {
+    fn new(tables: &'a Tables<'a>, body: &'a Body<'a>, profile: &'a FlowProfile) -> Self {
+        let function = body.function;
+        let mut values: BTreeMap<_, _> = function
+            .nodes
+            .iter()
+            .filter_map(|n| Some((n.id.as_str(), n.value.as_ref()?)))
+            .collect();
+        values.extend(
+            function
+                .values
+                .iter()
+                .filter_map(|v| Some((v.node.as_deref()?, &v.value))),
+        );
+        Self {
+            tables,
+            body,
+            profile,
+            values,
+        }
+    }
+
     fn literal(&self, n: &Node) -> Option<&Literal> {
         self.values.get(n.id.as_str()).copied()
     }
 
-    fn nil(&self, n: &Node) -> bool {
+    fn is_null(&self, n: &Node) -> bool {
         let operand = if n.kind == NodeKind::Cast && n.children.len() == 1 {
             self.body.node(&n.children[0]).ok()
         } else {
@@ -64,9 +95,10 @@ impl Range<'_> {
             .reference(&operand.id)
             .and_then(|r| r.target.as_ref())
             .and_then(|t| t.id.as_deref());
+        let operation = self.profile.iteration.null_operation.as_str();
         self.tables
             .named_definition(target)
-            .is_some_and(|d| d.standard && d.name == "nil")
+            .is_some_and(|d| d.standard && d.operation.as_deref() == Some(operation))
     }
 
     fn integer(&self, n: &Node) -> Option<Vec<Vec<String>>> {
@@ -91,7 +123,7 @@ impl Range<'_> {
         }
         let hex = self
             .tables
-            .extension("go:exact-constants")?
+            .extension(&self.profile.iteration.byte_constants)?
             .get(&n.id)?
             .get("bytes")?
             .as_str()?;
@@ -109,7 +141,7 @@ impl Range<'_> {
         let mut at = 0;
         let mut out = Vec::new();
         while at < data.len() && out.len() < ITEM_LIMIT {
-            let (ch, width) = rune(&data[at..]);
+            let (ch, width) = decode_utf8(&data[at..]);
             out.push(vec![at.to_string(), u32::from(ch).to_string()]);
             at += width;
         }
@@ -117,7 +149,7 @@ impl Range<'_> {
     }
 
     fn positions(&self, n: &Node, ty: &Type) -> Option<Vec<Vec<String>>> {
-        if ty.fixed == Some(false) && self.nil(n) {
+        if ty.fixed == Some(false) && self.is_null(n) {
             return Some(Vec::new());
         }
         let owner = if n.kind == NodeKind::Reference {
@@ -147,7 +179,7 @@ impl Range<'_> {
     }
 
     fn entries(&self, n: &Node) -> Option<Vec<Vec<String>>> {
-        if self.nil(n) {
+        if self.is_null(n) {
             return Some(Vec::new());
         }
         if n.kind != NodeKind::Array || n.children.len() > ITEM_LIMIT {
@@ -187,9 +219,17 @@ impl Range<'_> {
             .get(1)
             .and_then(|id| self.body.node(id).ok());
         matches!(binding.kind, NodeKind::Tuple | NodeKind::PatternTuple)
-            && second.is_some_and(|n| {
-                n.kind != NodeKind::PatternWildcard && n.original_kind != "Ident.blank"
-            })
+            && second.is_some_and(|n| n.kind != NodeKind::PatternWildcard)
+    }
+
+    fn received_type(&self, ty: &Type) -> Option<String> {
+        let roles = &self.profile.communication;
+        let ch = self.tables.extension(&roles.channel_types)?.get(&ty.id)?;
+        let direction = ch["direction"].as_str()?;
+        if direction != roles.receive_only && direction != roles.bidirectional {
+            return None;
+        }
+        self.type_name(ch["element"].as_str())
     }
 
     fn result(&self, site: &RangeSite<'_>) -> Option<RangeItems> {
@@ -201,16 +241,20 @@ impl Range<'_> {
                 return None;
             }
         }
+        let roles = &self.profile.iteration;
         let (order, components, items) = match ty.kind {
             TypeKind::Integer => ("ascending", vec![ty.spelling.clone()], self.integer(n)),
             TypeKind::String => (
                 "byte_offset",
-                vec!["int".into(), "rune".into()],
+                vec![roles.index_type.clone(), roles.code_point_type.clone()],
                 self.strings(n),
             ),
             TypeKind::Sequence => (
                 "ascending",
-                vec!["int".into(), self.type_name(ty.element.as_deref())?],
+                vec![
+                    roles.index_type.clone(),
+                    self.type_name(ty.element.as_deref())?,
+                ],
                 self.positions(n, ty),
             ),
             TypeKind::Map => (
@@ -222,15 +266,8 @@ impl Range<'_> {
                 self.entries(n),
             ),
             _ => {
-                let ch = self.tables.extension("go:channel-types")?.get(&ty.id)?;
-                if ch["direction"].as_str() == Some("send") {
-                    return None;
-                }
-                (
-                    "receive",
-                    vec![self.type_name(ch["element"].as_str())?],
-                    None,
-                )
+                let element = self.received_type(ty)?;
+                ("receive", vec![element], None)
             }
         };
         Some(RangeItems {
@@ -243,7 +280,7 @@ impl Range<'_> {
     }
 }
 
-fn rune(data: &[u8]) -> (char, usize) {
+fn decode_utf8(data: &[u8]) -> (char, usize) {
     let width = match data[0] {
         0..=127 => 1,
         0xc2..=0xdf => 2,
@@ -258,39 +295,19 @@ fn rune(data: &[u8]) -> (char, usize) {
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Derived) {
-    if tables.language() != "go"
-        || !function
-            .nodes
-            .iter()
-            .any(|n| n.original_kind == "RangeStmt")
-    {
+    let Some(profile) = tables.flow_profile() else {
+        return;
+    };
+    let heads = heads(function, &profile.iteration);
+    if heads.is_empty() {
         return;
     }
     let Ok(body) = Body::new(function) else {
         return;
     };
-    let mut values: BTreeMap<_, _> = function
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.id.as_str(), n.value.as_ref()?)))
-        .collect();
-    values.extend(
-        function
-            .values
-            .iter()
-            .filter_map(|v| Some((v.node.as_deref()?, &v.value))),
-    );
-    let ranges = Range {
-        tables,
-        body: &body,
-        values,
-    };
+    let ranges = RangeContext::new(tables, &body, profile);
     super::each_reached(function, derived, |graph, reached, own| {
-        for head in function
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::For && n.original_kind == "RangeStmt")
-        {
+        for head in &heads {
             if !reached.contains(head.id.as_str()) {
                 continue;
             }
@@ -299,7 +316,7 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
             };
             if let Some(mut result) = ranges.result(&site) {
                 if result.order == "unspecified" {
-                    result.map_updates = super::map_updates::derive(&body, tables, graph, &site);
+                    result.map_updates = super::map_updates::derive(&ranges, graph, &site);
                 }
                 own.range_items.insert(head.id.clone(), result);
             }
@@ -314,9 +331,8 @@ mod tests {
 
     #[test]
     fn a_map_range_requires_both_operands_and_a_vertex_in_the_current_graph() {
-        let capture = include_bytes!("../../../tests/testdata/go-flow.cpg.json.zst");
-        let doc: Document =
-            serde_json::from_slice(&zstd::decode_all(&capture[..]).unwrap()).unwrap();
+        let capture = crate::cpg::test_captures::FLOW;
+        let doc: Document = serde_json::from_slice(&zstd::decode_all(capture).unwrap()).unwrap();
         let unit = doc.unit.as_ref().unwrap();
         let functions = unit.functions.as_ref().unwrap();
         let function = functions.iter().find(|f| f.name == "updates").unwrap();
@@ -325,12 +341,13 @@ mod tests {
         let head = function
             .nodes
             .iter()
-            .find(|n| n.original_kind == "RangeStmt")
+            .find(|n| n.kind == NodeKind::For)
             .unwrap();
         let site = RangeSite::at(&graph, &body, head).unwrap();
         let tables = Tables::new(unit).unwrap();
+        let ranges = RangeContext::new(&tables, &body, tables.flow_profile().unwrap());
         assert_eq!(
-            super::super::map_updates::derive(&body, &tables, &graph, &site).len(),
+            super::super::map_updates::derive(&ranges, &graph, &site).len(),
             2
         );
         let other = functions.iter().find(|f| f.name == "ranges").unwrap();

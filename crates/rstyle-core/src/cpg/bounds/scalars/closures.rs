@@ -215,11 +215,11 @@ mod tests {
     use super::{Closure, NodeKind, Scalar};
     use serde_json::Value;
 
-    const GO: &str = include_str!("../../testdata/closure-frames-go.cpg.json");
+    const SOURCE: &str = crate::cpg::test_captures::CLOSURE_FRAMES;
 
     #[test]
     fn a_closure_needs_its_own_frame_and_a_valid_literal_within_the_depth_limit() {
-        with_walk(GO, "late", |walk| {
+        with_walk(SOURCE, "late", |walk| {
             walk.statement(node(walk, NodeKind::LocalDeclaration, 0), 0)
                 .unwrap();
             let literal = node(walk, NodeKind::Closure, 0);
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_named_result_cannot_be_bound_to_the_function_variable() {
-        let mut doc: Value = serde_json::from_str(GO).unwrap();
+        let mut doc: Value = serde_json::from_str(SOURCE).unwrap();
         let named = doc["unit"]["functions"]
             .as_array_mut()
             .unwrap()
@@ -263,7 +263,7 @@ mod tests {
             .find(|s| s["name"] == "f")
             .unwrap()["id"]
             .clone();
-        let slots = named["extensions"]["go:named-results"]
+        let slots = named["extensions"][&crate::cpg::test_captures::scalars().named_results]
             .as_object_mut()
             .unwrap()
             .values_mut()

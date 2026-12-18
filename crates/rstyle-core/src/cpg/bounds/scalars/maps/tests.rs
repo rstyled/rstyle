@@ -3,9 +3,9 @@ use super::super::test_support::{node, with_capture, with_walk};
 use super::*;
 use crate::cpg::model::Document;
 
-const SOURCE: &str = include_str!("../../../testdata/scalars-go.cpg.json");
-const VALUES: &[u8] = include_bytes!("../../../../../tests/testdata/go-values.cpg.json.zst");
-const METADATA: &[u8] = include_bytes!("../../../../../tests/testdata/go-metadata.cpg.json.zst");
+const SOURCE: &str = crate::cpg::test_captures::SCALARS;
+const VALUES: &[u8] = crate::cpg::test_captures::VALUES;
+const METADATA: &[u8] = crate::cpg::test_captures::METADATA;
 
 #[test]
 fn map_limit_preserves_existing_slots_and_the_walk_budget() {
@@ -106,4 +106,20 @@ fn inconsistent_lookup_and_tuple_evidence_cannot_bind_a_partial_result() {
         assert_eq!(w.map_bindings(tuple, access, 0), None);
         assert_eq!(w.locals.len(), 1);
     });
+}
+
+#[test]
+fn nested_map_keys_omit_only_the_configured_record_member() {
+    let record = Scalar::Record(
+        BTreeMap::from([
+            ("discard".into(), Scalar::Int(9)),
+            ("retain".into(), Scalar::Int(4)),
+        ])
+        .into(),
+    );
+    let array = Scalar::Sequence([record].into());
+    for (ignored, kept, value) in [("discard", "retain", 4), ("retain", "discard", 9)] {
+        let key = Key::Record(vec![(kept.into(), Key::Int(value))]);
+        assert_eq!(Key::of(&array, ignored), Some(Key::Array(vec![key])));
+    }
 }

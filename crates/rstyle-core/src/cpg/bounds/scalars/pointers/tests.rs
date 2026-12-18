@@ -3,7 +3,7 @@ use super::super::test_support::{node, with_walk};
 use super::*;
 use crate::cpg::model::Document;
 
-const SOURCE: &str = include_str!("../../../testdata/scalars-go.cpg.json");
+const SOURCE: &str = crate::cpg::test_captures::SCALARS;
 
 #[test]
 fn heap_limit_does_not_alias_a_live_pointer() {

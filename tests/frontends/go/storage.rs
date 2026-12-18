@@ -1,9 +1,8 @@
 //! The expected values come from running testdata/go-storage.go with Go 1.27.2.
 //! To refresh, put that file in module example.org/storage (go 1.27), run
 //! rstyle-go cpg --source . --out <capture>, then compress the unit with zstd.
-mod go_support;
 
-use go_support::{Returns, capture, integer, returns};
+use super::support::{Returns, capture, integer, returns};
 use rstyle_core::cpg::bounds::ExactValue;
 use serde_json::{Value, json};
 use std::sync::LazyLock;

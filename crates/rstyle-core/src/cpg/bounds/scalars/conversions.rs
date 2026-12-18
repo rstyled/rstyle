@@ -9,7 +9,7 @@ fn rune(n: i128) -> char {
         .unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
-/// Go's decoder advances one byte on any malformed encoding, including a truncated prefix.
+/// The decoder advances one byte on any malformed encoding, including a truncated prefix.
 fn runes(mut bytes: &[u8]) -> Option<Vec<Scalar>> {
     let mut result = Vec::new();
     while let Some(&first) = bytes.first() {
@@ -233,7 +233,7 @@ mod tests {
     use super::super::NodeKind;
     use super::super::test_support::{node, with_walk};
     use super::*;
-    const SCALARS: &str = include_str!("../../testdata/scalars-go.cpg.json");
+    const SCALARS: &str = crate::cpg::test_captures::SCALARS;
 
     #[test]
     fn malformed_unicode_advances_one_byte_at_a_time() {

@@ -4,7 +4,7 @@ use rstyle_core::cpg::{bounds::ExactValue, layout, model::NodeKind, records};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../src/cpg/testdata/scalars-go.cpg.json")).unwrap()
+    serde_json::from_str(include_str!("testdata/scalars-go.cpg.json")).unwrap()
 }
 
 fn result(json: Value) -> std::collections::BTreeMap<String, Option<ExactValue>> {
@@ -86,7 +86,7 @@ fn a_field_bound_to_the_wrong_pointer_target_cannot_produce_a_value() {
 }
 
 fn methods() -> Value {
-    serde_json::from_str(include_str!("../src/cpg/testdata/methods-go.cpg.json")).unwrap()
+    serde_json::from_str(include_str!("testdata/methods-go.cpg.json")).unwrap()
 }
 
 #[test]
@@ -125,12 +125,8 @@ fn a_missing_dynamic_method_target_cannot_select_a_body() {
 
 #[test]
 fn array_pointer_writes_map_key_types_and_channel_termination_are_preserved() {
-    let values = result(
-        serde_json::from_str(include_str!(
-            "../src/cpg/testdata/array-channel-go.cpg.json"
-        ))
-        .unwrap(),
-    );
+    let values =
+        result(serde_json::from_str(include_str!("testdata/array-channel-go.cpg.json")).unwrap());
     for (name, n) in [("arrayView", 676), ("mapKeys", 239), ("drained", 37)] {
         assert_eq!(
             values[name],
@@ -145,10 +141,7 @@ fn array_pointer_writes_map_key_types_and_channel_termination_are_preserved() {
 }
 
 fn memory_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../src/cpg/testdata/unsafe-memory-go.cpg.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("testdata/unsafe-memory-go.cpg.json")).unwrap()
 }
 
 #[test]
@@ -220,12 +213,8 @@ fn instantiated_widths_variadic_storage_and_multi_value_arguments_reach_the_call
 
 #[test]
 fn sequenced_pointer_calls_preserve_aliases_and_loop_posts_follow_the_body() {
-    let values = result(
-        serde_json::from_str(include_str!(
-            "../src/cpg/testdata/pointer-frames-go.cpg.json"
-        ))
-        .unwrap(),
-    );
+    let values =
+        result(serde_json::from_str(include_str!("testdata/pointer-frames-go.cpg.json")).unwrap());
     for (name, n) in [
         ("captured", 48),
         ("expression", 29),
@@ -247,10 +236,7 @@ fn sequenced_pointer_calls_preserve_aliases_and_loop_posts_follow_the_body() {
 }
 
 fn numeric_records() -> Value {
-    serde_json::from_str(include_str!(
-        "../src/cpg/testdata/go-numeric-records.cpg.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("testdata/go-numeric-records.cpg.json")).unwrap()
 }
 
 #[test]
@@ -318,10 +304,7 @@ fn closure_activations_and_sequenced_mutations_preserve_shared_storage() {
 }
 
 fn method_instances() -> Value {
-    serde_json::from_str(include_str!(
-        "../src/cpg/testdata/method-instances-go.cpg.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("testdata/method-instances-go.cpg.json")).unwrap()
 }
 
 #[test]
@@ -447,14 +430,11 @@ fn method_instance_cannot_reuse_the_receiver_parameter_or_an_unrelated_type_para
 }
 
 fn frames() -> Value {
-    serde_json::from_str(include_str!("../src/cpg/testdata/frames-go.cpg.json")).unwrap()
+    serde_json::from_str(include_str!("testdata/frames-go.cpg.json")).unwrap()
 }
 
 fn closures() -> Value {
-    serde_json::from_str(include_str!(
-        "../src/cpg/testdata/closure-frames-go.cpg.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("testdata/closure-frames-go.cpg.json")).unwrap()
 }
 
 fn function<'a>(doc: &'a mut Value, name: &str) -> &'a mut Value {

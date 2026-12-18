@@ -193,7 +193,7 @@ impl<'a> Walk<'_, '_, 'a> {
         }
         let declared = self.facts.type_of(result)?;
         // Named result variables can give the call and declaration distinct tuple IDs.
-        // A tuple has no independent Go type identity beyond its ordered elements.
+        // A tuple has no independent type identity beyond its ordered elements.
         Some(
             ty.kind == TypeKind::Tuple
                 && declared.kind == TypeKind::Tuple
@@ -326,7 +326,7 @@ mod tests {
     use super::{NodeKind, Scalar};
     use serde_json::{Value, json};
 
-    const METHODS: &str = include_str!("../../testdata/methods-go.cpg.json");
+    const METHODS: &str = crate::cpg::test_captures::METHODS;
 
     #[test]
     fn dispatch_needs_a_method_on_the_declared_interface_and_a_valid_call_shape() {
@@ -396,7 +396,8 @@ mod tests {
             .unwrap();
         selection["status"] = json!("unresolved");
         let receiver = bound["symbols"][0]["type"].as_str().unwrap().to_owned();
-        doc["unit"]["extensions"]["go:method-targets"][receiver]["Get"] = json!("missing");
+        doc["unit"]["extensions"][&crate::cpg::test_captures::scalars().method_targets][receiver]
+            ["Get"] = json!("missing");
         let source = doc.to_string();
         with_walk(&source, "bound", |walk| {
             assert_eq!(

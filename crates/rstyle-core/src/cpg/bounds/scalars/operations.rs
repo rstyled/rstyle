@@ -120,12 +120,11 @@ fn integers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime_bounds::contracts::Contracts;
     use Scalar::Int;
 
     fn op(key: &str, (left, right): (i128, i128), ty: Integer, runtime: bool) -> Option<Scalar> {
         apply(
-            Contracts::embedded().scalar("go").unwrap(),
+            crate::cpg::test_captures::scalars(),
             key,
             (Int(left), Some(Int(right))),
             (Some(ty), runtime),
@@ -178,7 +177,7 @@ mod tests {
 
     fn eval(key: &str, a: Scalar, b: Option<Scalar>) -> Option<Scalar> {
         apply(
-            Contracts::embedded().scalar("go").unwrap(),
+            crate::cpg::test_captures::scalars(),
             key,
             (a, b),
             (None, true),
@@ -247,7 +246,7 @@ mod tests {
 
     #[test]
     fn runtime_integer_operations_respect_width_and_sign() {
-        let profile = Contracts::embedded().scalar("go").unwrap();
+        let profile = crate::cpg::test_captures::scalars();
         let byte = Integer::unsigned(8);
         assert_eq!(
             apply(profile, "bit_not", (Int(3), None), (Some(byte), true)),

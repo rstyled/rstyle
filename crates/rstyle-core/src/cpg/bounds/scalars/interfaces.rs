@@ -3,34 +3,38 @@
 use super::{Node, Scalar, TypeKind, Walk};
 use crate::cpg::model::Type;
 
-pub(super) fn primitive(ty: &Type) -> Option<&str> {
-    if ty.definition.is_some()
-        || !matches!(
-            ty.kind,
-            TypeKind::Integer | TypeKind::Float | TypeKind::Bool | TypeKind::String
+impl Walk<'_, '_, '_> {
+    pub(super) fn primitive_name<'t>(&'t self, ty: &'t Type) -> Option<&'t str> {
+        if ty.definition.is_some()
+            || !matches!(
+                ty.kind,
+                TypeKind::Integer | TypeKind::Float | TypeKind::Bool | TypeKind::String
+            )
+        {
+            return None;
+        }
+        Some(
+            self.profile
+                .primitive_aliases
+                .get(&ty.spelling)
+                .unwrap_or(&ty.spelling)
+                .as_str(),
         )
-    {
-        return None;
     }
-    Some(match ty.spelling.as_str() {
-        "byte" => "uint8",
-        "rune" => "int32",
-        other => other,
-    })
-}
 
-fn same_type(a: &Type, b: &Type) -> Option<bool> {
-    if a.id == b.id {
-        return Some(true);
+    fn same_type(&self, a: &Type, b: &Type) -> Option<bool> {
+        if a.id == b.id {
+            return Some(true);
+        }
+        if a.kind != b.kind || a.definition != b.definition {
+            return Some(false);
+        }
+        if a.definition.is_some() {
+            // One named generic definition may have multiple instantiations.
+            return None;
+        }
+        Some(self.primitive_name(a)? == self.primitive_name(b)?)
     }
-    if a.kind != b.kind || a.definition != b.definition {
-        return Some(false);
-    }
-    if a.definition.is_some() {
-        // One named generic definition may have multiple instantiations.
-        return None;
-    }
-    Some(primitive(a)? == primitive(b)?)
 }
 
 impl<'a> Walk<'_, '_, 'a> {
@@ -61,7 +65,7 @@ impl<'a> Walk<'_, '_, 'a> {
             return Some(true);
         }
         // Predeclared scalar types have no methods.
-        if primitive(dynamic).is_some() {
+        if self.primitive_name(dynamic).is_some() {
             return Some(false);
         }
         let got = self
@@ -121,7 +125,7 @@ impl<'a> Walk<'_, '_, 'a> {
                 if self.implements(from, to)? {
                     return Some((Scalar::Interface(Some(pair)), true));
                 }
-            } else if same_type(from, to)? {
+            } else if self.same_type(from, to)? {
                 return Some((pair.1, true));
             }
         }
@@ -197,7 +201,8 @@ impl<'a> Walk<'_, '_, 'a> {
                 true
             }
             (Record(a), Record(b)) => {
-                for f in ty.fields.as_ref()?.iter().filter(|f| f.name != "_") {
+                let ignored = self.profile.ignored_field.as_str();
+                for f in ty.fields.as_ref()?.iter().filter(|f| f.name != ignored) {
                     if !self.equal_objects(
                         (a.get(&f.name)?, b.get(&f.name)?),
                         self.facts.type_of(&f.ty)?,
@@ -212,7 +217,7 @@ impl<'a> Walk<'_, '_, 'a> {
             (Interface(_), Interface(None)) => false,
             (Interface(Some(a)), Interface(Some(b))) => {
                 let at = self.facts.type_of(&a.0)?;
-                same_type(at, self.facts.type_of(&b.0)?)?
+                self.same_type(at, self.facts.type_of(&b.0)?)?
                     && self.equal_objects((&a.1, &b.1), at, depth + 1)?
             }
             _ => return None,
@@ -231,7 +236,7 @@ impl<'a> Walk<'_, '_, 'a> {
         if a == b || a.is_none() || b.is_none() {
             return Some(a == b);
         }
-        primitive(self.facts.type_of(ty.target.as_deref()?)?)?;
+        self.primitive_name(self.facts.type_of(ty.target.as_deref()?)?)?;
         match (a.as_ref()?, b.as_ref()?) {
             (Address::Local(x), Address::Local(y)) => Some(x == y),
             (Address::Cell(s, i), Address::Cell(t, j)) if s == t => Some(i == j),
@@ -267,7 +272,7 @@ mod tests {
     use crate::cpg::model::NodeKind;
     use serde_json::{Value, json};
 
-    const METHODS: &str = include_str!("../../testdata/methods-go.cpg.json");
+    const METHODS: &str = crate::cpg::test_captures::METHODS;
 
     #[test]
     fn interface_operations_require_evidence_of_the_dynamic_type() {
@@ -291,7 +296,7 @@ mod tests {
     #[test]
     fn non_object_method_sets_cannot_satisfy_an_interface() {
         let mut doc: Value = serde_json::from_str(METHODS).unwrap();
-        let sets = doc["unit"]["extensions"]["go:method-sets"]
+        let sets = doc["unit"]["extensions"][&crate::cpg::test_captures::scalars().method_sets]
             .as_object_mut()
             .unwrap();
         for set in sets.values_mut() {
@@ -309,16 +314,31 @@ mod tests {
 
     #[test]
     fn exceeding_the_depth_limit_during_a_field_comparison_keeps_equality_unknown() {
-        with_walk(
-            include_str!("../../testdata/scalars-go.cpg.json"),
-            "namedPtr",
-            |walk| {
-                let literal = node(walk, NodeKind::RecordConstruction, 0);
-                let ty = walk.facts.ty(literal).unwrap();
-                let value = walk.record(literal, 0).unwrap();
-                assert_eq!(walk.equal_objects((&value, &value), ty, 47), Some(true));
-                assert_eq!(walk.equal_objects((&value, &value), ty, 48), None);
-            },
-        );
+        with_walk(crate::cpg::test_captures::SCALARS, "namedPtr", |walk| {
+            let literal = node(walk, NodeKind::RecordConstruction, 0);
+            let ty = walk.facts.ty(literal).unwrap();
+            let value = walk.record(literal, 0).unwrap();
+            assert_eq!(walk.equal_objects((&value, &value), ty, 47), Some(true));
+            assert_eq!(walk.equal_objects((&value, &value), ty, 48), None);
+        });
+    }
+
+    #[test]
+    fn only_the_profile_designated_field_is_ignored_by_record_equality() {
+        with_walk(crate::cpg::test_captures::SCALARS, "namedPtr", |walk| {
+            let literal = node(walk, NodeKind::RecordConstruction, 0);
+            let ty = walk.facts.ty(literal).unwrap();
+            let field = ty.fields.as_ref().unwrap()[0].name.clone();
+            let left = walk.record(literal, 0).unwrap();
+            let right = Scalar::Record(
+                std::collections::BTreeMap::from([(field.clone(), Scalar::Int(8))]).into(),
+            );
+            let pair = (&left, &right);
+            assert_eq!(walk.equal_objects(pair, ty, 0), Some(false));
+            let mut profile = walk.profile.clone();
+            profile.ignored_field = field;
+            let mut changed = super::Walk::new(walk.facts, &profile, 2048);
+            assert_eq!(changed.equal_objects(pair, ty, 0), Some(true));
+        });
     }
 }

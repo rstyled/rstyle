@@ -1,9 +1,10 @@
-//! For a locally resolved Go function-range operand, trace the iterator until
+//! For a locally resolved iterator function, trace the iterator until
 //! it yields, returns, or tries to yield again after the callback returned false.
 
 use super::{Derived, Flow, Vertex};
 use crate::cpg::model::{AccessMode, Dispatch, Function, Node, NodeKind, TypeKind};
 use crate::cpg::tree::{Body, Tables};
+use crate::runtime_bounds::contracts::IterationRoles;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -45,13 +46,18 @@ pub struct Yield {
 }
 
 struct IteratorBody<'a> {
+    roles: &'a IterationRoles,
     function: &'a Function,
     graph: Flow<'a>,
     yields: HashMap<Vertex, &'a Node>,
     negated: HashMap<Vertex, Vertex>,
 }
 
-fn callback_parameter<'a>(tables: &Tables<'_>, function: &'a Function) -> Option<(&'a str, usize)> {
+fn callback_parameter<'a>(
+    tables: &Tables<'_>,
+    function: &'a Function,
+    roles: &IterationRoles,
+) -> Option<(&'a str, usize)> {
     let [cb] = &function.signature.parameters[..] else {
         return None;
     };
@@ -60,7 +66,7 @@ fn callback_parameter<'a>(tables: &Tables<'_>, function: &'a Function) -> Option
     let arity = ty.parameters.as_ref()?.len();
     if ty.kind != TypeKind::Function
         || result.kind != TypeKind::Bool
-        || arity > 2
+        || arity > roles.max_yield_arity
         || tables.ty(&function.signature.result).ok()?.kind != TypeKind::Unit
     {
         return None;
@@ -68,9 +74,24 @@ fn callback_parameter<'a>(tables: &Tables<'_>, function: &'a Function) -> Option
     Some((&cb.symbol, arity))
 }
 
+fn negations(
+    function: &Function,
+    graph: &Flow<'_>,
+    roles: &IterationRoles,
+) -> HashMap<Vertex, Vertex> {
+    function
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.operator.as_deref() == Some(roles.logical_not.as_str()) && n.children.len() == 1
+        })
+        .filter_map(|n| Some((graph.vertex(&n.children[0])?, graph.vertex(&n.id)?)))
+        .collect()
+}
+
 impl<'a> IteratorBody<'a> {
-    fn of(tables: &Tables<'_>, function: &'a Function) -> Option<Self> {
-        let (symbol, arity) = callback_parameter(tables, function)?;
+    fn of(tables: &Tables<'_>, function: &'a Function, roles: &'a IterationRoles) -> Option<Self> {
+        let (symbol, arity) = callback_parameter(tables, function, roles)?;
         let body = Body::new(function).ok()?;
         if body.symbol(symbol).ok()?.mutable {
             return None;
@@ -106,17 +127,12 @@ impl<'a> IteratorBody<'a> {
         {
             return None;
         }
-        let negated = function
-            .nodes
-            .iter()
-            .filter(|n| n.operator.as_deref() == Some("not") && n.children.len() == 1)
-            .filter_map(|n| Some((graph.vertex(&n.children[0])?, graph.vertex(&n.id)?)))
-            .collect();
         Some(Self {
+            roles,
             function,
+            negated: negations(function, &graph, roles),
             graph,
             yields,
-            negated,
         })
     }
 
@@ -178,7 +194,9 @@ impl<'a> IteratorBody<'a> {
         }
         let pattern = body.child(loop_node, 0).ok()?;
         let bindings = match pattern.kind {
-            NodeKind::PatternWildcard if pattern.original_kind == "RangeStmt.range" => Vec::new(),
+            NodeKind::PatternWildcard if pattern.original_kind == self.roles.omitted_pattern => {
+                Vec::new()
+            }
             NodeKind::PatternTuple => pattern.children.clone(),
             _ => vec![pattern.id.clone()],
         };
@@ -223,14 +241,11 @@ fn feedback(body: &Body<'_>, graph: &Flow<'_>, loop_node: &Node) -> Option<BTree
 }
 
 pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Derived) {
-    if tables.language() != "go" {
+    let Some(profile) = tables.flow_profile() else {
         return;
-    }
-    let heads: Vec<_> = function
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::For && n.original_kind == "RangeStmt")
-        .collect();
+    };
+    let roles = &profile.iteration;
+    let heads = super::range_items::heads(function, roles);
     if heads.is_empty() {
         return;
     }
@@ -252,8 +267,8 @@ pub(crate) fn attach(tables: &Tables<'_>, function: &Function, derived: &mut Der
             else {
                 continue;
             };
-            if let Some(record) =
-                IteratorBody::of(tables, callee).and_then(|it| it.schedule(head, &body, graph))
+            if let Some(record) = IteratorBody::of(tables, callee, roles)
+                .and_then(|it| it.schedule(head, &body, graph))
             {
                 own.range_callbacks.insert(head.id.clone(), record);
             }

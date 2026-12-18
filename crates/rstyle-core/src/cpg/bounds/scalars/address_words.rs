@@ -1,4 +1,4 @@
-//! Retain a symbolic base and byte displacement when Go converts a live object
+//! Retain a symbolic base and byte displacement when converting a live object
 //! address to uintptr. Absolute addresses and differences between unrelated
 //! allocations remain unknown.
 use super::pointers::Address;

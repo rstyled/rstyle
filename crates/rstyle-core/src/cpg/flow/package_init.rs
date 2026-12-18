@@ -1,4 +1,4 @@
-//! Go package readiness includes variables without an initializer. These steps
+//! Package readiness includes variables without an initializer. These steps
 //! order declarations, without introducing extra runtime stores.
 use super::Derived;
 use crate::cpg::model::{FileSpan, Function, NodeKind};
@@ -60,13 +60,18 @@ fn selection(groups: &[Group]) -> Option<Vec<usize>> {
     (order.len() == groups.len()).then_some(order)
 }
 
-fn assignments_agree(body: &Body<'_>, root: &str, groups: &[Group], order: &[usize]) -> Option<()> {
+fn assignments_agree(
+    body: &Body<'_>,
+    assignment: &str,
+    groups: &[Group],
+    order: &[usize],
+) -> Option<()> {
     let mut observed = Vec::new();
-    for child in &body.node(root).ok()?.children {
+    for child in &body.root().ok()?.children {
         let statement = body.node(child).ok()?;
         if let [action] = statement.children.as_slice() {
             let n = body.node(action).ok()?;
-            if n.original_kind == "ValueSpec.initialize" && n.kind == NodeKind::Assignment {
+            if n.original_kind == assignment && n.kind == NodeKind::Assignment {
                 observed.push(n.id.as_str());
             }
         }
@@ -78,22 +83,15 @@ fn assignments_agree(body: &Body<'_>, root: &str, groups: &[Group], order: &[usi
 }
 
 pub(crate) fn derive(tables: &Tables<'_>, function: &Function) -> Option<Readiness> {
-    if tables.language() != "go"
-        || !function
-            .signature
-            .modifiers
-            .iter()
-            .any(|m| m == "go:package-initialization")
-    {
+    let init = &tables.flow_profile()?.calls.initialization;
+    if !function.signature.modifiers.contains(&init.modifier) {
         return None;
     }
-    let raw = tables
-        .extension("go:initializer-groups")?
-        .get(&function.id)?;
+    let raw = tables.extension(&init.groups)?.get(&function.id)?;
     let groups: Vec<Group> = serde_json::from_value(raw.clone()).ok()?;
     let order = selection(&groups)?;
     let body = Body::new(function).ok()?;
-    assignments_agree(&body, &function.root, &groups, &order)?;
+    assignments_agree(&body, &init.assignment, &groups, &order)?;
     Some(Readiness {
         earliest_ready: order,
         zero_only: groups
