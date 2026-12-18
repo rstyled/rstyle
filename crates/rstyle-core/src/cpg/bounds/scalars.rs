@@ -12,6 +12,7 @@ mod closures;
 mod constants;
 mod conversions;
 mod counted;
+pub(super) mod expressions;
 mod floats;
 mod frames;
 mod interfaces;

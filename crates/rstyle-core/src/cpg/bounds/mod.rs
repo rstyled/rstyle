@@ -44,6 +44,11 @@ pub enum ExactValue {
 
 /// Facts keyed by expression node. An omitted expression has no established primitive value.
 pub fn exact_values(facts: &Facts<'_, '_>, arithmetic: Arithmetic) -> BTreeMap<String, ExactValue> {
+    if let Some(profile) = facts.tables.pure_expressions() {
+        return scalars::expressions::result(facts, profile)
+            .into_iter()
+            .collect();
+    }
     scalars::known(facts, arithmetic)
         .into_iter()
         .filter_map(|(node, value)| {

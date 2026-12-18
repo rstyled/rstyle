@@ -4,7 +4,9 @@ use super::model::{
     Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Producer,
     Ref, RefStatus, Spread, Symbol, TargetKind, Type, TypeKind, Unit,
 };
-use crate::runtime_bounds::contracts::{Contracts, FlowProfile, Profiles, ScalarProfile};
+use crate::runtime_bounds::contracts::{
+    Contracts, FlowProfile, Profiles, PureExpressions, ScalarProfile,
+};
 use crate::wording::Wording;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -18,6 +20,7 @@ pub struct Tables<'a> {
     language: &'a str,
     flow_profile: Option<&'a FlowProfile>,
     scalar_profile: Option<&'a ScalarProfile>,
+    pure_expressions: Option<&'a PureExpressions>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
@@ -42,6 +45,7 @@ impl<'a> Tables<'a> {
             unit,
             Profiles {
                 scalar: contracts.scalar(&unit.language.name),
+                pure_expressions: contracts.pure_expressions(&unit.language.name),
                 flow: contracts.flow(&unit.language.name),
             },
         )
@@ -64,6 +68,7 @@ impl<'a> Tables<'a> {
             language: &unit.language.name,
             flow_profile: profiles.flow,
             scalar_profile: profiles.scalar,
+            pure_expressions: profiles.pure_expressions,
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -80,6 +85,10 @@ impl<'a> Tables<'a> {
 
     pub(crate) fn scalar_profile(&self) -> Option<&'a ScalarProfile> {
         self.scalar_profile
+    }
+
+    pub(crate) fn pure_expressions(&self) -> Option<&'a PureExpressions> {
+        self.pure_expressions
     }
 
     /// The unique body of a resolved definition in this unit.

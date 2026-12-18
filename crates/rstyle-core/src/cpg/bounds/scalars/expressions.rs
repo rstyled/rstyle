@@ -1,0 +1,322 @@
+//! Evaluate closed primitive expressions for producers with typed block tails.
+//! Only publish the root. A statically reducible operand can still be skipped
+//! by short circuiting. Never infer that the skipped node executed.
+
+use super::operations::{compare, integers, narrow};
+use super::{Facts, Node, NodeKind, Scalar, TypeKind};
+use crate::cpg::bounds::ExactValue;
+use crate::runtime_bounds::Integer;
+use crate::runtime_bounds::contracts::PureExpressions;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Bool,
+    Char,
+    Int(Integer),
+}
+
+struct Evaluator<'b, 'f, 'a> {
+    facts: &'b Facts<'f, 'a>,
+    profile: &'b PureExpressions,
+}
+
+pub(in crate::cpg::bounds) fn result(
+    facts: &Facts<'_, '_>,
+    profile: &PureExpressions,
+) -> Option<(String, ExactValue)> {
+    let root = facts.body.root().ok()?;
+    let eval = Evaluator { facts, profile };
+    let exact = match (eval.kind(root)?, eval.value(root, 32)?) {
+        (Kind::Bool, Scalar::Bool(b)) => ExactValue::Boolean(b),
+        (Kind::Int(_), Scalar::Int(i)) => ExactValue::Integer(i.to_string()),
+        _ => return None,
+    };
+    Some((root.id.clone(), exact))
+}
+
+impl Evaluator<'_, '_, '_> {
+    fn kind(&self, node: &Node) -> Option<Kind> {
+        let ty = self.facts.ty(node)?;
+        if !self.profile.types.contains(ty.key.as_ref()?)
+            || self.facts.adjusted_of(node)
+            || self.facts.reference(node).is_some()
+            || node.synthetic
+            || node.label.is_some()
+            || node.definition.is_some()
+        {
+            return None;
+        }
+
+        match ty.kind {
+            TypeKind::Bool => Some(Kind::Bool),
+            TypeKind::Char => Some(Kind::Char),
+            TypeKind::Integer if ty.bits == Some(128) && ty.pointer_sized != Some(true) => {
+                Some(Kind::Int(Integer {
+                    bits: 128,
+                    signed: ty.signed?,
+                }))
+            }
+            TypeKind::Integer => self
+                .facts
+                .integer(Some(ty))
+                .filter(|t| matches!(t.bits, 8 | 16 | 32 | 64))
+                .map(Kind::Int),
+            _ => None,
+        }
+    }
+
+    fn value(&self, node: &Node, depth: usize) -> Option<Scalar> {
+        let depth = depth.checked_sub(1)?;
+        let kind = self.kind(node)?;
+        let child = |id: &String| self.facts.body.node(id).ok();
+        let value = match (node.kind, node.children.as_slice()) {
+            (NodeKind::Literal, []) => literal(node, kind)?,
+            (NodeKind::Block, [tail]) if child(tail)?.ty == node.ty => {
+                self.value(child(tail)?, depth)?
+            }
+            (NodeKind::Cast, [id]) => {
+                let arg = child(id)?;
+                let from = self.kind(arg)?;
+                let x = self.value(arg, depth)?;
+                convert(self.profile, x, from, kind)?
+            }
+            (NodeKind::Operator, [id]) => {
+                let arg = child(id)?;
+                let op = self.operator(node)?;
+                if self.kind(arg)? != kind {
+                    return None;
+                }
+                // The magnitude of a signed minimum is only in range after negation.
+                let input =
+                    if op == "neg" && arg.kind == NodeKind::Literal && arg.children.is_empty() {
+                        literal(arg, kind)?
+                    } else {
+                        self.value(arg, depth)?
+                    };
+                unary(op, input, kind)?
+            }
+            (NodeKind::Operator, [a, b]) => {
+                let (left, right) = (child(a)?, child(b)?);
+                let operands = (self.value(left, depth)?, self.value(right, depth)?);
+                let kinds = (self.kind(left)?, self.kind(right)?);
+                binary(self.operator(node)?, operands, kinds, kind)?
+            }
+            _ => return None,
+        };
+        fits(&value, kind).then_some(value)
+    }
+
+    fn operator<'a>(&self, node: &'a Node) -> Option<&'a str> {
+        let op = node.operator.as_deref()?;
+        self.profile.operators.contains(op).then_some(op)
+    }
+}
+
+fn literal(node: &Node, kind: Kind) -> Option<Scalar> {
+    let literal = node.value.as_ref()?;
+    let content = literal.value.as_deref()?;
+    match (kind, literal.kind.as_str()) {
+        (Kind::Bool, "bool") => Some(Scalar::Bool(content.parse().ok()?)),
+        (Kind::Char, "char") => Some(Scalar::Int(content.parse::<char>().ok()? as i128)),
+        (Kind::Int(_), "integer") => Some(Scalar::Int(content.parse().ok()?)),
+        _ => None,
+    }
+}
+
+fn fits(value: &Scalar, kind: Kind) -> bool {
+    match (value, kind) {
+        (Scalar::Int(n), Kind::Int(ty)) if ty.bits == 128 => ty.signed || *n >= 0,
+        (Scalar::Int(n), Kind::Int(ty)) => narrow(*n, ty) == *n,
+        (Scalar::Int(n), Kind::Char) => u32::try_from(*n).ok().and_then(char::from_u32).is_some(),
+        (Scalar::Bool(_), Kind::Bool) => true,
+        _ => false,
+    }
+}
+
+fn convert(profile: &PureExpressions, value: Scalar, from: Kind, to: Kind) -> Option<Scalar> {
+    let (role, n) = match (value, from, to) {
+        (Scalar::Int(n), Kind::Int(_), Kind::Int(_)) => ("integer_to_integer", n),
+        (Scalar::Bool(b), Kind::Bool, Kind::Int(_)) => ("bool_to_integer", i128::from(b)),
+        (Scalar::Int(n), Kind::Char, Kind::Int(_)) => ("char_to_integer", n),
+        (Scalar::Int(n), Kind::Int(ty), Kind::Char) if ty == Integer::unsigned(8) => {
+            ("byte_to_char", n)
+        }
+        _ => return None,
+    };
+    if !profile.casts.contains(role) {
+        return None;
+    }
+    Some(Scalar::Int(match to {
+        Kind::Int(ty) if ty.bits < 128 => narrow(n, ty),
+        _ => n,
+    }))
+}
+
+fn unary(op: &str, input: Scalar, kind: Kind) -> Option<Scalar> {
+    match (op, input, kind) {
+        ("not", Scalar::Bool(b), Kind::Bool) => Some(Scalar::Bool(!b)),
+        ("not", Scalar::Int(n), Kind::Int(ty)) if ty.bits < 128 => {
+            Some(Scalar::Int(narrow(!n, ty)))
+        }
+        ("neg", Scalar::Int(n), Kind::Int(ty)) if ty.signed => Some(Scalar::Int(n.checked_neg()?)),
+        _ => None,
+    }
+}
+
+fn binary(
+    op: &str,
+    operands: (Scalar, Scalar),
+    kinds: (Kind, Kind),
+    result: Kind,
+) -> Option<Scalar> {
+    let (left, right) = kinds;
+    let shift = matches!(op, "shl" | "shr");
+    if left != right && !shift {
+        return None;
+    }
+    match operands {
+        (Scalar::Bool(a), Scalar::Bool(b)) => Some(Scalar::Bool(match op {
+            "bit_and" | "and" => a && b,
+            "bit_or" | "or" => a || b,
+            "bit_xor" => a ^ b,
+            _ => return compare(a.cmp(&b), op),
+        })),
+        (Scalar::Int(a), Scalar::Int(b)) if result == Kind::Bool && !shift => {
+            compare(a.cmp(&b), op)
+        }
+        (Scalar::Int(a), Scalar::Int(b)) if left == result => {
+            let (Kind::Int(width), Kind::Int(_)) = kinds else {
+                return None;
+            };
+            if shift {
+                if !(0..i128::from(width.bits)).contains(&b) || width.bits == 128 {
+                    return None;
+                }
+                let Scalar::Int(n) = integers(op, (a, b), Some(width), true)? else {
+                    return None;
+                };
+                return Some(Scalar::Int(narrow(n, width)));
+            }
+            if op == "rem"
+                && b == -1
+                && a.checked_neg().is_none_or(|n| !fits(&Scalar::Int(n), left))
+            {
+                return None;
+            }
+            // Out-of-range results stay unknown even on a wrapping target.
+            integers(op, (a, b), Some(width), false)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::with_facts;
+    use super::*;
+    use crate::cpg::model::Document;
+    use serde_json::{Value, json};
+
+    fn profile() -> PureExpressions {
+        toml::from_str(
+            r#"
+            producer = { name = "example", versions = ["1"] }
+            types = ["example:number"]
+            operators = ["add", "div", "rem", "shl", "shr", "neg", "not"]
+            casts = ["integer_to_integer"]
+        "#,
+        )
+        .unwrap()
+    }
+
+    fn expression(op: &str, a: i32, b: i32) -> Value {
+        let mut doc: Value =
+            serde_json::from_str(include_str!("../../testdata/example.cpg.json")).unwrap();
+        let ty = &mut doc["unit"]["types"][1];
+        *ty = json!({"id":"type:u32","spelling":"number","kind":"integer","bits":8,
+                     "signed":true,"key":"example:number"});
+        let arg = |id: &str, n: i32| {
+            json!({"id":id,"children":[],"kind":"literal","type":"type:u32",
+            "value":{"kind":"integer","value":n.to_string()},"original_kind":"value","provenance":{"origin":"source"}})
+        };
+        let function = &mut doc["unit"]["functions"][1];
+        function["refs"] = json!([]);
+        function["nodes"] = json!([
+            {"id":"top.block","children":["sum"],"kind":"block","original_kind":"block",
+                "type":"type:u32","provenance":{"origin":"source"}},
+            {"id":"sum","children":["x","y"],"kind":"operator","operator":op,
+                "type":"type:u32","original_kind":"op","provenance":{"origin":"source"}},
+            arg("x",a),arg("y",b)
+        ]);
+        doc
+    }
+
+    fn check(doc: Value, expected: Option<i32>) {
+        let parsed: Document = serde_json::from_value(doc).unwrap();
+        with_facts(&parsed, "top", |facts| {
+            let value = result(facts, &profile());
+            let want =
+                expected.map(|v| ("top.block".to_owned(), ExactValue::Integer(v.to_string())));
+            assert_eq!(value, want);
+        });
+    }
+
+    #[test]
+    fn closed_arithmetic_rejects_overflow_and_invalid_shift_counts() {
+        check(expression("add", 100, 27), Some(127));
+        check(expression("add", 100, 28), None);
+        check(expression("div", -128, -1), None);
+        check(expression("rem", -128, -1), None);
+        check(expression("div", 1, 0), None);
+        check(expression("shl", 64, 1), Some(-128));
+        check(expression("shr", -10, 2), Some(-3));
+        check(expression("shr", 10, 8), None);
+        check(expression("shl", 1, -1), None);
+    }
+
+    #[test]
+    fn unchecked_facts_cannot_authorize_a_result() {
+        let base = expression("add", 2, 3);
+        for (field, value) in [
+            ("operator", json!("sub")),
+            ("adjustments", json!([{"kind":"deref"}])),
+            ("label", json!("jump")),
+            ("synthetic", json!(true)),
+            ("type", json!("type:bool")),
+            ("children", json!(["x"])),
+        ] {
+            let mut doc = base.clone();
+            doc["unit"]["functions"][1]["nodes"][1][field] = value;
+            check(doc, None);
+        }
+    }
+
+    #[test]
+    fn only_a_single_typed_tail_can_supply_the_block_result() {
+        let mut doc = expression("add", 1, 2);
+        let nodes = &mut doc["unit"]["functions"][1]["nodes"];
+        let mut other = nodes[2].clone();
+        other["id"] = json!("other");
+        nodes.as_array_mut().unwrap().push(other);
+        nodes[0]["children"] = json!(["other", "sum"]);
+        check(doc, None);
+    }
+
+    #[test]
+    fn conversions_require_an_explicit_contract() {
+        let signed = Kind::Int(Integer {
+            bits: 8,
+            signed: true,
+        });
+        let byte = Kind::Int(Integer::unsigned(8));
+        assert_eq!(
+            convert(&profile(), Scalar::Int(255), byte, signed),
+            Some(Scalar::Int(-1))
+        );
+        assert_eq!(convert(&profile(), Scalar::Int(65), byte, Kind::Char), None);
+        assert_eq!(
+            convert(&profile(), Scalar::Bool(true), Kind::Bool, byte),
+            None
+        );
+    }
+}
