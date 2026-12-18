@@ -1,4 +1,5 @@
 mod fixtures;
+mod stored;
 
 use super::{edge, node};
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
