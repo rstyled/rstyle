@@ -80,9 +80,18 @@ impl Evaluator<'_, '_, '_> {
                 let x = self.value(arg, depth)?;
                 convert(self.profile, x, from, kind)?
             }
-            (NodeKind::Operator, [id]) => {
+            (NodeKind::Operator, _) => self.operation(node, kind, depth)?,
+            _ => return None,
+        };
+        fits(&value, kind).then_some(value)
+    }
+
+    fn operation(&self, node: &Node, kind: Kind, depth: usize) -> Option<Scalar> {
+        let op = self.operator(node)?;
+        let child = |id: &String| self.facts.body.node(id).ok();
+        match node.children.as_slice() {
+            [id] => {
                 let arg = child(id)?;
-                let op = self.operator(node)?;
                 if self.kind(arg)? != kind {
                     return None;
                 }
@@ -93,17 +102,16 @@ impl Evaluator<'_, '_, '_> {
                     } else {
                         self.value(arg, depth)?
                     };
-                unary(op, input, kind)?
+                unary(op, input, kind)
             }
-            (NodeKind::Operator, [a, b]) => {
+            [a, b] => {
                 let (left, right) = (child(a)?, child(b)?);
                 let operands = (self.value(left, depth)?, self.value(right, depth)?);
                 let kinds = (self.kind(left)?, self.kind(right)?);
-                binary(self.operator(node)?, operands, kinds, kind)?
+                binary(op, operands, kinds, kind)
             }
-            _ => return None,
-        };
-        fits(&value, kind).then_some(value)
+            _ => None,
+        }
     }
 
     fn operator<'a>(&self, node: &'a Node) -> Option<&'a str> {
