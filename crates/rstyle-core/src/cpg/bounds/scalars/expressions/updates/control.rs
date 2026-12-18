@@ -5,6 +5,7 @@
 mod graph;
 mod guards;
 mod inputs;
+mod stored;
 mod structure;
 
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod tests;
 
 use super::{Evaluator, Kind, LIMIT, Node, NodeKind, Scalar, TypeKind, fits};
 use graph::{Action, Edge, Program};
+use stored::Frame;
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(in crate::cpg::bounds::scalars::expressions) fn controlled_result(
@@ -19,8 +21,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
         root: &'a Node,
         depth: usize,
     ) -> Option<Scalar> {
-        let exit = self.control_inputs(root)?;
         let mut program = Program::default();
+        let exit = self.control_inputs(root, &mut program)?;
         let first = self.control_block(root, Edge::normal(exit), &mut program, depth)?;
         program.verify(self.facts.body.function, first, exit)?;
         let output = self.clone().execute_control(&program, first, exit, depth)?;
@@ -36,10 +38,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
         exit: &str,
         depth: usize,
     ) -> Option<Scalar> {
-        let mut result = None;
+        let mut frame = Frame::default();
         for _ in 1..LIMIT {
             let (action, next) = program.instruction(at)?;
-            let edge = self.execute_action((action, next), &mut result, depth)?;
+            let edge = self.execute_action((action, next), &mut frame, depth)?;
             if matches!(action, Action::EndGuard)
                 || matches!(edge.kind, "false" | "default" | "break" | "continue")
                 || edge.role == Some("back_edge")
@@ -48,7 +50,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             }
             at = program.target(edge)?;
             if at == exit {
-                return result;
+                return frame.result;
             }
         }
         None
@@ -57,19 +59,18 @@ impl<'a> Evaluator<'_, '_, 'a> {
     fn execute_action(
         &mut self,
         (action, next): (Action<'a>, Edge<'a>),
-        result: &mut Option<Scalar>,
+        frame: &mut Frame,
         depth: usize,
     ) -> Option<Edge<'a>> {
         Some(match action {
             Action::Join => next,
-            _ if result.is_some() => return None,
-            Action::Pattern(binding, input, yes) => {
-                let value = match input {
-                    Some(arg) => Some(self.value(arg, depth)?),
-                    None => None,
-                };
-                self.bind_sites(&[binding], value)?;
-                if input.is_some() { yes } else { next }
+            _ if frame.result.is_some() => return None,
+            Action::StoreSum(input, initial) => {
+                frame.store(self, input, initial, depth)?;
+                next
+            }
+            Action::Pattern(_, _, _) | Action::ReadSum(_, _) => {
+                self.execute_pattern((action, next), frame, depth)?
             }
             Action::EndGuard => next,
             Action::Branch(test, yes) => match self.value(test, depth)? {
@@ -78,7 +79,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 _ => return None,
             },
             Action::Output(value) => {
-                *result = Some(self.value(value, depth)?);
+                frame.result = Some(self.value(value, depth)?);
                 next
             }
             Action::Declare(binding, initial) if self.locals.is_empty() => {

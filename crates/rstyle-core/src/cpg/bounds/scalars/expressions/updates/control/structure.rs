@@ -44,7 +44,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let mut entry = self.block_tail(tail, (output, Edge::normal(join)), plan, depth)?;
         for (index, &part) in statements.iter().enumerate().rev() {
             let after = Edge::normal(entry);
-            entry = self.block_statement(part, (after, output && index == 0), plan, depth)?;
+            let prefix = index == 0
+                || (index == 1
+                    && plan.local_sum.is_some()
+                    && statements.first()?.kind == NodeKind::LocalDeclaration);
+            entry = self.block_statement(part, (after, output && prefix), plan, depth)?;
         }
         Some(entry)
     }
@@ -375,6 +379,22 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if node.synthetic || node.children.len() != 2 || !plan.scopes.is_empty() {
             return None;
         }
+        if plan
+            .local_sum
+            .is_some_and(|slot| slot.declaration.id == node.id)
+        {
+            return self.sum_declaration(node, next, plan, depth);
+        }
+        self.primitive_declaration(node, next, plan, depth)
+    }
+
+    fn primitive_declaration(
+        &self,
+        node: &'a Node,
+        next: Edge<'a>,
+        plan: &mut Program<'a>,
+        depth: usize,
+    ) -> Option<&'a str> {
         let (binding, initial) = self.local_inputs(node)?;
         let bind = plan.put(binding, Action::Declare(binding, initial), next)?;
         let declare = plan.put(node, Action::Join, Edge::normal(bind))?;
@@ -382,6 +402,21 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     pub(super) fn control_write(
+        &self,
+        node: &'a Node,
+        next: Edge<'a>,
+        plan: &mut Program<'a>,
+        depth: usize,
+    ) -> Option<&'a str> {
+        if let Some(slot) = plan.local_sum
+            && self.facts.local(self.facts.body.child(node, 0).ok()?)? == slot.symbol.id
+        {
+            return self.sum_replacement(node, next, plan, depth);
+        }
+        self.primitive_write(node, next, plan, depth)
+    }
+
+    fn primitive_write(
         &self,
         node: &'a Node,
         next: Edge<'a>,

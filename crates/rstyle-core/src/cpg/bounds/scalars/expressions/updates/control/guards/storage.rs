@@ -1,8 +1,8 @@
-//! The mutable storage, if any, remains a single direct local. Every other
-//! slot is an immutable, by-value pattern binding with one declaration site.
+//! Mutable slots require direct writes. A second mutable slot is restricted
+//! to a checked sum condition. Other bindings remain immutable and by value.
 
 use super::super::super::direct_writes;
-use super::{Evaluator, Node, NodeKind};
+use super::{Evaluator, Node, NodeKind, Program};
 use crate::cpg::model::{AccessMode, Function, Symbol, TargetKind};
 use crate::cpg::tree::parents;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +11,21 @@ type Declarations<'a> = BTreeMap<&'a str, &'a Symbol>;
 type Writes<'a> = BTreeSet<&'a str>;
 
 impl<'a> Evaluator<'_, '_, 'a> {
-    pub(in super::super) fn guard_storage(&self, function: &'a Function) -> Option<()> {
-        let (mut declarations, mut writes) = self.guard_slots(function)?;
+    pub(in super::super) fn guard_storage(
+        &self,
+        function: &'a Function,
+        plan: &mut Program<'a>,
+    ) -> Option<()> {
+        let (declarations, writes) = self.guard_slots(function, plan)?;
+        self.guard_sites(function, declarations, writes)
+    }
+
+    fn guard_sites(
+        &self,
+        function: &'a Function,
+        mut declarations: Declarations<'a>,
+        mut writes: Writes<'a>,
+    ) -> Option<()> {
         let parents = parents(function);
         let mut accesses = BTreeMap::new();
         for access in &function.accesses {
@@ -53,28 +66,35 @@ impl<'a> Evaluator<'_, '_, 'a> {
         (accesses.is_empty() && declarations.is_empty() && writes.is_empty()).then_some(())
     }
 
-    fn guard_slots(&self, function: &'a Function) -> Option<(Declarations<'a>, Writes<'a>)> {
+    fn guard_slots(
+        &self,
+        function: &'a Function,
+        plan: &mut Program<'a>,
+    ) -> Option<(Declarations<'a>, Writes<'a>)> {
         if !(1..=8).contains(&function.symbols.len()) {
             return None;
         }
         let mut declarations = BTreeMap::new();
-        let mut writes = None;
+        let mut mutable = Vec::new();
         for symbol in &function.symbols {
             let site = symbol.node.as_deref()?;
             if symbol.kind != "local" || declarations.insert(site, symbol).is_some() {
                 return None;
             }
             if symbol.mutable {
-                if writes.is_some() || !self.profile.mutable_locals {
+                if !self.profile.mutable_locals {
                     return None;
                 }
-                writes = Some(direct_writes(function, symbol)?);
+                mutable.push(symbol);
             }
         }
-        if writes.is_none() && !function.places.is_empty() {
-            return None;
-        }
-        Some((declarations, writes.unwrap_or_default()))
+        let writes = match mutable.as_slice() {
+            [] if function.places.is_empty() => BTreeSet::new(),
+            [slot] => direct_writes(function, slot)?,
+            [_, _] => self.guard_pair(function, plan)?,
+            _ => return None,
+        };
+        Some((declarations, writes))
     }
 }
 

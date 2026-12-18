@@ -6,7 +6,7 @@ mod control;
 mod projected;
 
 use super::{Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, binary, fits};
-use crate::cpg::model::{AccessMode, Function, PlaceMode, RefStatus, Symbol};
+use crate::cpg::model::{AccessMode, Function, Place, PlaceMode, RefStatus, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: usize = 256;
@@ -93,21 +93,23 @@ impl<'a> Cursor<'a> {
 fn direct_writes<'a>(function: &'a Function, symbol: &Symbol) -> Option<BTreeSet<&'a str>> {
     let mut writes = BTreeSet::new();
     for place in &function.places {
-        if place.root.symbol.as_ref()? != &symbol.id
-            || place.root.definition.is_some()
-            || place.mode != PlaceMode::Value
-            || place.access != AccessMode::Write
-            || !place.path.is_empty()
-            || place.escapes != Some(false)
-            || place.region.is_some()
-            || place.adjustments.as_ref().is_some_and(|a| !a.is_empty())
-            || place.ty != symbol.ty
-            || !writes.insert(place.node.as_str())
-        {
+        if !direct_place(place, symbol) || !writes.insert(place.node.as_str()) {
             return None;
         }
     }
     Some(writes)
+}
+
+fn direct_place(place: &Place, symbol: &Symbol) -> bool {
+    place.root.symbol.as_ref() == Some(&symbol.id)
+        && place.root.definition.is_none()
+        && place.mode == PlaceMode::Value
+        && place.access == AccessMode::Write
+        && place.path.is_empty()
+        && place.escapes == Some(false)
+        && place.region.is_none()
+        && place.adjustments.as_ref().is_none_or(|a| a.is_empty())
+        && place.ty == symbol.ty
 }
 
 impl<'a> Evaluator<'_, '_, 'a> {
@@ -246,13 +248,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn mutable_slot(&self) -> Option<&'a Symbol> {
-        let mut slots = self
-            .facts
-            .body
-            .function
-            .symbols
-            .iter()
-            .filter(|s| s.mutable);
+        let mut slots = self.facts.body.function.symbols.iter().filter(|s| {
+            s.mutable
+                && !s
+                    .ty
+                    .as_deref()
+                    .and_then(|id| self.facts.type_of(id))
+                    .is_some_and(|ty| ty.kind == TypeKind::Sum)
+        });
         let slot = slots.next()?;
         slots.next().is_none().then_some(slot)
     }

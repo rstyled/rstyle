@@ -89,9 +89,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<&'a str> {
         let pattern = self.facts.body.child(node, 0).ok()?;
         let subject = self.facts.body.child(node, 1).ok()?;
-        let (binding, value) = self.constructor_inputs(pattern, subject)?;
+        let stored = plan.local_sum.filter(|slot| slot.condition.id == node.id);
+        let (binding, value) = match stored {
+            Some(slot) => (slot.binding, None),
+            None => self.constructor_inputs(pattern, subject)?,
+        };
         let target = self.binding_entry(pattern, binding, yes.target, plan)?;
-        let action = Action::Pattern(binding, value, Edge { target, ..yes });
+        let yes = Edge { target, ..yes };
+        let action = match stored {
+            Some(_) => Action::ReadSum(binding, yes),
+            None => Action::Pattern(binding, value, yes),
+        };
         let test = plan.put(node, action, no)?;
         self.sum_input(subject, (Action::Join, Edge::normal(test)), plan, depth)
     }
@@ -152,7 +160,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     /// The compiler has certified the constructor identity, payload and arity.
     /// Visit its operand even when the binding's value is unused in the body.
-    fn sum_input(
+    pub(super) fn sum_input(
         &self,
         subject: &'a Node,
         operation: (Action<'a>, Edge<'a>),

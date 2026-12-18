@@ -295,6 +295,9 @@ pub struct StructuredControl {
     /// Ordered conjunctions bind a successful pattern only in their true continuation.
     #[serde(default)]
     pub guarded_patterns: bool,
+    /// A directly reassigned single-payload local can supply a loop condition.
+    #[serde(default)]
+    pub local_sum_guards: bool,
     pub modifiers: std::collections::BTreeSet<String>,
     pub bottom_coercion: String,
     pub while_lowering: String,

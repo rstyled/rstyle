@@ -16,6 +16,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         mutable_locals: true,
         structured_control: enabled.then(|| StructuredControl {
             guarded_patterns: false,
+            local_sum_guards: false,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".to_owned(),
             while_lowering: "example:pretest".to_owned(),

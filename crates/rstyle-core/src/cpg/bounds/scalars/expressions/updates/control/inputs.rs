@@ -2,13 +2,13 @@
 //! unreachable sites, before allowing any repeated execution.
 
 use super::super::{AccessMode, RefStatus, direct_writes};
-use super::{Evaluator, Kind, LIMIT, Node, NodeKind, TypeKind};
+use super::{Evaluator, Kind, LIMIT, Node, NodeKind, Program, TypeKind};
 use crate::cpg::model::{Function, Origin, Symbol};
 use crate::cpg::tree::parents;
 use std::collections::BTreeMap;
 
 impl<'a> Evaluator<'_, '_, 'a> {
-    pub(super) fn control_inputs(&self, root: &'a Node) -> Option<&'a str> {
+    pub(super) fn control_inputs(&self, root: &'a Node, plan: &mut Program<'a>) -> Option<&'a str> {
         let function = self.facts.body.function;
         let cfg = &function.cfg;
         let [exit] = cfg.exits.as_slice() else {
@@ -41,7 +41,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             }
         }
         if guarded {
-            self.guard_storage(function)?;
+            self.guard_storage(function, plan)?;
         } else {
             self.control_storage(function)?;
         }

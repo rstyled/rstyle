@@ -2,9 +2,9 @@
 use super::super::fixtures::*;
 use serde_json::{Value, json};
 
-const SUM: &str = "optional";
+pub(super) const SUM: &str = "optional";
 
-fn binding(id: &str) -> Value {
+pub(super) fn binding(id: &str) -> Value {
     let mut n = node(id, "pattern_binding", NUMBER, &[]);
     n["binding_mode"] = json!("value");
     n
@@ -42,7 +42,7 @@ fn library(doc: &mut Value) {
     ]);
 }
 
-fn reference(f: &mut Value, site: &str, kind: &str, id: &str) {
+pub(super) fn reference(f: &mut Value, site: &str, kind: &str, id: &str) {
     f["refs"]
         .as_array_mut()
         .unwrap()
@@ -58,7 +58,7 @@ fn call(f: &mut Value, name: &str, site: &str) {
     );
 }
 
-fn local(f: &mut Value, id: &str, mutable: bool, reads: &[&str]) {
+pub(super) fn local(f: &mut Value, id: &str, mutable: bool, reads: &[&str]) {
     f["symbols"]
         .as_array_mut()
         .unwrap()
@@ -191,7 +191,7 @@ fn effects(nodes: &mut Vec<Value>, result: bool) {
     ]);
 }
 
-fn slots(doc: &mut Value, present: bool) {
+pub(super) fn slots(doc: &mut Value, present: bool) {
     library(doc);
     let f = &mut doc["unit"]["functions"][1];
     setup_input(f, present);

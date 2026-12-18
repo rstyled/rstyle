@@ -9,6 +9,10 @@ use fixtures::{conditional, fallthrough, selected};
 use serde_json::{Value, json};
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    check_stored(doc, enabled, false, expected)
+}
+
+fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) {
     let doc: Document = serde_json::from_value(doc).unwrap();
     let mut roles = PureExpressions {
         ordered_patterns: true,
@@ -22,6 +26,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         }),
         structured_control: Some(StructuredControl {
             guarded_patterns: enabled,
+            local_sum_guards: stored,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".into(),
             while_lowering: "example:pretest".into(),
