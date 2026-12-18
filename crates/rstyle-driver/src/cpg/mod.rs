@@ -330,6 +330,13 @@ fn reflexive_conversion(unit: &mut unit::Unit<'_>) -> Option<Value> {
     Some(json!({"method": unit.definition(method), "implementation": implementation}))
 }
 
+/// A function a library macro generates, as `thread_local!` does, is located at
+/// the workspace invocation that expands it.
+fn function_span(unit: &mut unit::Unit<'_>, span: rustc_span::Span) -> Option<Value> {
+    unit.span(span)
+        .or_else(|| unit.span(span.source_callsite()))
+}
+
 // rstyle-allow(mutated_targets, mutation_per_target): assembles one document from the builder that accumulates it
 fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<Value, String> {
     let tcx = unit.tcx;
@@ -339,15 +346,8 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
         _ => return Err(format!("{} has no signature or body", tcx.def_path_str(id))),
     };
     let missing = || format!("{} has no workspace source span", tcx.def_path_str(id));
-    // A function a library macro generates, as `thread_local!` does, is located at
-    // the workspace invocation that expands it.
-    let mut located = |span: rustc_span::Span| {
-        unit.span(span)
-            .or_else(|| unit.span(span.source_callsite()))
-            .ok_or_else(missing)
-    };
-    let span = located(sig.span.to(body.value.span))?;
-    let signature_span = located(sig.span)?;
+    let span = function_span(unit, sig.span.to(body.value.span)).ok_or_else(missing)?;
+    let signature_span = function_span(unit, sig.span).ok_or_else(missing)?;
     let has_self = sig.decl.implicit_self().has_implicit_self();
     let params = body.params.iter().map(|param| param.pat.hir_id).collect();
     let mut builder = body::Builder::new(unit, id, params, prefix.to_owned());
@@ -380,6 +380,9 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
     ]);
     if let Some(implements) = implements {
         function["implements"] = json!(implements);
+    }
+    if !builder.layouts.is_empty() {
+        function["extensions"]["rust:type-layouts"] = Value::Object(builder.layouts);
     }
     Ok(function)
 }

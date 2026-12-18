@@ -38,6 +38,8 @@ pub struct Builder<'u, 'tcx> {
     pub nodes: Vec<Value>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
+    /// Concrete type layouts requested by a call, keyed by its node ID.
+    pub layouts: serde_json::Map<String, Value>,
 }
 
 /// The parts of a node before it is recorded.
@@ -79,6 +81,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             nodes: vec![],
             symbols: vec![],
             refs: vec![],
+            layouts: serde_json::Map::new(),
         }
     }
 
@@ -1035,8 +1038,13 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 }
                 self.path_reference(res)
             }
-            ExprKind::Call(callee, _) => {
+            ExprKind::Call(callee, args) => {
                 self.type_callee(callee);
+                if args.is_empty()
+                    && let Some(layout) = self.layout_fact(callee)
+                {
+                    self.layouts.insert(id.to_owned(), layout);
+                }
                 Some(self.call_reference(callee))
             }
             ExprKind::MethodCall(_, receiver, _, _) => Some(self.method_reference(expr, receiver)),
@@ -1156,6 +1164,51 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             _ => return None,
         };
         Some(json!({"status": "resolved", "target": target}))
+    }
+
+    /// Query only the type named by a direct standard layout intrinsic. Asking
+    /// for layouts of arbitrary interned types can force unresolved projections.
+    fn layout_fact(&mut self, callee: &'tcx Expr<'tcx>) -> Option<Value> {
+        let ExprKind::Path(ref path) = callee.kind else {
+            return None;
+        };
+        let ty::FnDef(def, args) = *self.typeck.expr_ty(callee).kind() else {
+            return None;
+        };
+        if def.is_local()
+            || !matches!(
+                self.tcx.get_diagnostic_name(def)?.as_str(),
+                "mem_size_of" | "mem_align_of"
+            )
+            || !compiler::standard(self.tcx, def)
+            || self.typeck.qpath_res(path, callee.hir_id) != Res::Def(DefKind::Fn, def)
+        {
+            return None;
+        }
+
+        let arg = args.skip_binder().types().next()?;
+        if arg.references_error()
+            || arg.has_param()
+            || arg.has_infer()
+            || arg.has_placeholders()
+            || arg.has_bound_vars()
+            || arg.has_aliases()
+            || arg.has_coroutines()
+        {
+            return None;
+        }
+        let env = ty::TypingEnv::post_analysis(self.tcx, self.owner);
+        if !arg.is_sized(self.tcx, env) {
+            return None;
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(arg)).ok()?;
+        layout.is_sized().then(|| {
+            json!({
+                "type": self.unit.ty(arg),
+                "size": layout.size.bytes(),
+                "alignment": layout.align.abi.bytes(),
+            })
+        })
     }
 
     fn call_reference(&mut self, callee: &'tcx Expr<'tcx>) -> Value {
