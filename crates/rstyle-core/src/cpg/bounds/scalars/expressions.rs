@@ -4,6 +4,7 @@
 
 mod bytes;
 mod constructors;
+mod destructure;
 mod layout;
 mod leaf;
 mod locals;

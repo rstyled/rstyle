@@ -36,16 +36,22 @@ impl Evaluator<'_, '_, '_> {
         };
         let pattern = self.facts.body.node(binding).ok()?;
         let init = self.facts.body.node(init).ok()?;
-        self.kind(node)?;
-        if !pattern.children.is_empty()
-            || !node.modifiers.is_empty()
-            || pattern.ty != init.ty
-            || pattern.ty != node.ty
-        {
+        if !node.modifiers.is_empty() || pattern.ty != init.ty || pattern.ty != node.ty {
             return None;
         }
-
-        let value = self.value(init, depth.checked_sub(1)?)?;
+        let depth = depth.checked_sub(1)?;
+        if matches!(
+            pattern.kind,
+            NodeKind::PatternTuple | NodeKind::PatternSequence
+        ) && self.plain(node)
+        {
+            return self.destructure(pattern, init, depth);
+        }
+        self.kind(node)?;
+        if !pattern.children.is_empty() {
+            return None;
+        }
+        let value = self.value(init, depth)?;
         self.bind(pattern, value)
     }
 

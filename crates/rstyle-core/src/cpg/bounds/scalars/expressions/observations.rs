@@ -25,6 +25,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
         old?.get(&node.id)
     }
 
+    /// Field identities have no legacy encoding. Absence means unknown.
+    pub(super) fn field_observation(
+        &self,
+        node: &Node,
+    ) -> Option<&'a serde_json::Map<String, Value>> {
+        let table = &self.profile.node_observations.as_ref()?.extension;
+        let role = &self.profile.field_patterns.as_ref()?.fields;
+        let extensions = self.facts.body.function.extensions.as_ref()?;
+        extensions.get(table)?.get(&node.id)?.get(role)?.as_object()
+    }
+
     pub(super) fn pattern_constant(&self, node: &Node, kind: Kind) -> Option<Scalar> {
         let roles = self.profile.node_observations.as_ref();
         let extensions = self.facts.body.function.extensions.as_ref();

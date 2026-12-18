@@ -256,6 +256,7 @@ pub struct PureExpressions {
     pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
     pub node_observations: Option<NodeObservations>,
+    pub field_patterns: Option<FieldPatterns>,
     pub leaf_calls: Option<LeafCalls>,
     /// Closed control transfers have explicit labels, branch edges and loop roles.
     pub structured_control: Option<StructuredControl>,
@@ -327,6 +328,14 @@ pub struct NodeObservations {
     pub pattern_literal: String,
     pub binary_literal: String,
     pub type_layout: String,
+}
+
+/// Compiler roles for explicit positional gaps.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldPatterns {
+    pub fields: String,
+    pub sequence_rest: String,
 }
 
 /// A runtime repeat evaluates its single initializer once at every fixed length.

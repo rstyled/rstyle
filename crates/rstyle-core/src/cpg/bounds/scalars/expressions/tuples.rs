@@ -176,7 +176,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(false)
     }
 
-    fn plain(&self, node: &Node) -> bool {
+    pub(super) fn plain(&self, node: &Node) -> bool {
         !node.synthetic
             && node.value.is_none()
             && node.definition.is_none()

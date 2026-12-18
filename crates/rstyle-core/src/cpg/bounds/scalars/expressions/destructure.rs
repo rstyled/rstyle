@@ -1,0 +1,119 @@
+//! Local destructuring evaluates the whole initializer before installing
+//! scalar bindings. Positional gaps have explicit compiler evidence.
+
+use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
+
+const MAX_FIELDS: usize = 32;
+
+impl Evaluator<'_, '_, '_> {
+    pub(super) fn destructure(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        self.profile.field_patterns.as_ref()?;
+        if !self.profile.ordered_patterns
+            || !self.plain(init)
+            || pattern.children.len() > MAX_FIELDS
+        {
+            return None;
+        }
+        match (pattern.kind, init.kind) {
+            (NodeKind::PatternTuple, NodeKind::Tuple) if self.plain(pattern) => {
+                let Scalar::Tuple(items) = self.scrutinee(init, depth)? else {
+                    return None;
+                };
+                let fields = self.field_observation(pattern)?;
+                let gap = usize::try_from(fields.get("rest_index")?.as_u64()?).ok()?;
+                if fields.len() != 1 {
+                    return None;
+                }
+                let parts = self.facts.body.children(pattern).ok()?;
+                let types = self.facts.ty(init)?.items.as_deref()?;
+                let fields: Vec<_> = types.iter().zip(items).collect();
+                self.positional(&parts, gap, &fields)
+            }
+            (NodeKind::PatternSequence, NodeKind::Array) if self.plain(pattern) => {
+                self.sequence_bindings(pattern, init, depth)
+            }
+            _ => None,
+        }
+    }
+
+    fn sequence_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
+        let role = &self.profile.field_patterns.as_ref()?.sequence_rest;
+        let ty = self.facts.ty(init)?;
+        let element = ty.element.as_ref()?;
+        let width = init.children.len();
+        if ty.kind != TypeKind::Sequence
+            || ty.fixed != Some(true)
+            || ty.length? != u64::try_from(width).ok()?
+            || width > MAX_FIELDS
+        {
+            return None;
+        }
+
+        let mut parts = self.facts.body.children(pattern).ok()?;
+        let gap = parts
+            .iter()
+            .position(|node| matches!(node.modifiers.as_slice(), [tag] if tag == role))?;
+        let rest = parts.remove(gap);
+        let remainder = self.facts.ty(rest)?;
+        if rest.kind != NodeKind::PatternWildcard
+            || !rest.children.is_empty()
+            || rest.synthetic
+            || self.facts.adjusted_of(rest)
+            || self.facts.reference(rest).is_some()
+            || rest.value.is_some()
+            || rest.definition.is_some()
+            || remainder.kind != TypeKind::Sequence
+            || remainder.fixed != Some(true)
+            || remainder.element.as_ref()? != element
+            || remainder.length? != u64::try_from(width.checked_sub(parts.len())?).ok()?
+        {
+            return None;
+        }
+
+        let mut items = Vec::new();
+        for id in &init.children {
+            let field = self.facts.body.node(id).ok()?;
+            if field.ty.as_ref()? != element {
+                return None;
+            }
+            items.push((element, self.value(field, depth.checked_sub(1)?)?));
+        }
+        self.positional(&parts, gap, &items)
+    }
+
+    fn positional(
+        &mut self,
+        parts: &[&Node],
+        gap: usize,
+        items: &[(&String, Scalar)],
+    ) -> Option<()> {
+        let skipped = items.len().checked_sub(parts.len())?;
+        if gap > parts.len() {
+            return None;
+        }
+        for (index, part) in parts.iter().enumerate() {
+            let offset = if index < gap { index } else { index + skipped };
+            let (ty, value) = items.get(offset)?;
+            if part.ty.as_ref()? != *ty {
+                return None;
+            }
+            self.bind_part(part, value)?;
+        }
+        Some(())
+    }
+
+    fn bind_part(&mut self, part: &Node, value: &Scalar) -> Option<()> {
+        if !part.children.is_empty() || !self.plain(part) {
+            return None;
+        }
+        self.kind(part)?;
+        match part.kind {
+            NodeKind::PatternBinding => self.bind(part, value.clone()),
+            NodeKind::PatternWildcard => Some(()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
