@@ -79,6 +79,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         subject: &Node,
         items: &[Scalar],
     ) -> Option<bool> {
+        if pattern.kind == NodeKind::PatternLiteral {
+            return self.named_tuple(pattern, subject, items);
+        }
         if !self.plain(pattern) || pattern.ty != subject.ty {
             return None;
         }
@@ -112,6 +115,50 @@ impl<'a> Evaluator<'_, '_, 'a> {
             self.bind_sites(&sites, selected)?;
         }
         Some(first.is_some())
+    }
+
+    /// A named tuple pattern compares every component of the one resolved
+    /// constant. A mismatch cannot hide missing evidence on another field.
+    fn named_tuple(&self, pattern: &Node, subject: &Node, items: &[Scalar]) -> Option<bool> {
+        let literal = self.constant_literal(pattern)?;
+        let fields = literal.items.as_deref()?;
+        let table = self.profile.node_observations.as_ref().and_then(|roles| {
+            self.facts
+                .body
+                .function
+                .extensions
+                .as_ref()?
+                .get(&roles.extension)
+        });
+        if !self.profile.tuple_patterns
+            || !self.profile.ordered_patterns
+            || subject.kind != NodeKind::Tuple
+            || pattern.ty != subject.ty
+            || pattern.synthetic
+            || self.facts.adjusted_of(pattern)
+            || pattern.definition.is_some()
+            || pattern.label.is_some()
+            || !pattern.children.is_empty()
+            || table.is_some_and(|t| !t.is_object() || t.get(&pattern.id).is_some())
+            || literal.kind != "tuple"
+            || literal.value.is_some()
+            || literal.fields.is_some()
+            || literal.variant.is_some()
+            || !(2..=MAX_PARTS).contains(&items.len())
+            || fields.len() != items.len()
+            || subject.children.len() != items.len()
+        {
+            return None;
+        }
+        let mut matched = true;
+        for ((id, field), value) in subject.children.iter().zip(fields).zip(items) {
+            let part = self.facts.body.node(id).ok()?;
+            if self.kind(part)? != Kind::Bool || !matches!(value, Scalar::Bool(_)) {
+                return None;
+            }
+            matched &= super::decode(field, Kind::Bool)? == *value;
+        }
+        Some(matched)
     }
 
     fn candidate(&self, tuple: &Node, subject: &Node, items: &[Scalar]) -> Option<Candidate<'a>> {
@@ -186,6 +233,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && !self.facts.adjusted_of(node)
     }
 }
+
+#[cfg(test)]
+mod constants;
 
 #[cfg(test)]
 mod tests {
