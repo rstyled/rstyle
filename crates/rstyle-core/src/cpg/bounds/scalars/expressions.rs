@@ -2,6 +2,7 @@
 //! Only publish the root. A statically reducible operand can still be skipped
 //! by short circuiting. Never infer that the skipped node executed.
 
+mod layout;
 mod locals;
 mod named;
 mod patterns;
@@ -52,8 +53,10 @@ impl Evaluator<'_, '_, '_> {
         let ty = self.facts.ty(node)?;
         if !self.profile.types.contains(ty.key.as_ref()?)
             || self.facts.adjusted_of(node)
-            || (!matches!(node.kind, NodeKind::Identifier | NodeKind::PatternLiteral)
-                && self.facts.reference(node).is_some())
+            || (!matches!(
+                node.kind,
+                NodeKind::Identifier | NodeKind::PatternLiteral | NodeKind::Call
+            ) && self.facts.reference(node).is_some())
             || node.synthetic
             || node.label.is_some()
             || node.definition.is_some()
@@ -93,6 +96,7 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
+            (NodeKind::Call, [_]) => self.layout_query(node)?,
             (NodeKind::Cast, [id]) => {
                 let arg = child(id)?;
                 let from = self.kind(arg)?;

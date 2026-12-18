@@ -40,6 +40,11 @@ casts = [
     "integer_to_float", "float_to_float", "float_to_saturating_integer",
 ]
 
+[pure_expressions.layout]
+facts = "rust:type-layouts"
+size = "rust:core::mem::size_of"
+alignment = "rust:core::mem::align_of"
+
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.
 # Cleanup positions include the receiver at 0; arity counts only arguments after it.
 

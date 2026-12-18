@@ -243,12 +243,22 @@ pub struct PureExpressions {
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,
+    pub layout: Option<LayoutQueries>,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,
+}
+
+/// Concrete target measurements and the static operations that select them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutQueries {
+    pub facts: String,
+    pub size: String,
+    pub alignment: String,
 }
 
 /// Trusted roles for the optional extended flow analyses. The capture supplies
