@@ -529,6 +529,7 @@ mod stdin;
 mod store;
 mod tables;
 mod transport;
+mod tuple_constants;
 mod values;
 
 fn parsed(documents: &[String]) -> Vec<Value> {
