@@ -521,6 +521,7 @@ mod ids;
 mod keywords;
 mod layout;
 mod loops;
+mod pattern_fields;
 mod ranges;
 #[cfg(unix)]
 mod runner;

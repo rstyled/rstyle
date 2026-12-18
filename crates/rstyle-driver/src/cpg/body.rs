@@ -846,13 +846,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 self.each(fields.iter().map(|field| field.pat), Self::pat),
             ),
             PatKind::Slice(before, middle, after) => self.sequence_pattern(before, middle, after),
-            PatKind::Ref(inner, ..) => {
-                let mut shape = shape("extension", self.each([inner], Self::pat));
-                shape
-                    .fields
-                    .insert("extension".into(), json!("rust:reference-pattern"));
-                shape
-            }
+            PatKind::Ref(inner, ..) => self.reference_pattern(inner),
             _ => {
                 let (reason, children) = match pat.kind {
                     // The guarded pattern and its guard stay, so their statements still count.
@@ -868,11 +862,44 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 shape
             }
         };
+        self.observe_pattern(pat, shape.children.len());
         let id = self.node(pat.hir_id, pat.span, shape);
         self.check_bound_name(pat);
         self.pattern_reference(pat, &id);
 
         Some(id)
+    }
+
+    fn reference_pattern(&mut self, inner: &'tcx Pat<'tcx>) -> Shape {
+        let mut shape = shape("extension", self.each([inner], Self::pat));
+        shape
+            .fields
+            .insert("extension".into(), json!("rust:reference-pattern"));
+        shape
+    }
+
+    /// A brace pattern names its fields in written order. A positional
+    /// pattern omits the rest from its children, even for a zero-width gap.
+    fn observe_pattern(&mut self, pat: &Pat<'_>, children: usize) {
+        if self.lowering.is_some() {
+            return;
+        }
+        let fields = match pat.kind {
+            PatKind::Struct(_, fields, rest) if fields.len() == children => {
+                let names: Vec<&str> = fields.iter().map(|f| f.ident.name.as_str()).collect();
+                json!({"members": names, "rest": rest.is_some()})
+            }
+            PatKind::Tuple(pats, gap) | PatKind::TupleStruct(_, pats, gap)
+                if pats.len() == children =>
+            {
+                let Some(index) = gap.as_opt_usize() else {
+                    return;
+                };
+                json!({"rest_index": index})
+            }
+            _ => return,
+        };
+        self.observe(self.id(pat.hir_id), "pattern_fields", fields);
     }
 
     /// Bounds are in source order. A lone bound needs its role to distinguish
