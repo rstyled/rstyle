@@ -148,6 +148,19 @@ impl<'a> Tables<'a> {
         self.definition(id?).ok()
     }
 
+    /// Interpret only constants explicitly registered by this producer's scalar contract.
+    pub fn boolean_constant(&self, def: &Definition) -> Option<bool> {
+        let profile = self.scalar_profile()?;
+        if !def.standard || def.kind != DefinitionKind::Constant {
+            return None;
+        }
+        let op = def.operation.as_deref()?;
+        if op == profile.true_constant {
+            return Some(true);
+        }
+        (op == profile.false_constant).then_some(false)
+    }
+
     pub fn ty(&self, id: &str) -> Result<&'a Type, String> {
         lookup(&self.types, id, || format!("Unknown type {id}"))
     }
