@@ -36,6 +36,7 @@ local_bindings = true
 mutable_locals = true
 inert_items = true
 ordered_patterns = true
+tuple_patterns = true
 named_constants = true
 modular_literals = true
 float_bits = ["rust:f32.to_bits", "rust:f64.to_bits"]

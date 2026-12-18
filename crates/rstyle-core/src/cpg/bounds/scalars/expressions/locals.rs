@@ -2,7 +2,8 @@
 //! scope so a binding is visible only after its initializer and within its block.
 
 use super::{Evaluator, Node, NodeKind, Scalar, fits};
-use crate::cpg::model::{AccessMode, RefStatus};
+use crate::cpg::model::{AccessMode, RefStatus, TargetKind};
+use std::collections::BTreeSet;
 
 const MAX_LOCALS: usize = 32;
 const MAX_ACCESSES: usize = 256;
@@ -68,13 +69,19 @@ impl Evaluator<'_, '_, '_> {
     }
 
     pub(super) fn bind(&mut self, pattern: &Node, value: Scalar) -> Option<()> {
+        self.bind_sites(&[pattern], Some(value))
+    }
+
+    pub(super) fn bind_sites(&mut self, sites: &[&Node], value: Option<Scalar>) -> Option<()> {
+        let (pattern, alternatives) = sites.split_first()?;
+        let kind = self.kind(pattern)?;
         if !self.profile.local_bindings
             || self.locals.len() >= MAX_LOCALS
             || self.locals.contains_key(&pattern.id)
             || pattern.kind != NodeKind::PatternBinding
             || pattern.binding_mode.as_deref() != Some("value")
             || !pattern.modifiers.is_empty()
-            || !fits(&value, self.kind(pattern)?)
+            || value.as_ref().is_some_and(|v| !fits(v, kind))
         {
             return None;
         }
@@ -88,11 +95,16 @@ impl Evaluator<'_, '_, '_> {
         if matches.next().is_some()
             || symbol.kind != "local"
             || symbol.ty != pattern.ty
-            || !self.access(pattern, &symbol.id, AccessMode::Write)
+            || !self.access(sites, &symbol.id, AccessMode::Write)
+            || !alternatives
+                .iter()
+                .all(|p| self.aliases(p, pattern, &symbol.id))
         {
             return None;
         }
-        self.locals.insert(pattern.id.clone(), value);
+        if let Some(value) = value {
+            self.locals.insert(pattern.id.clone(), value);
+        }
         Some(())
     }
 
@@ -106,7 +118,7 @@ impl Evaluator<'_, '_, '_> {
             || reference.via.is_some()
             || !node.modifiers.is_empty()
             || symbol.ty != node.ty
-            || !self.access(node, &symbol.id, AccessMode::Read)
+            || !self.access(&[node], &symbol.id, AccessMode::Read)
         {
             return None;
         }
@@ -116,19 +128,39 @@ impl Evaluator<'_, '_, '_> {
         self.locals.get(symbol.node.as_ref()?).cloned()
     }
 
-    // A mutable binding is inert only if the declaration is its sole write.
-    fn access(&self, node: &Node, symbol: &str, mode: AccessMode) -> bool {
+    fn aliases(&self, node: &Node, origin: &Node, symbol: &str) -> bool {
+        let Some(reference) = self.facts.reference(node) else {
+            return false;
+        };
+        node.kind == NodeKind::PatternBinding
+            && node.binding_mode == origin.binding_mode
+            && node.ty == origin.ty
+            && !self.facts.adjusted_of(node)
+            && !node.synthetic
+            && node.modifiers.is_empty()
+            && reference.status == RefStatus::Resolved
+            && reference.dispatch.is_none()
+            && reference.selected.is_none()
+            && reference.via.is_none()
+            && reference.target.as_ref().is_some_and(|target| {
+                target.kind == TargetKind::Symbol && target.id.as_deref() == Some(symbol)
+            })
+    }
+
+    // Each alternative must write exactly once to the same symbol. No write
+    // anywhere else is allowed. Ordinary declarations pass just one site.
+    fn access(&self, sites: &[&Node], symbol: &str, mode: AccessMode) -> bool {
         let accesses = &self.facts.body.function.accesses;
         if accesses.len() > MAX_ACCESSES {
             return false;
         }
-        let mut found = false;
+        let expected: BTreeSet<_> = sites.iter().map(|n| n.id.as_str()).collect();
+        let mut seen = BTreeSet::new();
         for access in accesses {
-            if access.node == node.id {
-                if found || access.symbol != symbol || access.mode != mode {
+            if expected.contains(access.node.as_str()) {
+                if !seen.insert(&access.node) || access.symbol != symbol || access.mode != mode {
                     return false;
                 }
-                found = true;
             } else if mode == AccessMode::Write
                 && access.symbol == symbol
                 && access.mode != AccessMode::Read
@@ -136,7 +168,7 @@ impl Evaluator<'_, '_, '_> {
                 return false;
             }
         }
-        found
+        seen.len() == sites.len()
     }
 }
 

@@ -240,6 +240,9 @@ pub struct PureExpressions {
     /// Evaluate unguarded scalar patterns in order, with explicit endpoint roles.
     #[serde(default)]
     pub ordered_patterns: bool,
+    /// Tuple patterns and their alternatives follow child order and share binding identities.
+    #[serde(default)]
+    pub tuple_patterns: bool,
     /// Exact declaration values have the type and identity of the referenced constant.
     #[serde(default)]
     pub named_constants: bool,

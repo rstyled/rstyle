@@ -10,7 +10,7 @@ impl Evaluator<'_, '_, '_> {
         }
         let (subject, arms) = node.children.split_first()?;
         let subject = self.facts.body.node(subject).ok()?;
-        let value = self.value(subject, depth)?;
+        let value = self.scrutinee(subject, depth)?;
         for id in arms {
             let arm = self.facts.body.node(id).ok()?;
             let [pattern, body] = arm.children.as_slice() else {
@@ -25,24 +25,31 @@ impl Evaluator<'_, '_, '_> {
                 return None;
             }
             let pattern = self.facts.body.node(pattern).ok()?;
-            if !self.accepts(pattern, subject, &value)? {
+            let mut scope = self.clone();
+            if !scope.select_pattern(pattern, subject, &value)? {
                 continue;
             }
             let body = self.facts.body.node(body).ok()?;
             if body.ty != node.ty {
                 return None;
             }
-            if pattern.kind == NodeKind::PatternBinding {
-                let mut scope = self.clone();
-                scope.bind(pattern, value)?;
-                return scope.value(body, depth);
-            }
-            return self.value(body, depth);
+            return scope.value(body, depth);
         }
         None
     }
 
-    fn accepts(&self, pattern: &Node, subject: &Node, value: &Scalar) -> Option<bool> {
+    fn select_pattern(&mut self, pattern: &Node, subject: &Node, value: &Scalar) -> Option<bool> {
+        if let Scalar::Tuple(items) = value {
+            return self.match_tuple(pattern, subject, items);
+        }
+        let matched = self.accepts(pattern, subject, value)?;
+        if matched && pattern.kind == NodeKind::PatternBinding {
+            self.bind(pattern, value.clone())?;
+        }
+        Some(matched)
+    }
+
+    pub(super) fn accepts(&self, pattern: &Node, subject: &Node, value: &Scalar) -> Option<bool> {
         let test = match (pattern.kind, pattern.children.as_slice()) {
             (NodeKind::PatternBinding, [inner])
                 if self.profile.local_bindings

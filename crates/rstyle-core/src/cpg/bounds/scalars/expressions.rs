@@ -12,6 +12,7 @@ mod named;
 mod patterns;
 mod projections;
 mod reals;
+mod tuples;
 mod updates;
 
 use super::operations::{compare, integers, narrow};
@@ -114,6 +115,9 @@ impl Evaluator<'_, '_, '_> {
             (NodeKind::Block, [_, _, ..]) => self.block(node, depth)?,
             (NodeKind::Identifier, []) => self.read(node).or_else(|| self.named(node, kind))?,
             (NodeKind::Match, _) => self.match_value(node, depth)?,
+            (NodeKind::If, [condition, yes, no]) => {
+                self.tuple_condition(node, [child(condition)?, child(yes)?, child(no)?], depth)?
+            }
             (NodeKind::Call, [_]) => self.call(node, depth).or_else(|| self.leaf(node, depth))?,
             (NodeKind::Call, [_, _, ..]) => self.leaf(node, depth)?,
             (NodeKind::Cast, [id]) => {
