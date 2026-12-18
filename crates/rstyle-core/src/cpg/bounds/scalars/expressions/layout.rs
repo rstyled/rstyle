@@ -74,8 +74,7 @@ impl Evaluator<'_, '_, '_> {
 
     fn layout_measurements(&self, node: &Node, key: &str, argument: &str) -> Option<(u64, u64)> {
         let ty = self.facts.type_of(argument)?;
-        let extensions = self.facts.body.function.extensions.as_ref()?;
-        let row = extensions.get(key)?.get(&node.id)?;
+        let row = self.observation(node, key, |o| &o.type_layout)?;
         let size = row.get("size")?.as_u64()?;
         let alignment = row.get("alignment")?.as_u64()?;
         if row.get("type")?.as_str()? != argument
@@ -158,6 +157,7 @@ mod tests {
 
     fn check(doc: Value, enabled: bool, expected: Option<u64>) {
         let mut contract = profile();
+        contract.node_observations = Some(super::super::observations::roles());
         contract.layout = enabled.then(|| LayoutQueries {
             facts: "example:layouts".into(),
             size: "example:size".into(),
@@ -180,6 +180,22 @@ mod tests {
         let definitions = shadowed["unit"]["definitions"].as_array_mut().unwrap();
         definitions.last_mut().unwrap()["standard"] = json!(false);
         check(shadowed, true, None);
+    }
+
+    #[test]
+    fn conflicting_tables_never_establish_a_measurement() {
+        let mut doc = query("example:size");
+        let path = "/unit/functions/1/extensions";
+        let tables = doc.pointer_mut(path).unwrap();
+        tables["example:node-data"] =
+            json!({"call":{"layout":{"type":"packet","size":4,"alignment":4}}});
+        check(doc.clone(), true, None);
+        doc.pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("example:layouts");
+        check(doc, true, Some(4));
     }
 
     #[test]

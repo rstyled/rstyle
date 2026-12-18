@@ -1,7 +1,7 @@
 //! Ordered scalar matches. A pattern with insufficient evidence blocks every
 //! later arm. A wildcard can only follow a proven mismatch.
 
-use super::{Evaluator, Kind, Node, NodeKind, Scalar, fits, literal};
+use super::{Evaluator, Kind, Node, NodeKind, Scalar, fits};
 
 impl Evaluator<'_, '_, '_> {
     pub(super) fn match_value(&self, node: &Node, depth: usize) -> Option<Scalar> {
@@ -88,11 +88,7 @@ impl Evaluator<'_, '_, '_> {
             return None;
         }
         let kind = self.kind(node)?;
-        let value = if self.facts.reference(node).is_some() {
-            self.named(node, kind)?
-        } else {
-            literal(node, kind)?
-        };
+        let value = self.pattern_constant(node, kind)?;
         fits(&value, kind).then_some(value)
     }
 
@@ -163,12 +159,34 @@ mod tests {
         let parsed: Document = serde_json::from_value(doc).unwrap();
         let mut contract = profile();
         contract.ordered_patterns = enabled;
+        contract.node_observations = Some(super::super::observations::roles());
         contract.local_bindings = true;
         with_facts(&parsed, "top", |facts| {
             let want =
                 expected.map(|v| ("top.block".to_owned(), ExactValue::Integer(v.to_string())));
             assert_eq!(result(facts, &contract), want);
         });
+    }
+
+    #[test]
+    fn observed_endpoints_must_be_unique_and_in_the_correct_role() {
+        let mut doc = case(-5, &["low"], &["lower_only"]);
+        let f = &mut doc["unit"]["functions"][1];
+        f["extensions"] =
+            json!({"example:node-data":{"low":{"value":{"kind":"integer","value":"-5"}}}});
+        check(doc.clone(), true, None);
+        let nodes = &mut doc["unit"]["functions"][1]["nodes"];
+        let low = nodes
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["id"] == "low")
+            .unwrap();
+        low.as_object_mut().unwrap().remove("value");
+        check(doc.clone(), true, Some(7));
+        doc["unit"]["functions"][1]["extensions"]["example:node-data"]["low"] =
+            json!({"binary": {"kind":"integer","value":"-5"}});
+        check(doc, true, None);
     }
 
     #[test]

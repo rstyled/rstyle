@@ -254,6 +254,7 @@ pub struct PureExpressions {
     pub float_bits: std::collections::BTreeSet<String>,
     pub byte_reads: Option<ByteReads>,
     pub layout: Option<LayoutQueries>,
+    pub node_observations: Option<NodeObservations>,
     pub leaf_calls: Option<LeafCalls>,
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
@@ -276,6 +277,16 @@ pub struct PureExpressions {
 pub struct LeafCalls {
     pub modifiers: std::collections::BTreeSet<String>,
     pub bottom_coercion: String,
+}
+
+/// Per-node payload names in the producer's registered observation table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeObservations {
+    pub extension: String,
+    pub pattern_literal: String,
+    pub binary_literal: String,
+    pub type_layout: String,
 }
 
 /// Concrete target measurements and the static operations that select them.

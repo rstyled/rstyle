@@ -122,8 +122,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if self.string_literal(node)?.value.is_some() {
             return None;
         }
-        let extensions = self.facts.body.function.extensions.as_ref()?;
-        exact_bytes(extensions.get(&roles.byte_constants)?.get(&node.id)?)
+        exact_bytes(self.observation(node, &roles.byte_constants, |o| &o.binary_literal)?)
     }
 
     fn string_literal<'n>(&self, node: &'n Node) -> Option<&'n Literal> {

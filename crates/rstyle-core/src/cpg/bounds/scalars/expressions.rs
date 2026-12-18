@@ -9,6 +9,7 @@ mod locals;
 mod magnitudes;
 mod methods;
 mod named;
+mod observations;
 mod patterns;
 mod projections;
 mod reals;
