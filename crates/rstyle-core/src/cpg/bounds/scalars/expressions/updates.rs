@@ -233,10 +233,22 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(())
     }
 
+    fn mutable_slot(&self) -> Option<&'a Symbol> {
+        let mut slots = self
+            .facts
+            .body
+            .function
+            .symbols
+            .iter()
+            .filter(|s| s.mutable);
+        let slot = slots.next()?;
+        slots.next().is_none().then_some(slot)
+    }
+
     fn local_inputs(&self, node: &'a Node) -> Option<(&'a Node, &'a Node)> {
         let binding = self.facts.body.child(node, 0).ok()?;
         let init = self.facts.body.child(node, 1).ok()?;
-        let symbol = self.facts.body.function.symbols.first()?;
+        let symbol = self.mutable_slot()?;
         if binding.kind != NodeKind::PatternBinding
             || binding.binding_mode.as_deref()? != "value"
             || !binding.children.is_empty()
@@ -258,7 +270,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         depth: usize,
     ) -> Option<()> {
         let (place, rhs, mode) = self.write_inputs(node)?;
-        let symbol = self.facts.body.function.symbols.first()?;
+        let symbol = self.mutable_slot()?;
         let next = self.operand(rhs, cursor, depth.checked_sub(1)?)?;
         cursor.write(place, mode, node)?;
         let key = symbol.node.as_ref()?;
@@ -278,7 +290,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         };
         let place = self.facts.body.node(left).ok()?;
         let rhs = self.facts.body.node(right).ok()?;
-        let symbol = self.facts.body.function.symbols.first()?;
+        let symbol = self.mutable_slot()?;
         let reference = self.facts.reference(place)?;
         if self.facts.ty(node)?.kind != TypeKind::Unit
             || !place.children.is_empty()

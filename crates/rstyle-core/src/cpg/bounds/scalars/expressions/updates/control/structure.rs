@@ -116,7 +116,21 @@ impl<'a> Evaluator<'_, '_, 'a> {
         match node.kind {
             NodeKind::Block => self.control_block(node, next, plan, depth),
             NodeKind::Loop => self.repetition(node, next, plan, depth),
-            _ => self.eager(node, (Action::Output(node), next), plan, depth),
+            _ => self.output_value(node, next, plan, depth),
+        }
+    }
+
+    fn output_value(
+        &self,
+        node: &'a Node,
+        next: Edge<'a>,
+        plan: &mut Program<'a>,
+        depth: usize,
+    ) -> Option<&'a str> {
+        if node.kind == NodeKind::Match && self.guards_enabled() {
+            self.guarded_match(node, next, plan, depth)
+        } else {
+            self.eager(node, (Action::Output(node), next), plan, depth)
         }
     }
 
@@ -204,9 +218,32 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if self.facts.ty(node)?.kind != TypeKind::Unit || !self.effect_type(yes) {
             return None;
         }
-        let join = plan.put(node, Action::Join, next)?;
-        let body = self.control_block(yes, Edge::normal(join), plan, depth)?;
+        let join = plan.put(node, Action::EndGuard, next)?;
+        let body = self.branch_body(yes, Edge::normal(join), plan, depth)?;
         self.guard_edges(guard, (body, node), plan, depth)
+    }
+
+    /// A test can perform the only write and leave an empty unit body.
+    fn branch_body(
+        &self,
+        node: &'a Node,
+        next: Edge<'a>,
+        plan: &mut Program<'a>,
+        depth: usize,
+    ) -> Option<&'a str> {
+        if !node.children.is_empty() {
+            return self.control_block(node, next, plan, depth);
+        }
+        depth.checked_sub(1)?;
+        if node.kind != NodeKind::Block
+            || node.synthetic
+            || node.label.is_some()
+            || !self.guarded_control()
+            || self.facts.ty(node)?.kind != TypeKind::Unit
+        {
+            return None;
+        }
+        self.join_control(node, next, plan)
     }
 
     fn repetition(
@@ -233,7 +270,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             (NodeKind::Loop, [body]) => (None, *body),
             (NodeKind::While, [guard, body]) => (Some(*guard), *body),
             (NodeKind::While, [guard, body, suffix]) => {
-                plan.synthetic += self.while_suffix(&suffix.id)?;
+                plan.omitted += self.while_suffix(&suffix.id)?;
                 (Some(*guard), *body)
             }
             _ => return None,
@@ -256,7 +293,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<&'a str> {
         plan.scopes.push(node);
         let repeat = Edge::repeat(node, "normal");
-        let first = self.control_block(body, repeat, plan, depth)?;
+        let first = self.branch_body(body, repeat, plan, depth)?;
         plan.scopes.pop()?;
         Some(first)
     }
@@ -296,7 +333,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             kind: "false",
             role: (owner.kind == NodeKind::While).then_some("loop_exit"),
         };
-        self.eager(guard, (Action::Branch(guard, yes), no), plan, depth)
+        if self.guarded_control() {
+            self.guard_chain(guard, (yes, no), plan, depth)
+        } else {
+            self.eager(guard, (Action::Branch(guard, yes), no), plan, depth)
+        }
     }
 
     fn jump(&self, node: &'a Node, plan: &mut Program<'a>, depth: usize) -> Option<&'a str> {
@@ -340,7 +381,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         self.eager(initial, (Action::Join, Edge::normal(declare)), plan, depth)
     }
 
-    fn control_write(
+    pub(super) fn control_write(
         &self,
         node: &'a Node,
         next: Edge<'a>,
@@ -363,7 +404,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     /// Each operand tree is effect free and eager, so its exact value can be
     /// computed at completion without retaining any per-visit intermediates.
-    fn eager(
+    pub(super) fn eager(
         &self,
         node: &'a Node,
         action: (Action<'a>, Edge<'a>),

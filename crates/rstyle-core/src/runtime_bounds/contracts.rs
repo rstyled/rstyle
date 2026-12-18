@@ -290,6 +290,9 @@ pub struct SumConstructors {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StructuredControl {
+    /// Ordered conjunctions bind a successful pattern only in their true continuation.
+    #[serde(default)]
+    pub guarded_patterns: bool,
     pub modifiers: std::collections::BTreeSet<String>,
     pub bottom_coercion: String,
     pub while_lowering: String,

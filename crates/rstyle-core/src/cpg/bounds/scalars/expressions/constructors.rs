@@ -145,6 +145,27 @@ impl<'a> Evaluator<'_, '_, 'a> {
         };
         let pattern = self.facts.body.node(pattern).ok()?;
         let subject = self.facts.body.node(subject).ok()?;
+        if condition.kind != NodeKind::PatternCondition
+            || self.kind(condition)? != Kind::Bool
+            || !condition.modifiers.is_empty()
+        {
+            return None;
+        }
+        let (binding, payload) = self.constructor_inputs(pattern, subject)?;
+        let value = match payload {
+            Some(input) => Some(self.value(input, depth)?),
+            None => None,
+        };
+        self.bind_sites(&[binding], value)?;
+        Some(payload.is_some())
+    }
+
+    /// Verify all declaration links without executing a possibly skipped operand.
+    pub(super) fn constructor_inputs(
+        &self,
+        pattern: &Node,
+        subject: &Node,
+    ) -> Option<(&'a Node, Option<&'a Node>)> {
         let [binding] = pattern.children.as_slice() else {
             return None;
         };
@@ -156,10 +177,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .tables
             .definition(sum.definition.as_deref()?)
             .ok()?;
-        if condition.kind != NodeKind::PatternCondition
-            || self.kind(condition)? != Kind::Bool
-            || !condition.modifiers.is_empty()
-            || pattern.kind != NodeKind::PatternConstructor
+        if pattern.kind != NodeKind::PatternConstructor
+            || binding.kind != NodeKind::PatternBinding
             || pattern.ty != subject.ty
             || !binding.children.is_empty()
             || binding.value.is_some()
@@ -180,15 +199,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 }
                 None
             }
-            (NodeKind::Call, [_, _]) => Some(self.payload(subject, sum, pattern, depth)?),
+            (NodeKind::Call, [_, _]) => Some(self.payload_argument(subject, sum, pattern)?),
             _ => return None,
         };
-        let matched = value.is_some();
-        self.bind_sites(&[binding], value)?;
-        Some(matched)
+        Some((binding, value))
     }
 
-    fn payload(&self, call: &Node, sum: &Type, pattern: &Node, depth: usize) -> Option<Scalar> {
+    fn payload_argument(&self, call: &Node, sum: &Type, pattern: &Node) -> Option<&'a Node> {
         let [name, argument] = call.children.as_slice() else {
             return None;
         };
@@ -213,6 +230,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        self.value(argument, depth)
+        Some(argument)
     }
 }

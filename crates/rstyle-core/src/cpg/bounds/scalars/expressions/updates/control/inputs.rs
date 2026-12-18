@@ -15,6 +15,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         };
         let roles = self.profile.structured_control.as_ref()?;
+        let guarded = self.guarded_control();
         if roles.bottom_coercion.is_empty()
             || roles.while_lowering.is_empty()
             || root.kind != NodeKind::Block
@@ -30,7 +31,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             || exit.id == cfg.entry
             || !self.locals.is_empty()
             || !self.parameters.is_empty()
-            || !function.nodes.iter().any(structured)
+            || !(guarded || function.nodes.iter().any(structured))
         {
             return None;
         }
@@ -39,7 +40,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 return None;
             }
         }
-        self.control_storage(function)?;
+        if guarded {
+            self.guard_storage(function)?;
+        } else {
+            self.control_storage(function)?;
+        }
         Some(&exit.id)
     }
 
@@ -66,7 +71,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && (node.kind == NodeKind::PatternBinding || node.binding_mode.is_none())
             && (node.operator.is_none()
                 || matches!(node.kind, NodeKind::CompoundAssignment | NodeKind::Operator))
-            && (node.kind == NodeKind::Identifier || self.facts.reference(node).is_none())
+            && (node.kind == NodeKind::Identifier
+                || self.facts.reference(node).is_none()
+                || (self.guards_enabled()
+                    && matches!(node.kind, NodeKind::Call | NodeKind::PatternConstructor)))
             && (!self.facts.adjusted_of(node) || self.bottom_to_unit(node) == Some(true))
     }
 
@@ -148,7 +156,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .then_some(())
     }
 
-    fn identifier_access(&self, node: &Node, parent: &Node, symbol: &Symbol) -> Option<AccessMode> {
+    pub(super) fn identifier_access(
+        &self,
+        node: &Node,
+        parent: &Node,
+        symbol: &Symbol,
+    ) -> Option<AccessMode> {
         let reference = self.facts.reference(node)?;
         if self.facts.local(node)? != symbol.id
             || node.ty != symbol.ty

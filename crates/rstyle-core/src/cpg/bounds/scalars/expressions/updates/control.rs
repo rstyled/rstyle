@@ -3,6 +3,7 @@
 //! graph, then execute only the selected path in a private local environment.
 
 mod graph;
+mod guards;
 mod inputs;
 mod structure;
 
@@ -38,37 +39,72 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let mut result = None;
         for _ in 1..LIMIT {
             let (action, next) = program.instruction(at)?;
-            let edge = match action {
-                Action::Join => next,
-                _ if result.is_some() => return None,
-                Action::Branch(test, yes) => match self.value(test, depth)? {
-                    Scalar::Bool(true) => yes,
-                    Scalar::Bool(false) => next,
-                    _ => return None,
-                },
-                Action::Output(value) => {
-                    result = Some(self.value(value, depth)?);
-                    next
-                }
-                Action::Declare(binding, initial) if self.locals.is_empty() => {
-                    let value = self.value(initial, depth)?;
-                    self.locals.insert(binding.id.clone(), value);
-                    next
-                }
-                Action::Assign(operation, place, rhs) => {
-                    let key = self.facts.body.function.symbols.first()?.node.as_ref()?;
-                    let value = self.value(rhs, depth)?;
-                    let updated = self.updated_value(operation, self.kind(place)?, key, value)?;
-                    *self.locals.get_mut(key)? = updated;
-                    next
-                }
-                _ => return None,
-            };
+            let edge = self.execute_action((action, next), &mut result, depth)?;
+            if matches!(action, Action::EndGuard)
+                || matches!(edge.kind, "false" | "default" | "break" | "continue")
+                || edge.role == Some("back_edge")
+            {
+                self.leave_guards();
+            }
             at = program.target(edge)?;
             if at == exit {
                 return result;
             }
         }
         None
+    }
+
+    fn execute_action(
+        &mut self,
+        (action, next): (Action<'a>, Edge<'a>),
+        result: &mut Option<Scalar>,
+        depth: usize,
+    ) -> Option<Edge<'a>> {
+        Some(match action {
+            Action::Join => next,
+            _ if result.is_some() => return None,
+            Action::Pattern(binding, input, yes) => {
+                let value = match input {
+                    Some(arg) => Some(self.value(arg, depth)?),
+                    None => None,
+                };
+                self.bind_sites(&[binding], value)?;
+                if input.is_some() { yes } else { next }
+            }
+            Action::EndGuard => next,
+            Action::Branch(test, yes) => match self.value(test, depth)? {
+                Scalar::Bool(true) => yes,
+                Scalar::Bool(false) => next,
+                _ => return None,
+            },
+            Action::Output(value) => {
+                *result = Some(self.value(value, depth)?);
+                next
+            }
+            Action::Declare(binding, initial) if self.locals.is_empty() => {
+                let value = self.value(initial, depth)?;
+                self.locals.insert(binding.id.clone(), value);
+                next
+            }
+            Action::Assign(operation, place, rhs) => {
+                self.execute_write(operation, place, rhs, depth)?;
+                next
+            }
+            _ => return None,
+        })
+    }
+
+    fn execute_write(
+        &mut self,
+        operation: &Node,
+        place: &Node,
+        rhs: &Node,
+        depth: usize,
+    ) -> Option<()> {
+        let key = self.mutable_slot()?.node.as_ref()?;
+        let value = self.value(rhs, depth)?;
+        let updated = self.updated_value(operation, self.kind(place)?, key, value)?;
+        *self.locals.get_mut(key)? = updated;
+        Some(())
     }
 }

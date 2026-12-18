@@ -35,6 +35,8 @@ pub(super) enum Action<'a> {
     Join,
     Divergent,
     Branch(&'a Node, Edge<'a>),
+    Pattern(&'a Node, Option<&'a Node>, Edge<'a>),
+    EndGuard,
     Declare(&'a Node, &'a Node),
     Assign(&'a Node, &'a Node, &'a Node),
     Output(&'a Node),
@@ -45,7 +47,7 @@ pub(super) struct Program<'a> {
     steps: BTreeMap<&'a str, (Action<'a>, Edge<'a>)>,
     pub(super) scopes: Vec<&'a Node>,
     pub(super) heads: BTreeMap<&'a str, &'a str>,
-    pub(super) synthetic: usize,
+    pub(super) omitted: usize,
 }
 
 impl<'a> Program<'a> {
@@ -103,7 +105,7 @@ impl<'a> Program<'a> {
     /// false ones. Syntax after an unconditional transfer has no incoming edge.
     pub(super) fn verify(&self, function: &Function, first: &'a str, exit: &str) -> Option<()> {
         let cfg = &function.cfg;
-        if self.steps.len() + self.synthetic != function.nodes.len() {
+        if self.steps.len() + self.omitted != function.nodes.len() {
             return None;
         }
         let mut edges = recorded_edges(function)?;
@@ -118,7 +120,7 @@ impl<'a> Program<'a> {
             }
             let (action, next) = self.instruction(at)?;
             let alternative = match action {
-                Action::Branch(_, yes) => Some(yes),
+                Action::Branch(_, yes) | Action::Pattern(_, _, yes) => Some(yes),
                 Action::Divergent => return None,
                 _ => None,
             };

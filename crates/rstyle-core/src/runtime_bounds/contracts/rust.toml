@@ -52,6 +52,7 @@ variant = "variant_definition"
 single_payload = ["rust:Option"]
 
 [pure_expressions.structured_control]
+guarded_patterns = true
 modifiers = ["const"]
 bottom_coercion = "rust:never-to-any"
 while_lowering = "while"
