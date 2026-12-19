@@ -64,6 +64,7 @@ guarded_patterns = true
 conditional_bindings = true
 local_sum_guards = true
 tuple_guard_returns = true
+tuple_guard_retries = true
 modifiers = ["const"]
 bottom_coercion = "rust:never-to-any"
 while_lowering = "while"

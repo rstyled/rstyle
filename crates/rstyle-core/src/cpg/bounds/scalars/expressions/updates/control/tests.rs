@@ -20,6 +20,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             conditional_bindings: false,
             local_sum_guards: false,
             tuple_guard_returns: false,
+            tuple_guard_retries: false,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".to_owned(),
             while_lowering: "example:pretest".to_owned(),

@@ -152,7 +152,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         self.tuple_steps(subject, Edge::normal(test), plan, depth)
     }
 
-    fn tuple_steps(
+    pub(super) fn tuple_steps(
         &self,
         node: &'a Node,
         next: Edge<'a>,

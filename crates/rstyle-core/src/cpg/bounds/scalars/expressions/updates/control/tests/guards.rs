@@ -1,4 +1,5 @@
 mod fixtures;
+mod retry;
 mod stored;
 
 use super::{edge, node};
@@ -13,8 +14,7 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     check_stored(doc, enabled, false, expected)
 }
 
-fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) {
-    let doc: Document = serde_json::from_value(doc).unwrap();
+fn guard_profile(enabled: bool, stored: bool) -> PureExpressions {
     let mut roles = PureExpressions {
         ordered_patterns: true,
         local_bindings: true,
@@ -30,6 +30,7 @@ fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) 
             conditional_bindings: true,
             local_sum_guards: stored,
             tuple_guard_returns: false,
+            tuple_guard_retries: false,
             modifiers: Default::default(),
             bottom_coercion: "example:coerce".into(),
             while_lowering: "example:pretest".into(),
@@ -40,6 +41,15 @@ fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) 
     roles
         .operators
         .extend(["gt".to_owned(), "and".to_owned(), "lt".to_owned()]);
+    roles
+}
+
+fn check_stored(doc: Value, enabled: bool, stored: bool, expected: Option<i32>) {
+    evaluate(doc, guard_profile(enabled, stored), expected);
+}
+
+fn evaluate(doc: Value, roles: PureExpressions, expected: Option<i32>) {
+    let doc: Document = serde_json::from_value(doc).unwrap();
     with_facts(&doc, "top", |facts| {
         let want = expected.map(|x| ("top.block".to_owned(), ExactValue::Integer(x.to_string())));
         assert_eq!(result(facts, &roles), want);

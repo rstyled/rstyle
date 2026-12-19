@@ -36,8 +36,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let tuple = self.tuple_return(root, &exit.id);
+        plan.retry = self.retry_inputs();
         for node in &function.nodes {
-            let alias = tuple.is_some_and(|flow| flow.alias.id == node.id);
+            let alias = tuple.is_some_and(|flow| flow.alias.id == node.id)
+                || plan.retry.is_some_and(|retry| retry.sites[1].id == node.id);
             if node.id == cfg.entry || node.id == exit.id || !self.control_node(node, alias) {
                 return None;
             }

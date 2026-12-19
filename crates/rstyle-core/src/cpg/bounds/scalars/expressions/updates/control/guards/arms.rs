@@ -1,12 +1,13 @@
-//! A failed guard on a disjunction may retry with another binding. Restrict
-//! evaluation to one candidate and a final, unguarded wildcard until those
-//! transfers are individually evidenced by the producer.
+//! A guarded candidate and its final unguarded fallback. Only an explicitly
+//! verified dispatch may retry a candidate with a different binding.
+use super::super::retry::Retry;
 use super::{Action, Edge, Evaluator, Node, NodeKind, Outcomes, Program};
 
 struct Arms<'a> {
     subject: &'a Node,
     pattern: &'a Node,
     test: &'a Node,
+    guard: &'a Node,
     hit: &'a Node,
     wildcard: &'a Node,
     miss: &'a Node,
@@ -58,11 +59,37 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(Arms {
             subject,
             pattern,
+            guard,
             test,
             hit,
             wildcard,
             miss,
         })
+    }
+
+    pub(in super::super) fn retry_inputs(&self) -> Option<Retry<'a>> {
+        if !self.guards_enabled()
+            || !self.profile.tuple_patterns
+            || !self
+                .profile
+                .structured_control
+                .as_ref()?
+                .tuple_guard_retries
+        {
+            return None;
+        }
+        let mut candidates = self
+            .facts
+            .body
+            .function
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Match);
+        let arms = self.guarded_arms(candidates.next()?)?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        self.retry_pair(arms.subject, arms.pattern, arms.guard)
     }
 
     fn arm_outputs(
@@ -87,6 +114,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn arm_pattern(
+        &self,
+        arms: &Arms<'a>,
+        outcomes: Outcomes<'a>,
+        plan: &mut Program<'a>,
+        depth: usize,
+    ) -> Option<&'a str> {
+        if arms.pattern.kind == NodeKind::PatternOr {
+            self.retry_guard(arms.test, outcomes, plan, depth)
+        } else {
+            self.single_candidate(arms, outcomes, plan, depth)
+        }
+    }
+
+    fn single_candidate(
         &self,
         arms: &Arms<'a>,
         (yes, no): Outcomes<'a>,

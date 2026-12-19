@@ -16,15 +16,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         function: &'a Function,
         plan: &mut Program<'a>,
     ) -> Option<()> {
-        let (declarations, writes) = self.guard_slots(function, plan)?;
-        self.guard_sites(function, declarations, writes)
+        let mut storage = self.guard_slots(function, plan)?;
+        let sites = plan.retry.map(|r| r.sites);
+        if let Some([primary, alias]) = sites {
+            let symbol = *storage.0.get(primary.id.as_str())?;
+            self.plain_reference(alias, symbol)?;
+            if symbol.mutable || storage.0.insert(&alias.id, symbol).is_some() {
+                return None;
+            }
+        }
+        self.guard_sites(function, storage, sites)
     }
 
     fn guard_sites(
         &self,
         function: &'a Function,
-        mut declarations: Declarations<'a>,
-        mut writes: Writes<'a>,
+        (mut declarations, mut writes): (Declarations<'a>, Writes<'a>),
+        sites: Option<[&Node; 2]>,
     ) -> Option<()> {
         let parents = parents(function);
         let mut accesses = BTreeMap::new();
@@ -39,7 +47,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             let expected = match node.kind {
                 NodeKind::PatternBinding => {
                     let symbol = declarations.remove(site)?;
-                    declaration_access(node, parents.get(site)?, symbol)?
+                    if sites.is_some_and(|pair| pair.iter().any(|part| part.id == node.id)) {
+                        (symbol.id.as_str(), AccessMode::Write)
+                    } else {
+                        declaration_access(node, parents.get(site)?, symbol)?
+                    }
                 }
                 NodeKind::Identifier => {
                     let reference = self.facts.reference(node)?;

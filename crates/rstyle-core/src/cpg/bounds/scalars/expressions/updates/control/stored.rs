@@ -21,6 +21,7 @@ pub(super) struct SumSlot<'a> {
 pub(super) struct Frame {
     pub(super) result: Option<Scalar>,
     stored: Option<Payload>,
+    pub(super) pending: Option<Scalar>,
 }
 
 enum Payload {
@@ -51,10 +52,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn execute_pattern(
         &mut self,
         (action, next): (Action<'a>, Edge<'a>),
-        frame: &Frame,
+        frame: &mut Frame,
         depth: usize,
     ) -> Option<Edge<'a>> {
         let (binding, value, yes) = match action {
+            Action::StartPair(_) | Action::RetryPair(_, _) => {
+                return self.execute_retry((action, next), frame, depth);
+            }
             Action::Pattern(binding, input, yes) => {
                 let value = match input {
                     Some(arg) => Some(self.value(arg, depth)?),

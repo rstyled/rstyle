@@ -329,6 +329,9 @@ pub struct StructuredControl {
     /// A successful tuple alternative may return its binding from a pre-test loop.
     #[serde(default)]
     pub tuple_guard_returns: bool,
+    /// A failed guard dispatches to the next ordered tuple case, then to default.
+    #[serde(default)]
+    pub tuple_guard_retries: bool,
     pub modifiers: std::collections::BTreeSet<String>,
     pub bottom_coercion: String,
     pub while_lowering: String,
