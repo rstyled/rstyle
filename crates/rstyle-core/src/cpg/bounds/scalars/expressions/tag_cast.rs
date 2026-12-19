@@ -1,7 +1,7 @@
 //! A direct cast of a unit constructor uses its declared tag. Keep the full
 //! integer through conversion, including an unsigned result wider than i128.
 
-use super::{Evaluator, ExactValue, Integer, Kind, Node, NodeKind, TypeKind, narrow};
+use super::{Evaluator, ExactValue, Integer, Kind, Node, NodeKind, Scalar, TypeKind, narrow};
 use crate::cpg::model::{Origin, Scope, Variant};
 use serde::Deserialize;
 
@@ -22,6 +22,23 @@ struct Tag<'a> {
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn tag_cast(&self, root: &Node) -> Option<ExactValue> {
+        let (raw, target) = self.tag_conversion(root)?;
+        Some(ExactValue::Integer(convert(raw, target)))
+    }
+
+    /// Scalar operands have signed 128-bit storage. Keep larger unsigned
+    /// results available at the root without treating them as negative.
+    pub(super) fn tag_operand(&self, cast: &Node) -> Option<Scalar> {
+        let (raw, target) = self.tag_conversion(cast)?;
+        let value = match (target.bits, target.signed) {
+            (128, false) => i128::try_from(raw).ok()?,
+            (128, true) => raw.cast_signed(),
+            _ => narrow(raw.cast_signed(), target),
+        };
+        Some(Scalar::Int(value))
+    }
+
+    fn tag_conversion(&self, root: &Node) -> Option<(u128, Integer)> {
         if !self.profile.casts.contains("tag_to_integer")
             || !self.profile.casts.contains("integer_to_integer")
             || !root.modifiers.is_empty()
@@ -56,7 +73,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let raw = decode(tag.value, repr, variant.discriminant)?;
-        Some(ExactValue::Integer(convert(raw, target)))
+        Some((raw, target))
     }
 
     fn observed_tag(&self, cast: &Node) -> Option<Tag<'a>> {
