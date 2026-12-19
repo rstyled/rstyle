@@ -6,6 +6,7 @@
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
 //! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
 
+mod ignored_patterns;
 mod resource_writes;
 mod transfers;
 
@@ -39,7 +40,7 @@ pub struct Builder<'u, 'tcx> {
     pub diverging: HashSet<String>,
     bound: HashSet<HirId>,
     pub nodes: Vec<Value>,
-    /// Direct local paths ignored by a wildcard. Their names still resolve.
+    /// Names ignored by patterns retain their references and evaluation sites.
     pub unread: HashSet<String>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
@@ -783,6 +784,8 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             && self.typeck.expr_adjustments(init).is_empty()
         {
             self.unread.insert(id.clone());
+        } else if let Some(name) = self.ignored_upvar(local, init) {
+            self.unread.insert(self.id(name));
         }
         Some(id)
     }
