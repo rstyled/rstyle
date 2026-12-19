@@ -5,6 +5,8 @@ use super::{Evaluator, MAX_FIELDS, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::model::{Definition, DefinitionKind, Dispatch, Scope, TargetKind, TypeField};
 use std::collections::BTreeSet;
 
+mod tags;
+
 pub(in super::super) struct Payload<'a> {
     constructor: &'a str,
     fields: &'a [TypeField],
@@ -25,8 +27,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .tables
             .definition(ty.definition.as_deref()?)
             .ok()?;
+        if !ty.modifiers.is_empty() {
+            self.payload_tags(ty)?;
+        }
         if !self.facts.tables.no_own_destructor(ty)
-            || !ty.modifiers.is_empty()
             || !ty.arguments.as_ref()?.is_empty()
             || owner.scope != Scope::Unit
             || owner.standard
@@ -192,6 +196,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
         if pattern.kind != NodeKind::PatternConstructor {
             return None;
+        }
+        if self.other_payload(pattern, subject, payload)? {
+            return Some(false);
         }
         let order = self.payload_order(pattern, subject, payload)?;
         let mut matched = true;
