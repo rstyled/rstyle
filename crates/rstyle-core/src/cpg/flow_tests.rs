@@ -133,6 +133,114 @@ fn bare(edges: &[(&'static str, &'static str, &'static str)]) -> Function {
     .function()
 }
 
+mod resources {
+    use super::{ENTRY, EXIT, bare, coverage, unit};
+    use crate::cpg::flow::{Derived, attach_resource_writes, derive};
+    use crate::cpg::model::{Function, NodeKind};
+    use crate::cpg::tree::Tables;
+    use crate::runtime_bounds::contracts::Contracts;
+    use serde_json::{Value, json};
+
+    const PROFILE: &str = r#"
+schema = "rstyle.library-contracts/1"
+namespace = "sample"
+[resources]
+producer = { name = "frontend", versions = ["1"] }
+extension = "sample:effects"
+writes = "outputs"
+"#;
+
+    fn sequence(first: &'static str, last: &'static str, observations: Value) -> Function {
+        let mut f = bare(&[
+            (ENTRY, first, "normal"),
+            (first, last, "normal"),
+            (last, "root", "normal"),
+            ("root", EXIT, "normal"),
+        ]);
+        for n in &mut f.nodes {
+            if n.id == "root" {
+                n.kind = NodeKind::Block;
+                n.children = vec![first.to_owned(), last.to_owned()];
+            } else {
+                n.kind = NodeKind::Unsupported;
+            }
+        }
+        f.extensions =
+            Some(serde_json::from_value(json!({"sample:effects":observations})).unwrap());
+        f
+    }
+
+    fn observe(f: &Function, contracted: bool) -> Derived {
+        let contracts = Contracts::parse_all(&[PROFILE]).unwrap();
+        let unit = unit("sample");
+        let tables = if contracted {
+            Tables::with_contracts(&unit, &contracts)
+        } else {
+            Tables::new(&unit)
+        }
+        .unwrap();
+        let mut facts = derive(&coverage("supported", "supported"), f, &tables);
+        attach_resource_writes(&tables, f, &mut facts);
+        facts
+    }
+
+    fn rows() -> Value {
+        json!({
+            "one": {"outputs": {"implicit": ["a","b"], "explicit":[]}},
+            "two": {"outputs": {"implicit": [], "explicit":["b"]}}
+        })
+    }
+
+    #[test]
+    fn resource_writers_follow_execution_order_and_kill_only_matching_names() {
+        let forward = sequence("one", "two", rows());
+        let back = sequence("two", "one", rows());
+        let a = observe(&forward, true).resource_exit.unwrap();
+        let b = observe(&back, true).resource_exit.unwrap();
+        assert_eq!(a.exit, EXIT);
+        assert_eq!(a.sites, ["one", "two"]);
+        assert_eq!(b.sites, ["two", "one"]);
+        assert_eq!(a.last_writes["a"], b.last_writes["a"]);
+        assert_eq!(a.last_writes["b"].node, "two");
+        assert!(!a.last_writes["b"].implicit);
+        assert_eq!(b.last_writes["b"].node, "one");
+        assert!(b.last_writes["b"].implicit);
+    }
+
+    #[test]
+    fn a_known_empty_set_requires_a_contract_and_every_observation() {
+        let empty = json!({"outputs": {"implicit": [], "explicit":[]}});
+        let mut f = sequence("one", "two", json!({"one":empty, "two":empty}));
+        let summary = observe(&f, true).resource_exit.unwrap();
+        assert!(summary.last_writes.is_empty());
+        assert!(observe(&f, false).resource_exit.is_none());
+        f.extensions = None;
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+
+    #[test]
+    fn resource_writes_require_disjoint_complete_names_and_a_linear_path() {
+        for invalid in [
+            json!({"implicit":["a","a"],"explicit":[]}),
+            json!({"implicit":["a"],"explicit":["a"]}),
+            json!({"implicit":[""],"explicit":[]}),
+            json!({"implicit":[]}),
+            json!({"implicit":[],"explicit":[], "extra":true}),
+        ] {
+            let mut observations = rows();
+            observations["two"]["outputs"] = invalid;
+            let f = sequence("one", "two", observations);
+            assert!(observe(&f, true).resource_exit.is_none());
+        }
+        let mut f = sequence("one", "two", rows());
+        let mut bypass = f.cfg.edges[0].clone();
+        bypass.id = "bypass".into();
+        bypass.target = "two".into();
+        f.cfg.edges.push(bypass);
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+}
+
 fn parent(flow: &Flow<'_>, tree: &super::flow::Tree, id: &str) -> Option<String> {
     tree.parent(flow.vertex(id).unwrap())
         .map(|parent| flow.id(parent).to_owned())
