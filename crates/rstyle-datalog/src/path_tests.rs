@@ -9,15 +9,18 @@ use rstyle_core::cpg::model::{
 };
 use rstyle_core::cpg::tree::{Body, Tables};
 
-use crate::emit::{Arg, Emitter, Rel};
+use crate::emit::{Arg, EmitLayers, Emitter, Rel};
 use crate::emit_cfg::graphs;
 use crate::emit_syntax::condition;
+
+mod bindings;
 
 // A stable identity can occur in several input documents. Never combine
 // constraints from one revision with a control graph from another.
 #[derive(Default)]
 pub(crate) struct Index<'a> {
     owners: HashMap<&'a str, Snapshot<'a>>,
+    bindings: bindings::Index<'a>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -27,7 +30,22 @@ struct Snapshot<'a> {
 }
 
 impl<'a> Index<'a> {
-    pub fn emit(
+    pub fn emit_layers(
+        &mut self,
+        emitter: &mut Emitter,
+        (unit, tables): (&'a Unit, &Tables<'a>),
+        layers: EmitLayers,
+    ) -> Result<(), String> {
+        if layers.has(EmitLayers::PATH_BINDINGS) {
+            self.bindings.emit(emitter, unit, tables)?;
+        }
+        if layers.has(EmitLayers::PATH_TESTS) {
+            self.emit(emitter, unit, tables)?;
+        }
+        Ok(())
+    }
+
+    fn emit(
         &mut self,
         emitter: &mut Emitter,
         unit: &'a Unit,
@@ -115,6 +133,16 @@ fn unstable(function: &Function) -> HashSet<&str> {
     changed
 }
 
+fn formals(function: &Function) -> impl Iterator<Item = (&str, &str)> {
+    let sig = &function.signature;
+    let receiver = sig.receiver.iter().map(|p| (&p.symbol, &p.ty));
+    let parameters = sig.parameters.iter().map(|p| (&p.symbol, &p.ty));
+    receiver
+        .chain(parameters)
+        .filter(|(sym, _)| !sym.is_empty())
+        .map(|(sym, ty)| (sym.as_str(), ty.as_str()))
+}
+
 fn stable_reads(function: &Function) -> Reads<'_> {
     let mut changed = unstable(function);
     let captures = function
@@ -126,20 +154,15 @@ fn stable_reads(function: &Function) -> Reads<'_> {
             .filter(|c| !matches!(c.mode.as_str(), "shared" | "value"))
             .map(|c| c.symbol.as_str()),
     );
-    let sig = &function.signature;
-    let receiver = sig.receiver.iter().map(|p| (&p.symbol, &p.ty));
-    let parameters = sig.parameters.iter().map(|p| (&p.symbol, &p.ty));
-    let types: HashMap<_, _> = receiver
-        .chain(parameters)
-        .filter(|(sym, _)| !sym.is_empty() && !changed.contains(sym.as_str()))
+    let types: HashMap<_, _> = formals(function)
+        .filter(|(sym, _)| !changed.contains(sym))
         .collect();
     function
         .accesses
         .iter()
         .filter_map(|a| {
-            let ty = types.get(&a.symbol)?;
-            (a.mode == AccessMode::Read)
-                .then_some((a.node.as_str(), (a.symbol.as_str(), ty.as_str())))
+            let &ty = types.get(a.symbol.as_str())?;
+            (a.mode == AccessMode::Read).then_some((a.node.as_str(), (a.symbol.as_str(), ty)))
         })
         .collect()
 }
@@ -184,9 +207,7 @@ impl<'a, 'f> Tests<'a, 'f> {
         })
     }
 
-    fn predicate(&self, source: &str) -> Option<Predicate<'f>> {
-        let source = self.body.node(source).ok()?;
-        let mut node = self.body.node(condition(source)).ok()?;
+    fn strip_not(&self, mut node: &'f Node) -> Option<(&'f Node, bool)> {
         let mut negated = false;
         for _ in 0..self.body.function.nodes.len() {
             if !self.builtin(node)
@@ -198,6 +219,12 @@ impl<'a, 'f> Tests<'a, 'f> {
             negated = !negated;
             node = self.body.child(node, 0).ok()?;
         }
+        Some((node, negated))
+    }
+
+    fn predicate(&self, source: &str) -> Option<Predicate<'f>> {
+        let source = self.body.node(source).ok()?;
+        let (node, negated) = self.strip_not(self.body.node(condition(source)).ok()?)?;
         if self.builtin(node) {
             let [a, b] = node.children.as_slice() else {
                 return None;
@@ -339,7 +366,7 @@ mod tests {
     use rstyle_core::cpg::model::Document;
     use serde_json::json;
 
-    fn fixture(name: &str) -> (Document, Function) {
+    pub(super) fn fixture(name: &str) -> (Document, Function) {
         let doc: Document =
             serde_json::from_str(include_str!("../tests/data/summary-go.cpg.json")).unwrap();
         let unit = doc.unit.as_ref().unwrap();

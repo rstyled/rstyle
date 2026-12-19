@@ -57,7 +57,7 @@ fn definition<'a>(tables: &Tables<'a>, target: Option<&RefTarget>) -> Option<&'a
     }
 }
 
-fn callee<'a>(tables: &Tables<'a>, reference: &Ref) -> Option<&'a Definition> {
+pub(crate) fn callee<'a>(tables: &Tables<'a>, reference: &Ref) -> Option<&'a Definition> {
     if reference.status != RefStatus::Resolved {
         return None;
     }

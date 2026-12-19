@@ -116,6 +116,7 @@ mod tests {
             .map(|&i| Condition {
                 test: ("f", "test"),
                 truth: true,
+                operand: Default::default(),
                 binding: Some((i as i64, true)),
             })
             .collect();

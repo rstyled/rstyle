@@ -418,6 +418,64 @@ tracked symbol and excluded value. This bounds symbolic expansion. Candidate
 selection and two linear reverse CFG walks per pair are separate costs.
 Summary widening and the output row limit are independent of this budget.
 
+### Check conditional effects across calls
+
+A caller can reach two calls even when their effects are mutually exclusive.
+For example, one wrapper might close a handle only if `flag` is true, and a
+second might use it only if the same flag is false. Select the two applied
+cases in the **caller** to check whether their conditions can hold together.
+
+- `summary_path_candidate(F, Entry, First, FirstCase, Then, ThenCase)` selects
+  two sites in one caller body. Use the case IDs from `summary_evidence` in the
+  same program. Use `-1` at either endpoint to visit that site without requiring
+  an effect. Both sites refer to the caller, even when the effect originates
+  several calls away. A repeated site still requires two visits.
+- `summary_path_feasibility(F, Entry, First, FirstCase, Then, ThenCase, Status, Reason)`
+  returns one verdict per selected tuple. The case must belong to that owner,
+  entry and site. A mismatch returns `unknown, invalid_case`.
+
+In this fixture, `Swap(flag, x, y)` calls `Maybe(y, flag)` before `Use(x)`.
+The following query asks when the first call can close **y** before the caller
+reaches the second site. It returns `0, 1, feasible, witness`. The condition is
+on position 0 of `Swap`, even though `Maybe` takes the flag at position 1.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    summary_model("go::example.org/summary.Close",0,"changes","closed").
+    summary_path_candidate(F,E,A,C,B,-1) :-
+        F = "go::example.org/summary.Swap",
+        call_summary(F,A,0,"changes","closed",C),
+        summary_evidence(F,E,C,A,_,_),
+        value_call(F,B,"go::example.org/summary.Use").
+    result(P,T,S,R) :-
+        summary_path_feasibility(F,E,_,C,_,_,S,R),
+        summary_condition_param(F,E,C,P,T).
+    result(Flag,Truth,Status,Reason)' crates/rstyle-datalog/tests/data/summary-go.cpg.json
+```
+
+The validator substitutes actual arguments through summaries, including
+guarded returns, then checks both cases and the caller's CFG in one constraint
+state. Stable boolean inputs support negation. Fixed-width integer parameters
+must have matching ranges. Nil checks require a supported nullable type.
+Interface boxing, ambiguous arguments and unsupported tests can leave a case
+unknown. Captures retain the enclosing symbol. The entry selects the outer
+function or a closure body.
+
+A witness means the caller path satisfies the recorded summary conditions.
+The analysis uses necessary guards and possible effects. It does not execute
+the callee or prove that an optional callback runs. A widened case can still
+be ruled out by a shared condition. A surviving widened case returns
+`unknown, alternative_budget`. Strict summary mode rejects affected queries.
+Keep unknowns when filtering possible defects.
+
+Each summary guard examined costs the same as an edge against the shared
+`--path-budget`. Summary construction still uses `--summary-alternatives`.
+Neither form of candidate selection may depend on either verdict relation.
+`path_binding(F, Node, Symbol, Kind, Value, Min, Max)` exposes typed bindings.
+A formal uses its symbol as its node ID. A constant has an empty symbol and a
+decimal value. A forwarded symbol has an empty value or `not` for negation.
+`path_binding_conflict(F)` records inconsistent input snapshots.
+
 ## Rules
 
 | Rule | Flags | Setting | Default |

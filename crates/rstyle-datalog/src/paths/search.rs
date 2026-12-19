@@ -2,12 +2,11 @@
 //! An opaque branch may lead to a candidate but cannot establish a witness.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::num::NonZeroUsize;
 
-use super::Pair;
 use super::bounds::{Bounds, Test};
+use super::{Constraints, Pair, Verdict};
 
-type Verdict = (&'static str, &'static str);
+type Distances<'a> = HashMap<&'a str, usize>;
 type Edge<'a> = (&'a str, &'a str);
 
 #[derive(Default)]
@@ -34,11 +33,12 @@ struct Frontier<'a> {
 }
 
 impl<'a> Frontier<'a> {
-    fn start(entry: &'a str, first: &'a str) -> Self {
+    fn start(entry: &'a str, first: &'a str, input: Constraints<'a>) -> Self {
         let initial = State {
             at: entry,
             after_first: entry == first,
-            ..State::default()
+            bounds: input.bounds,
+            opaque: input.opaque,
         };
         Self {
             first,
@@ -85,8 +85,12 @@ impl<'a> Graph<'a> {
         distance
     }
 
-    pub fn validate(&self, Pair { entry, first, then }: Pair<'a>, budget: NonZeroUsize) -> Verdict {
-        if self.conflict {
+    pub fn validate(
+        &self,
+        pair @ Pair { entry, first, then }: Pair<'a>,
+        input: Constraints<'a>,
+    ) -> Verdict {
+        if self.conflict || input.conflict {
             return ("unknown", "conflicting_inputs");
         }
         if !self.members.contains(&(entry, first)) || !self.members.contains(&(entry, then)) {
@@ -94,18 +98,28 @@ impl<'a> Graph<'a> {
         }
         let start = self.distances(entry, first);
         let end = self.distances(entry, then);
-        if !start.contains_key(entry) || !end.contains_key(first) {
+        if input.impossible || !start.contains_key(entry) || !end.contains_key(first) {
             return ("infeasible", "no_path");
         }
-        let mut frontier = Frontier::start(entry, first);
-        let mut remaining = budget.get();
+        self.search(pair, (&start, &end), input)
+    }
+
+    fn search(
+        &self,
+        Pair { entry, first, then }: Pair<'a>,
+        (start, end): (&Distances<'a>, &Distances<'a>),
+        input: Constraints<'a>,
+    ) -> Verdict {
+        let mut remaining = input.remaining;
+        let widened = input.widened;
+        let mut frontier = Frontier::start(entry, first, input);
         let mut result = ("infeasible", "no_path");
 
         while let Some(state) = frontier.pending.pop_front() {
             let Some(edges) = self.edges.get(state.at) else {
                 continue;
             };
-            let distance = if state.after_first { &end } else { &start };
+            let distance = if state.after_first { end } else { start };
             let cost = 1 + state.bounds.cost();
             for &(target, kind) in edges {
                 if remaining < cost {
@@ -119,6 +133,9 @@ impl<'a> Graph<'a> {
                     continue;
                 };
                 if state.after_first && target == then {
+                    if widened {
+                        return ("unknown", "alternative_budget");
+                    }
                     if !next.opaque {
                         return ("feasible", "witness");
                     }

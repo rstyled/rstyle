@@ -69,7 +69,7 @@ pub(super) fn rows<'a>(
     origins: &Origins<'a>,
     work: Worklist<'a, Case<'a>>,
     program: &Program,
-) -> Analysis {
+) -> Analysis<'a> {
     let mut widened = origins.widened_functions();
     let mut groups = Groups::new();
     for (case, alternatives) in work.known {
@@ -88,9 +88,9 @@ fn project<'a>(
     groups: Groups<'a>,
     widened: BTreeSet<&'a str>,
     wanted: BTreeSet<String>,
-) -> Analysis {
+) -> Analysis<'a> {
     let mut affected: BTreeMap<_, _> = widened.iter().map(|&f| (f, f)).collect();
-    let mut facts = Vec::new();
+    let mut output = Analysis::default();
     for (index, (key, group)) in groups.into_iter().enumerate() {
         let f = key.site.0;
         if let Some(origin) = group.widened_by {
@@ -101,19 +101,26 @@ fn project<'a>(
             entry: inputs.entries[&key.site],
             id: index as i64,
         };
-        if wanted.contains("summary_precision") {
-            facts.push(case.precision(group.widened_by.is_some()));
+        if let Some(paths) = &inputs.paths {
+            let mut applied = paths.applied(
+                (f, case.entry, key.site.1),
+                key.source.0,
+                group.widened_by.is_some(),
+            );
+            for guard in &key.guards {
+                paths.require(&mut applied, (guard.test, guard.truth), guard.operand);
+            }
+            output.cases.push(applied);
         }
-        facts.extend(case.effects(group.rows, &wanted));
-        facts.extend(case.evidence(key, &wanted));
+        case.emit(&mut output.facts, (key, group), &wanted);
     }
     Analysis {
-        facts,
         widened_functions: widened.into_iter().map(str::to_owned).collect(),
         affected: affected
             .into_iter()
             .map(|(f, w)| (f.to_owned(), w.to_owned()))
             .collect(),
+        ..output
     }
 }
 
@@ -124,6 +131,19 @@ struct OutputCase<'a> {
 }
 
 impl OutputCase<'_> {
+    fn emit(
+        &self,
+        facts: &mut Vec<Atom>,
+        (key, group): (Key<'_>, Group<'_>),
+        wanted: &BTreeSet<String>,
+    ) {
+        if wanted.contains("summary_precision") {
+            facts.push(self.precision(group.widened_by.is_some()));
+        }
+        facts.extend(self.effects(group.rows, wanted));
+        facts.extend(self.evidence(key, wanted));
+    }
+
     fn precision(&self, widened: bool) -> Atom {
         let (precision, reason) = if widened {
             ("widened", "alternative_budget")
