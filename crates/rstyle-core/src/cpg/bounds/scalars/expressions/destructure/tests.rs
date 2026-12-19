@@ -3,12 +3,16 @@ use super::super::tests::{expression, profile};
 use super::super::{ExactValue, PureExpressions, result};
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::model::Document;
-use crate::runtime_bounds::contracts::{FieldPatterns, SumConstructors};
+use crate::runtime_bounds::contracts::{FieldPatterns, SumConstructors, TaggedPayloads};
 use serde_json::{Value, json};
 
 mod products;
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    examine(doc, enabled, false, expected);
+}
+
+fn examine(doc: Value, enabled: bool, tags: bool, expected: Option<i32>) {
     let mut base = profile();
     base.operators.insert("sub".into());
     let contract = PureExpressions {
@@ -25,6 +29,10 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             overlay: "overlay".into(),
             product_constructor: "make.record".into(),
             variant_constructor: "make.case".into(),
+        }),
+        tagged_payloads: tags.then(|| TaggedPayloads {
+            nominal: "sum".into(),
+            unsigned: [("example:small".into(), 3)].into(),
         }),
         constructors: enabled.then(|| SumConstructors {
             identity: "example:identity".into(),

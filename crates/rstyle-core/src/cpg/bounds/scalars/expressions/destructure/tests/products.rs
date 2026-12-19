@@ -1,5 +1,7 @@
 use super::{Value, check, comparison, json, node, record};
 
+mod tags;
+
 fn declaration(id: &str, kind: &str, facts: Value) -> Value {
     json!({"id":id,"kind":kind,"name":"same","stable_identity":id,"compilation":"unit-1",
         "scope":"unit","extensions":{"example:identity":facts}})
