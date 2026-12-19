@@ -1,0 +1,18 @@
+summary_model("go::example.org/summary.Close",0,"changes","closed").
+summary_path_candidate(F,E,E,-1,A,C) :-
+    F = "go::example.org/summary.Outer",
+    function_summary(F,E,1,"changes","closed",C),
+    summary_evidence(F,E,C,A,_,_).
+
+input(C,P,V) :-
+    summary_path_witness(F,_,_,_,_,C,Symbol,V),
+    value_param(F,P,Symbol,_).
+frame(C,D,Owner,Line,Callee,K) :-
+    summary_path_frame(_,_,_,_,_,C,"then",D,Owner,_,Site,K),
+    value_call(Owner,Site,Callee),
+    cpg_node(Owner,Site,_,_,Line).
+
+summary_path_feasibility(_,_,_,_,_,Case,Status,Reason);
+input(Case,Parameter,Value);
+frame(Case,Depth,Caller,Line,Callee,Kind);
+summary_path_trace(_,_,_,_,_,Case,Step,From,To,Edge)

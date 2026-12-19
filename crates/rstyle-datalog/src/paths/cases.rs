@@ -158,6 +158,7 @@ impl<'a> Bindings<'a> {
         widened: bool,
     ) -> Applied<'a> {
         Applied {
+            frame: None,
             at,
             widened,
             conflict: self.conflicts.contains(at.0) || self.conflicts.contains(source),
@@ -188,6 +189,7 @@ impl<'a> Bindings<'a> {
 // Indexed by the engine's own case number. User facts cannot supply or
 // override constraints by defining a row that looks like summary evidence.
 pub(crate) struct Applied<'a> {
+    pub(crate) frame: super::Link,
     pub(super) at: (&'a str, &'a str, &'a str),
     widened: bool,
     conflict: bool,

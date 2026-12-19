@@ -476,6 +476,52 @@ A formal uses its symbol as its node ID. A constant has an empty symbol and a
 decimal value. A forwarded symbol has an empty value or `not` for negation.
 `path_binding_conflict(F)` records inconsistent input snapshots.
 
+### Explain a feasible path
+
+The validator can show one route, a set of inputs that satisfies its
+conditions, and the chain of calls behind a summarized effect. Run the
+[example query](crates/rstyle-datalog/examples/close-trace.dl) on the Go fixture.
+
+```sh
+cargo run -q -p rstyle-datalog -- \
+    -f crates/rstyle-datalog/examples/close-trace.dl \
+    crates/rstyle-datalog/tests/data/summary-go.cpg.json
+```
+
+The example asks how `Outer(enabled, fd, release)` can close `fd`. The witness
+sets parameters 0 and 2 to `1`. The caller takes the true branch at line 17.
+The effect passes through these sites in `summary.go`.
+
+| Depth | Site | Meaning |
+| --- | --- | --- |
+| 0 | `Outer`, line 18 | Calls `Swap` when `enabled` is true |
+| 1 | `Swap`, line 15 | Forwards `fd` and `release` to `Maybe` |
+| 2 | `Maybe`, line 13 | Calls the modeled `Close` operation when `release` is true |
+
+The first columns of each relation are the candidate key. For a local
+candidate use `F, Entry, First, Then`. For a summary candidate use
+`F, Entry, First, FirstCase, Then, ThenCase`. Select any of the following
+outputs in the same program as the candidate rule.
+
+| Relation | Columns after the key | Meaning |
+| --- | --- | --- |
+| `path_trace`, `summary_path_trace` | `Step, From, To, Kind` | Caller CFG edges from the entry through both visits. Keep the zero-based step to preserve repeated loop edges. |
+| `path_witness`, `summary_path_witness` | `Symbol, Value` | Least allowed value for each constrained caller input, as a decimal string. Unconstrained inputs have no row. |
+| `summary_path_frame` | `Endpoint, Depth, Owner, Body, Site, Kind` | One summary derivation per selected effect, starting at depth 0 for `first` or `then`. A plain site (`-1`) has no frames. |
+
+A frame identifies a call (`call`), a closure invocation (`direct` or
+`callback`), or the source operation (`effect`). Join `Owner, Site` with
+`cpg_node` for source lines. Use `Body` to distinguish a closure from the
+surrounding function. Frames explain how an effect reached the caller's
+summary. The engine walks only the caller's CFG, so frames cannot establish
+that an optional callback runs. Numeric witnesses describe the modeled
+domains. For example, a non-null pointer is represented by 1.
+
+Only feasible candidates produce evidence. Query the verdict as well to
+distinguish an unsupported or budget-limited path from an impossible one.
+Selection cannot depend on evidence. Querying verdicts alone does not retain
+edge histories or summary frame chains.
+
 ## Rules
 
 | Rule | Flags | Setting | Default |

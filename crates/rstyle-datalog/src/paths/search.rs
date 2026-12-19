@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::bounds::{Bounds, Test};
-use super::{Constraints, Pair, Verdict};
+use super::{Constraints, Pair, Verdict, Witness};
 
 type Distances<'a> = HashMap<&'a str, usize>;
 type Edge<'a> = (&'a str, &'a str);
@@ -26,37 +26,81 @@ struct State<'a> {
     bounds: Bounds<'a>,
 }
 
-struct Frontier<'a> {
-    first: &'a str,
-    seen: HashSet<State<'a>>,
-    pending: VecDeque<State<'a>>,
+// Only newly enqueued states need a predecessor. Keep its index out of
+// State so reaching the same symbolic state through a cycle still converges.
+// Index zero is the empty route at the entry.
+#[derive(Clone, Copy)]
+struct Step<'a> {
+    parent: usize,
+    edge: (&'a str, &'a str, &'a str),
 }
 
-impl<'a> Frontier<'a> {
-    fn start(entry: &'a str, first: &'a str, input: Constraints<'a>) -> Self {
+impl<'a> Step<'a> {
+    fn path(mut self, history: &[Self]) -> Vec<(&'a str, &'a str, &'a str)> {
+        let mut edges = vec![self.edge];
+        while self.parent != 0 {
+            self = history[self.parent - 1];
+            edges.push(self.edge);
+        }
+        edges.reverse();
+        edges
+    }
+}
+
+struct Frontier<'a, 'w> {
+    pair: Pair<'a>,
+    widened: bool,
+    seen: HashSet<State<'a>>,
+    pending: VecDeque<(State<'a>, usize)>,
+    history: Vec<Step<'a>>,
+    trace: &'w mut Witness<'a>,
+}
+
+impl<'a, 'w> Frontier<'a, 'w> {
+    fn start(pair: Pair<'a>, input: Constraints<'a>, trace: &'w mut Witness<'a>) -> Self {
         let initial = State {
-            at: entry,
-            after_first: entry == first,
+            at: pair.entry,
+            after_first: pair.entry == pair.first,
             bounds: input.bounds,
             opaque: input.opaque,
         };
         Self {
-            first,
+            pair,
+            widened: input.widened,
             seen: HashSet::from([initial.clone()]),
-            pending: VecDeque::from([initial]),
+            pending: VecDeque::from([(initial, 0)]),
+            history: Vec::new(),
+            trace,
         }
     }
 
-    fn enqueue(&mut self, mut next: State<'a>, target: &'a str, closer: bool) {
-        next.at = target;
-        next.after_first |= target == self.first;
+    fn enqueue(&mut self, mut next: State<'a>, step: Step<'a>, closer: bool) {
+        next.at = step.edge.1;
+        next.after_first |= next.at == self.pair.first;
         if !self.seen.insert(next.clone()) {
             return;
         }
+        if self.trace.edges.is_some() {
+            self.history.push(step);
+        }
+        self.schedule(next, closer);
+    }
+
+    fn schedule(&mut self, next: State<'a>, closer: bool) {
+        let parent = self.history.len();
         if closer && !next.opaque {
-            self.pending.push_front(next);
+            self.pending.push_front((next, parent));
         } else {
-            self.pending.push_back(next);
+            self.pending.push_back((next, parent));
+        }
+    }
+
+    fn witness(&mut self, last: Step<'a>, bounds: &Bounds<'a>) {
+        if let Some(edges) = &mut self.trace.edges {
+            *edges = last.path(&self.history);
+        }
+        if let Some(values) = &mut self.trace.values {
+            *values = bounds.values();
         }
     }
 }
@@ -89,6 +133,7 @@ impl<'a> Graph<'a> {
         &self,
         pair @ Pair { entry, first, then }: Pair<'a>,
         input: Constraints<'a>,
+        trace: &mut Witness<'a>,
     ) -> Verdict {
         if self.conflict || input.conflict {
             return ("unknown", "conflicting_inputs");
@@ -101,21 +146,20 @@ impl<'a> Graph<'a> {
         if input.impossible || !start.contains_key(entry) || !end.contains_key(first) {
             return ("infeasible", "no_path");
         }
-        self.search(pair, (&start, &end), input)
+        let remaining = input.remaining;
+        let frontier = Frontier::start(pair, input, trace);
+        self.search(frontier, (&start, &end), remaining)
     }
 
     fn search(
         &self,
-        Pair { entry, first, then }: Pair<'a>,
+        mut frontier: Frontier<'a, '_>,
         (start, end): (&Distances<'a>, &Distances<'a>),
-        input: Constraints<'a>,
+        mut remaining: usize,
     ) -> Verdict {
-        let mut remaining = input.remaining;
-        let widened = input.widened;
-        let mut frontier = Frontier::start(entry, first, input);
         let mut result = ("infeasible", "no_path");
 
-        while let Some(state) = frontier.pending.pop_front() {
+        while let Some((state, parent)) = frontier.pending.pop_front() {
             let Some(edges) = self.edges.get(state.at) else {
                 continue;
             };
@@ -132,17 +176,22 @@ impl<'a> Graph<'a> {
                 let Some(next) = self.follow(state.clone(), kind, edges.len()) else {
                     continue;
                 };
-                if state.after_first && target == then {
-                    if widened {
+                let step = Step {
+                    parent,
+                    edge: (state.at, target, kind),
+                };
+                if state.after_first && target == frontier.pair.then {
+                    if frontier.widened {
                         return ("unknown", "alternative_budget");
                     }
                     if !next.opaque {
+                        frontier.witness(step, &next.bounds);
                         return ("feasible", "witness");
                     }
                     result = ("unknown", "unsupported");
                     continue;
                 }
-                frontier.enqueue(next, target, steps < distance[state.at]);
+                frontier.enqueue(next, step, steps < distance[state.at]);
             }
         }
         result
@@ -160,5 +209,84 @@ impl<'a> Graph<'a> {
         }
         state.opaque = true;
         Some(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroUsize;
+
+    fn graph<'a>(edges: &[(&'a str, &'a str, &'a str)]) -> Graph<'a> {
+        let mut graph = Graph::default();
+        for &(from, to, kind) in edges {
+            graph.members.insert(("entry", from));
+            graph.members.insert(("entry", to));
+            graph.edge(from, to, kind);
+        }
+        graph
+    }
+
+    #[test]
+    fn only_the_winning_route_contributes_edges_and_values() {
+        // The direct route is opaque. Via b the flag would need both values.
+        let mut g = graph(&[
+            ("entry", "a", "case"),
+            ("entry", "b", "false"),
+            ("entry", "c", "true"),
+            ("b", "a", "true"),
+            ("c", "a", "true"),
+        ]);
+        let flag = Test::new("flag", "eq", "1", ("0", "1"));
+        let x = Test::new("x", "gt", "7", ("0", "10"));
+        g.tests = HashMap::from([("entry", flag), ("b", flag), ("c", x)]);
+        let mut input = Constraints::new(NonZeroUsize::new(32).unwrap());
+        let exclude = Test::new("x", "ne", "8", ("0", "10"));
+        assert!(input.bounds.assume(exclude, true));
+        let pair = Pair {
+            entry: "entry",
+            first: "entry",
+            then: "a",
+        };
+        let mut trace = Witness {
+            edges: Some(Vec::new()),
+            values: Some(Vec::new()),
+        };
+        assert_eq!(g.validate(pair, input, &mut trace), ("feasible", "witness"));
+        let edges_found = trace.edges.unwrap();
+        assert_eq!(edges_found, [("entry", "c", "true"), ("c", "a", "true")]);
+        assert_eq!(trace.values.unwrap(), [("flag", 1), ("x", 9)]);
+    }
+
+    #[test]
+    fn a_second_visit_requires_the_last_edge_and_the_same_budget() {
+        let edges = [
+            ("entry", "a", "normal"),
+            ("a", "b", "normal"),
+            ("b", "a", "continue"),
+        ];
+        let g = graph(&edges);
+        let pair = Pair {
+            entry: "entry",
+            first: "a",
+            then: "a",
+        };
+        for limit in [2, 3] {
+            let input = || Constraints::new(NonZeroUsize::new(limit).unwrap());
+            let mut trace = Witness {
+                edges: Some(Vec::new()),
+                values: Some(Vec::new()),
+            };
+            let verdict = g.validate(pair, input(), &mut trace);
+            assert_eq!(verdict, g.validate(pair, input(), &mut Witness::default()));
+            let edges_found = trace.edges.unwrap();
+            if limit == 2 {
+                assert_eq!(verdict, ("unknown", "path_budget"));
+                assert!(edges_found.is_empty());
+            } else {
+                assert_eq!(verdict, ("feasible", "witness"));
+                assert_eq!(edges_found, edges);
+            }
+        }
     }
 }

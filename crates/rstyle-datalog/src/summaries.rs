@@ -12,7 +12,7 @@ use datafox::{Atom, FactStore, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
-use crate::paths::{Applied, Operand};
+use crate::paths::{Applied, Frame, Link, Operand};
 use inputs::Inputs;
 use origins::Origins;
 use worklist::Worklist;
@@ -33,6 +33,8 @@ struct Condition<'a> {
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Conditions<'a> {
+    // Evidence belongs to one accepted alternative, never to its subsumption key.
+    frame: Link,
     tests: BTreeSet<Condition<'a>>,
     widened_by: Option<&'a str>,
 }
@@ -69,6 +71,9 @@ struct Effect<'a> {
     kind: &'a str,
     detail: &'a str,
     source: Point<'a>,
+    // Application replaces Case.subject. Keep the original operand so two
+    // paths from different argument slots cannot share an unrelated frame.
+    source_subject: Subject<'a>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,6 +97,7 @@ impl<'a> Case<'a> {
             kind,
             detail,
             source: site,
+            source_subject: subject,
         };
         Self {
             site,
@@ -125,6 +131,7 @@ impl<'a> Case<'a> {
 #[derive(Default)]
 pub(super) struct Analysis<'a> {
     pub cases: Vec<Applied<'a>>,
+    pub frames: Vec<Frame<'a>>,
     pub facts: Vec<Atom>,
     pub widened_functions: Vec<String>,
     affected: BTreeMap<String, String>,
@@ -177,27 +184,58 @@ pub(super) fn derive<'a>(
     program: &'a Program,
     limit: NonZeroUsize,
 ) -> Result<Analysis<'a>, String> {
-    let inputs = Inputs::load(store, program.used().contains(crate::paths::SUMMARY_OUTPUT));
+    let used = program.used();
+    let inputs = Inputs::load(store, used.iter().any(|p| crate::paths::summary_output(p)));
     let origins = Origins::derive(store, &inputs, limit);
     let seeds = inputs.seeds(store, program)?;
-    let mut work = Worklist::new(seeds.len(), limit);
+    let mut work = Effects {
+        queue: Worklist::new(seeds.len(), limit),
+        frames: used.contains(crate::paths::FRAMES).then(Vec::new),
+    };
     for case in seeds {
-        inputs.enqueue(&mut work, case, Conditions::default());
+        inputs.enqueue(&mut work, (case, "effect"), Conditions::default());
     }
-    while let Some((case, guards)) = work.pop() {
+    while let Some((case, guards)) = work.queue.pop() {
         for formal in case.formals(&origins, &guards) {
             inputs.apply(&mut work, case, formal);
         }
     }
-    Ok(output::rows(&inputs, &origins, work, program))
+    let mut result = output::rows(&inputs, &origins, work.queue, program);
+    result.frames = work.frames.unwrap_or_default();
+    Ok(result)
+}
+
+struct Effects<'a> {
+    queue: Worklist<'a, Case<'a>>,
+    frames: Option<Vec<Frame<'a>>>,
 }
 
 impl<'a> Inputs<'a> {
-    fn enqueue(&self, work: &mut Worklist<'a, Case<'a>>, case: Case<'a>, guards: Conditions<'a>) {
-        if self.entries.contains_key(&case.site)
-            && let Some(guards) = self.at_site(case.site, guards)
+    fn enqueue(
+        &self,
+        work: &mut Effects<'a>,
+        (case, kind): (Case<'a>, &'a str),
+        guards: Conditions<'a>,
+    ) {
+        let Some(&entry) = self.entries.get(&case.site) else {
+            return;
+        };
+        let Some(mut bound) = self.at_site(case.site, guards) else {
+            return;
+        };
+        let next = bound.frame;
+        bound.frame = work
+            .frames
+            .as_ref()
+            .and_then(|frames| NonZeroUsize::new(frames.len() + 1));
+        if work.queue.insert(case, bound, case.site.0)
+            && let Some(frames) = &mut work.frames
         {
-            work.insert(case, guards, case.site.0);
+            frames.push(Frame {
+                at: (case.site.0, entry, case.site.1),
+                kind,
+                next,
+            });
         }
     }
 
@@ -212,7 +250,7 @@ impl<'a> Inputs<'a> {
 
     fn apply(
         &self,
-        work: &mut Worklist<'a, Case<'a>>,
+        work: &mut Effects<'a>,
         case: Case<'a>,
         (pos, guards): (Position, Conditions<'a>),
     ) {
@@ -224,7 +262,7 @@ impl<'a> Inputs<'a> {
                     subject: Subject::Capture(pos),
                     ..case
                 };
-                self.enqueue(work, applied, guards.clone());
+                self.enqueue(work, (applied, mode), guards.clone());
             } else if let Some(args) = self.arguments.get(&(site, pos))
                 && let Some(bound) = self.instantiate(&guards, body.0, site)
             {
@@ -234,7 +272,7 @@ impl<'a> Inputs<'a> {
                         subject: Subject::Argument(pos, arg),
                         ..case
                     };
-                    self.enqueue(work, applied, bound.clone());
+                    self.enqueue(work, (applied, mode), bound.clone());
                 }
             }
         }
@@ -247,6 +285,7 @@ impl<'a> Inputs<'a> {
         site: Point<'a>,
     ) -> Option<Conditions<'a>> {
         let mut result = Conditions {
+            frame: guards.frame,
             widened_by: guards.widened_by,
             ..Conditions::default()
         };

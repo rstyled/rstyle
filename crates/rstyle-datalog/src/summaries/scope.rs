@@ -2,7 +2,7 @@
 //! rule heads. A join or expression whose value is unknown can read any owner.
 
 use crate::emit::EmitLayers;
-use crate::paths::{SUMMARY_INPUT, SUMMARY_OUTPUT};
+use crate::paths::{SUMMARY_INPUT, summary_output};
 use crate::stdlib::layer_of;
 use datafox::{Clause, Head, HeadTerm, Program, Query, Term, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,7 @@ pub(super) fn offender(
                 Some(value) => value.as_str().and_then(|name| affected.get(name)).cloned(),
                 None => Some(global.clone()),
             };
-            let error = if goal.name == SUMMARY_OUTPUT {
+            let error = if summary_output(goal.name) {
                 goal.selected_owner(program, offender)
             } else {
                 offender(goal.args.first().copied().flatten())
