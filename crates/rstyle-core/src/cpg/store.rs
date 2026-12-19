@@ -703,6 +703,13 @@ pub fn document_text(path: &Path) -> Result<String, String> {
     String::from_utf8(text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn staging_path(directory: &Path, name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    directory.join(format!(".{name}.{}.{seq}", std::process::id()))
+}
+
 // rstyle-allow(side_effect_density): IO boundary: writes a file through a rename
 /// Writes `bytes` to `path`, and its directory if need be, through a rename: a reader finds the
 /// file as it was or as it is now, never part of it.
@@ -710,7 +717,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let directory = path.parent().ok_or("a file to replace has a directory")?;
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let staged = directory.join(format!(".{name}.{}", std::process::id()));
+    let staged = staging_path(directory, &name);
     std::fs::write(&staged, bytes).map_err(|error| error.to_string())?;
     std::fs::rename(&staged, path).map_err(|error| error.to_string())
 }
@@ -744,7 +751,7 @@ impl Objects {
         }
         let directory = path.parent().expect("an object has a directory");
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        let staged = directory.join(format!(".{name}.{}", std::process::id()));
+        let staged = staging_path(directory, &name);
         std::fs::write(&staged, bytes).map_err(|error| error.to_string())?;
         std::fs::rename(&staged, &path).map_err(|error| error.to_string())?;
         Ok(name)
@@ -767,6 +774,37 @@ impl Objects {
 }
 
 pub mod facts;
+
+#[cfg(test)]
+mod staging_tests {
+    use super::{Objects, replace, staging_path};
+
+    #[test]
+    fn staging_paths_are_unique_across_concurrent_puts_and_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(
+            staging_path(dir.path(), "obj"),
+            staging_path(dir.path(), "obj")
+        );
+        let objects = Objects::new(dir.path());
+        let shared = b"same content across worker threads";
+        let target = dir.path().join("entry.json");
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        objects.put(shared).unwrap();
+                        replace(&target, shared).unwrap();
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), shared);
+    }
+}
 
 #[cfg(test)]
 mod tests;
