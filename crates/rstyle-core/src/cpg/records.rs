@@ -105,6 +105,9 @@ pub struct Record {
     pub bounds: Option<Input>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_values: Option<BTreeMap<String, super::bounds::ExactValue>>,
+    /// Value-domain checks at recognized operations, conditional on their evaluation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub representations: BTreeMap<String, super::bounds::Representation>,
     pub flow: Option<Derived>,
     /// With flow: where the error it returns can come from, when it returns one.
     pub failures: Option<Vec<super::failures::Failure>>,
@@ -126,12 +129,17 @@ pub struct Record {
 }
 
 /// What a run reads beyond a function's graph when it asks for graphs.
-fn with_graph_facts(
+fn with_requested_facts(
     record: Record,
-    function: &Function,
+    (unit, function): (&super::model::Unit, &Function),
     demand: Demand,
-    tables: &Tables<'_>,
+    (tables, sources): (&Tables<'_>, &Sources<'_>),
 ) -> Record {
+    let record = if demand.values {
+        with_values(record, unit, function, (tables, sources))
+    } else {
+        record
+    };
     if !demand.graphs {
         return record;
     }
@@ -282,12 +290,9 @@ pub(super) fn read_some(
                 (&tables, &sources),
             )
             .map(|record| Record {
-                exact_values: demand
-                    .values
-                    .then(|| exact_values(unit, function, &tables, &sources)),
                 test: sources.marks(located(function)).test,
                 syntax_gap: super::flow::syntax_gap(&document.coverage, function),
-                ..with_graph_facts(record, function, demand, &tables)
+                ..with_requested_facts(record, (unit, function), demand, (&tables, &sources))
             })
             .map_err(|reason| format!("{}: {reason}", function.name))
         })
@@ -296,24 +301,31 @@ pub(super) fn read_some(
     Ok((records, failed))
 }
 
-fn exact_values(
+fn with_values(
+    record: Record,
     unit: &super::model::Unit,
     function: &Function,
-    tables: &Tables<'_>,
-    sources: &Sources<'_>,
-) -> BTreeMap<String, super::bounds::ExactValue> {
-    super::tree::Body::new(function)
-        .map(|body| {
-            let facts = super::bounds::facts::Facts {
-                body: &body,
-                tables,
-                sources,
-                pointer_bits: unit.target.pointer_width as u8,
-                destructors_are_calls: false,
-            };
-            super::bounds::exact_values(&facts, super::arithmetic(&unit.semantics.integer_overflow))
-        })
-        .unwrap_or_default()
+    (tables, sources): (&Tables<'_>, &Sources<'_>),
+) -> Record {
+    let Ok(body) = super::tree::Body::new(function) else {
+        return Record {
+            exact_values: Some(BTreeMap::new()),
+            ..record
+        };
+    };
+    let facts = super::bounds::facts::Facts {
+        body: &body,
+        tables,
+        sources,
+        pointer_bits: unit.target.pointer_width as u8,
+        destructors_are_calls: false,
+    };
+    let arithmetic = super::arithmetic(&unit.semantics.integer_overflow);
+    Record {
+        exact_values: Some(super::bounds::exact_values(&facts, arithmetic)),
+        representations: super::bounds::representations(&facts),
+        ..record
+    }
 }
 
 /// The runtime-bound program of each of the `count` functions `wanted`, when the demand asks.
@@ -480,6 +492,7 @@ fn record(
         failures,
         defects,
         exact_values: None,
+        representations: BTreeMap::new(),
         test: false,
         syntax_gap: None,
         wording: tables.wording(),
