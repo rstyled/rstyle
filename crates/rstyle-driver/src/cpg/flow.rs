@@ -264,7 +264,7 @@ impl<'a> Walk<'_, 'a> {
             _ => {
                 let evaluated = self.sequence(&children, incoming);
                 let done = self.vertex(id, evaluated);
-                match self.diverging.contains(id) && node["kind"] == "call" {
+                match self.diverging.contains(id) {
                     true => Vec::new(),
                     false => done,
                 }

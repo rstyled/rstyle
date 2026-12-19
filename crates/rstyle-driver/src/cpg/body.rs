@@ -35,7 +35,7 @@ pub struct Builder<'u, 'tcx> {
     claimed: HashSet<HirId>,
     lowering: Option<&'static str>,
     pub emitted: HashSet<HirId>,
-    /// Nodes whose type is `!`: a call among them never returns.
+    /// Never-returning calls and diverging reads of never-typed names.
     pub diverging: HashSet<String>,
     bound: HashSet<HirId>,
     pub nodes: Vec<Value>,
@@ -159,7 +159,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         }
         if let Some(ty) = self.typeck.node_type_opt(hir_id) {
             record["type"] = json!(self.unit.ty(ty));
-            if ty.is_never() {
+            if ty.is_never() && self.ends_path(hir_id, shape.kind) {
                 self.diverging.insert(id.clone());
             }
         }
@@ -168,6 +168,18 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.nodes.push(record);
 
         id
+    }
+
+    /// A never-typed place can also be named without reading it. A
+    /// never-to-any adjustment establishes that the name is used as a value.
+    fn ends_path(&self, hir_id: HirId, kind: &str) -> bool {
+        kind == "call"
+            || kind == "identifier"
+                && self.typeck.adjustments().get(hir_id).is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|step| matches!(step.kind, ty::adjustment::Adjust::NeverToAny))
+                })
     }
 
     /// What rustc decided about the node that the source does not show: implicit
