@@ -293,6 +293,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         let id = self.node(expr.hir_id, expr.span, shape);
         self.check_written_keyword(expr.hir_id, kind);
         self.reference(expr, &id);
+        self.observe_cast(expr, &id);
 
         Some(id)
     }
@@ -1211,6 +1212,25 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             _ => return None,
         };
         Some(json!({"status": "resolved", "target": target}))
+    }
+
+    fn observe_cast(&mut self, expr: &'tcx Expr<'tcx>, id: &str) {
+        let ExprKind::Cast(source, _) = expr.kind else {
+            return;
+        };
+        let ExprKind::Path(ref path) = source.kind else {
+            return;
+        };
+        let Res::Def(DefKind::Ctor(hir::def::CtorOf::Variant, hir::def::CtorKind::Const), ctor) =
+            self.typeck.qpath_res(path, source.hir_id)
+        else {
+            return;
+        };
+        if self.typeck.expr_ty(expr).is_integral()
+            && let Some(value) = self.unit.cast_tag(self.typeck.expr_ty(source), ctor)
+        {
+            self.observe(id.to_owned(), "discriminant", value);
+        }
     }
 
     /// Query only the type named by a direct standard layout intrinsic. Asking

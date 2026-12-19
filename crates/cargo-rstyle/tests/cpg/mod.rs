@@ -511,6 +511,7 @@ mod containers;
 mod deferred;
 #[cfg(unix)]
 mod descriptor;
+mod discriminants;
 mod effects;
 mod exceptions;
 mod extensions;

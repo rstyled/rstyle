@@ -1,6 +1,8 @@
 //! Unit tables of an emitted `compat.cpg` document: files, definitions and types,
 //! interned as functions reference them.
 
+mod discriminants;
+
 use crate::ids;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
@@ -738,21 +740,20 @@ impl<'tcx> Unit<'tcx> {
 
     /// A sum's variants in declaration order: shape, discriminant and fields.
     fn variants(&mut self, adt: ty::AdtDef<'tcx>, args: ty::GenericArgsRef<'tcx>) -> Vec<Value> {
-        let discriminants: Vec<i64> = adt
-            .discriminants(self.tcx)
-            .map(|(_, discriminant)| discriminant.val as i64)
-            .collect();
         adt.variants()
-            .iter()
-            .zip(discriminants)
-            .map(|(variant, discriminant)| {
+            .iter_enumerated()
+            .map(|(index, variant)| {
                 let shape = match variant.ctor_kind() {
                     Some(rustc_hir::def::CtorKind::Const) => "unit",
                     Some(rustc_hir::def::CtorKind::Fn) => "tuple",
                     None => "record",
                 };
-                json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
-                       "shape": shape, "discriminant": discriminant, "fields": self.fields(variant, args)})
+                let mut entry = json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
+                       "shape": shape, "fields": self.fields(variant, args)});
+                if let Some(value) = discriminants::declaration(self.tcx, adt, index) {
+                    entry["discriminant"] = json!(value);
+                }
+                entry
             })
             .collect()
     }
