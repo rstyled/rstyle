@@ -351,7 +351,7 @@ impl CpgEngine {
         } else {
             (program, Vec::new())
         };
-        let tables = self.query_tables(program, &below, &summaries.cases)?;
+        let tables = self.query_tables(program, &below, &summaries)?;
         let report = RunReport {
             tables,
             total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -364,12 +364,13 @@ impl CpgEngine {
         &self,
         mut program: Program,
         below: &impl FactStore,
-        cases: &[crate::paths::Applied<'_>],
+        summaries: &crate::summaries::Analysis<'_>,
     ) -> Result<Vec<QueryTable>, String> {
         if self.layers.has(EmitLayers::PATH_TESTS) {
             let validation = crate::paths::Validation {
                 budget: self.path_budget,
-                cases,
+                cases: &summaries.cases,
+                frames: &summaries.frames,
             };
             crate::paths::materialize(&self.env, &mut program, below, validation)?;
         }

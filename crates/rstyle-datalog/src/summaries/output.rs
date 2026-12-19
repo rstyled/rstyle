@@ -18,6 +18,7 @@ fn fact<const N: usize>(name: &str, values: [Value; N]) -> Atom {
 struct Key<'a> {
     site: Point<'a>,
     source: Point<'a>,
+    source_subject: Subject<'a>,
     subject: Subject<'a>,
     guards: BTreeSet<Condition<'a>>,
 }
@@ -30,6 +31,7 @@ enum Row<'a> {
 
 #[derive(Default)]
 struct Group<'a> {
+    frame: crate::paths::Link,
     rows: BTreeSet<Row<'a>>,
     widened_by: Option<&'a str>,
 }
@@ -47,10 +49,12 @@ fn group<'a>(
         let key = Key {
             site: case.site,
             source: effect.source,
+            source_subject: effect.source_subject,
             subject: case.subject,
             guards: guards.tests,
         };
         let group = groups.entry(key).or_default();
+        group.frame = group.frame.or(guards.frame);
         group.widened_by = group.widened_by.or(guards.widened_by);
         group.rows.insert(row);
     };
@@ -107,6 +111,7 @@ fn project<'a>(
                 key.source.0,
                 group.widened_by.is_some(),
             );
+            applied.frame = group.frame;
             for guard in &key.guards {
                 paths.require(&mut applied, (guard.test, guard.truth), guard.operand);
             }

@@ -79,7 +79,11 @@ impl Domain {
         };
         self.min = self.min.max(lo);
         self.max = self.max.min(hi);
-        (self.min..=self.max).any(|v| !self.excluded.contains(&v))
+        self.first().is_some()
+    }
+
+    fn first(&self) -> Option<i128> {
+        (self.min..=self.max).find(|v| !self.excluded.contains(v))
     }
 }
 
@@ -104,6 +108,15 @@ impl<'a> Bounds<'a> {
 
     pub fn cost(&self) -> usize {
         self.0.values().map(|d| 1 + d.excluded.len()).sum()
+    }
+
+    // Every retained domain is nonempty and each predicate refers to a
+    // single symbol, so the least allowed values satisfy the conjunction.
+    pub fn values(&self) -> Vec<(&'a str, i128)> {
+        self.0
+            .iter()
+            .map(|(&symbol, d)| (symbol, d.first().expect("satisfiable domain")))
+            .collect()
     }
 }
 
@@ -144,9 +157,13 @@ mod tests {
     fn compare_interval_solver_with_all_concrete_inputs_for_two_guards() {
         for (a, left) in small_predicates() {
             for (b, right) in small_predicates() {
-                let concrete = (-2..=2).any(|x| accepts(a, x) == left && accepts(b, x) == right);
+                let concrete = (-2..=2).find(|&x| accepts(a, x) == left && accepts(b, x) == right);
                 let mut bounds = Bounds::default();
-                assert_eq!(bounds.assume(a, left) && bounds.assume(b, right), concrete);
+                let possible = bounds.assume(a, left) && bounds.assume(b, right);
+                assert_eq!(possible, concrete.is_some());
+                if let Some(x) = concrete {
+                    assert_eq!(bounds.values(), [("x", x)]);
+                }
             }
         }
     }
@@ -171,6 +188,7 @@ mod tests {
         assert!(bounds.assume(zero, false));
         assert!(bounds.assume(one, true));
         assert!(!bounds.assume(zero, true));
+        assert!(bounds.values().is_empty());
     }
 
     #[test]

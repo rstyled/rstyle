@@ -501,3 +501,33 @@ fn strict_mode_checks_literal_cases_and_skips_plain_sites() {
     assert_eq!(report.tables.len(), 1);
     assert_eq!(report.tables[0].rows.len(), 1);
 }
+
+#[test]
+fn widened_cases_have_no_trace_and_strict_batches_keep_independent_evidence() {
+    let mut layers = EmitLayers::empty();
+    layers.add_predicate("summary_path_frame");
+    let engine = CpgEngine::from_documents_with_layers(&[go_document(7)], layers).unwrap();
+    let program = format!(
+        r#"
+        summary_path_candidate(F,E,E,-1,S,C) :- summary_evidence(F,E,C,S,_,_).
+        summary_path_frame("unrelated",_,_,_,_,_,_,D,_,_,N,K);
+        summary_path_frame("{STMTS}",_,_,_,_,_,_,D,_,_,N,K);
+        summary_path_trace("{STMTS}",_,_,_,_,_,I,A,B,K);
+        summary_path_witness("{STMTS}",_,_,_,_,_,S,V);
+        summary_path_trace("unrelated",_,_,_,_,_,I,A,B,K)
+    "#
+    );
+    let normal = engine.run(&program).unwrap();
+    assert_eq!(
+        json!(normal.tables[0].rows),
+        json!([[0, "deref", "effect"]])
+    );
+    assert!(normal.tables[1..4].iter().all(|t| t.rows.is_empty()));
+    let (strict, errors) = engine.run_strict_batch(&program).unwrap();
+    assert_eq!(errors.len(), 3);
+    assert!(errors.iter().all(|e| e.contains(STMTS)));
+    assert_eq!(strict.tables.len(), 2);
+    assert_eq!(strict.tables[0].rows, normal.tables[0].rows);
+    assert_eq!(strict.tables[1].rows, normal.tables[4].rows);
+    assert_eq!(strict.tables[1].rows.len(), 2);
+}

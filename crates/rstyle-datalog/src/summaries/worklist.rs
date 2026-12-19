@@ -86,11 +86,13 @@ impl<'a, K: Copy + Ord> Worklist<'a, K> {
         }
     }
 
-    pub fn insert(&mut self, key: K, guards: Conditions<'a>, owner: &'a str) {
+    pub fn insert(&mut self, key: K, guards: Conditions<'a>, owner: &'a str) -> bool {
         let alternatives = self.known.entry(key).or_default();
         if let Some(updated) = alternatives.insert(guards, owner, self.limit) {
             self.pending.push_back((key, updated));
+            return true;
         }
+        false
     }
 
     pub fn pop(&mut self) -> Option<(K, Conditions<'a>)> {
@@ -122,7 +124,7 @@ mod tests {
             .collect();
         Conditions {
             tests,
-            widened_by: None,
+            ..Conditions::default()
         }
     }
 

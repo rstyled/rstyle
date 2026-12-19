@@ -282,3 +282,38 @@ fn repeating_an_exit_is_impossible_even_with_conflicting_inputs_elsewhere() {
         CpgEngine::from_documents_with_layers(&[stable, changed_exchange()], layers).unwrap();
     assert_eq!(query(&engine, source), json!([["infeasible", "no_path"]]));
 }
+
+#[test]
+fn trace_rows_are_read_only_and_cannot_select_more_candidates() {
+    let engine = engine(serde_json::from_str(SUMMARY).unwrap());
+    let feedback = r#"
+        step(F,E,A,B) :- path_trace(F,E,A,B,_,_,_,_).
+        path_candidate(F,E,A,B) :- step(F,E,A,B).
+        path_witness(F,E,A,B,S,V)
+    "#;
+    assert!(
+        engine
+            .run(feedback)
+            .unwrap_err()
+            .contains("cannot depend on path_trace")
+    );
+    for name in ["path_witness", "rstyle_path_witness"] {
+        let source = format!(r#"{name}("f","e","a","b","x","1"). path_witness(F,E,A,B,S,V)"#);
+        assert!(engine.run(&source).unwrap_err().contains("engine outputs"));
+    }
+}
+
+#[test]
+fn a_trace_can_be_counted_without_leaking_into_another_evaluation() {
+    let engine = engine(serde_json::from_str(SUMMARY).unwrap());
+    let steps = r#"
+        size(F,count(I)) :- path_trace(F,_,_,_,I,_,_,_).
+        size(F,N)
+    "#;
+    let selected = r#"
+        path_candidate("go::example.org/summary.Exchange","f41afc506.entry","f41afc506.entry","f41afc506.n0").
+    "#;
+    let result = query(&engine, &format!("{selected}{steps}"));
+    assert_eq!(result, json!([["go::example.org/summary.Exchange", 1]]));
+    assert_eq!(query(&engine, steps), json!([]));
+}
