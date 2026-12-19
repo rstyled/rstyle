@@ -78,3 +78,91 @@ fn wildcard_reads_distinguish_local_places_from_values() {
         assert_normal_edge(get("call"), "call", false);
     }
 }
+
+const PATTERNS: &str = r#"
+pub struct S(u8);
+pub enum E { A(u8) }
+#[non_exhaustive]
+pub enum Future { A(u8) }
+pub fn local_future(x: Future) { let f = || { let Future::A(_) = x; }; f(); }
+pub fn computed(x: &[u8]) { let f = || { let [..] = *std::hint::black_box(x); }; f(); }
+pub fn separate(x: (u8,), y: u8) { let f = || { let (..) = x; let used = y; }; f(); }
+pub struct Custom([u8; 2]);
+impl std::ops::Deref for Custom {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { &self.0 }
+}
+pub fn tuple_skip(x: (u8,)) { let f = || { let (..) = x; }; f(); }
+pub fn struct_skip(x: S) { let f = || { let S(..) = x; }; f(); }
+pub fn single(x: E) { let f = || { let E::A(_) = x; }; f(); }
+pub fn array(x: [u8; 2]) { let f = || { let [_, _] = x; }; f(); }
+pub fn array_rest(x: [u8; 2]) { let f = || { let [..] = x; }; f(); }
+pub fn slice_rest(x: &[u8]) { let f = || { let [..] = *x; }; f(); }
+pub fn element(x: [u8; 2]) { let f = || { let [y, _] = x; }; f(); }
+pub fn length(x: &[u8]) { let f = || { if let [_, ..] = *x {} }; f(); }
+pub fn variant(x: Option<u8>) { let f = || { if let Some(_) = x {} }; f(); }
+pub fn empty_variant(x: Result<u8, core::convert::Infallible>) {
+    let f = || { let Ok(_) = x; };
+    f();
+}
+pub fn range(x: u8) { let f = || { let 0..=255 = x; }; f(); }
+pub fn overloaded(x: Custom) { let f = || { let [..] = *x; }; f(); }
+pub fn argument_used(x: (u8,)) { let f = || { let (..) = std::hint::black_box(x); }; f(); }
+pub fn dead_binding(x: u8) { let f = || { return; let y = x; }; f(); }
+"#;
+
+fn capture_count(body: &Value) -> usize {
+    let nodes = body["nodes"].as_array().unwrap();
+    let closure = nodes.iter().find(|node| node["kind"] == "closure").unwrap();
+    closure["captures"].as_array().unwrap().len()
+}
+
+fn assert_ignored_parameter(body: &Value) {
+    let symbol = &body["signature"]["parameters"][0]["symbol"];
+    assert!(symbol.is_string());
+    let accesses = body["accesses"].as_array().unwrap();
+    assert!(accesses.iter().all(|access| &access["symbol"] != symbol));
+}
+
+#[test]
+fn ignored_upvar_patterns_do_not_read_their_parameter() {
+    let dir = one_crate(PATTERNS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let ignored = [
+            "tuple_skip",
+            "struct_skip",
+            "single",
+            "array",
+            "array_rest",
+            "slice_rest",
+        ];
+        for name in ignored {
+            let body = function(&documents, name);
+            assert_ignored_parameter(body);
+            assert_eq!(capture_count(body), 0, "{name}");
+            assert_eq!(reads(body), [false, true], "{name}");
+        }
+        let separate = function(&documents, "separate");
+        assert_ignored_parameter(separate);
+        assert_eq!(capture_count(separate), 1);
+        assert_eq!(reads(separate), [false, true, true]);
+        let used = [
+            "element",
+            "length",
+            "variant",
+            "empty_variant",
+            "range",
+            "overloaded",
+            "argument_used",
+            "local_future",
+            "computed",
+        ];
+        for name in used {
+            let body = function(&documents, name);
+            assert_eq!(capture_count(body), 1, "{name}");
+            assert_eq!(reads(body), [true, true], "{name}");
+        }
+        assert_eq!(reads(function(&documents, "dead_binding")), [true, true]);
+    }
+}
