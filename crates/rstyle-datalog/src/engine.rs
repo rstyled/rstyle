@@ -587,6 +587,7 @@ fn collect_dir_cpgs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstyle_core::cpg::transport::{self, Encoding};
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> PathBuf {
@@ -618,24 +619,30 @@ mod tests {
         assert!(missing && wrote && invalid);
     }
 
-    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("rstyle-datalog-dir-{}", std::process::id()));
-        let (nested, empty) = (root.join("sub"), root.join("empty"));
+    fn fresh_dir(label: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("rstyle-datalog-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let _ = (fs::create_dir_all(&nested), fs::create_dir_all(&empty));
-        let _ = fs::copy(fixture("callables-go.cpg.json"), nested.join("a.cpg.json"));
-        let raw: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(fixture("example.cpg.json")).unwrap())
-                .unwrap();
-        let _ = rstyle_core::cpg::transport::write_json_unsealed(
-            &nested.join("b.cpg.json.zst"),
-            rstyle_core::cpg::transport::Encoding::Zstd,
-            &raw,
-        );
-        let _ = fs::write(nested.join("ignore.txt"), "x");
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink("..", nested.join("up"));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
+        let root = fresh_dir("dir");
+        let (nested, empty) = (root.join("sub"), root.join("empty"));
+        fs::create_dir(&nested).unwrap();
+        fs::create_dir(&empty).unwrap();
+        stage_mixed_files(&nested);
         (root, empty)
+    }
+
+    fn stage_mixed_files(dir: &Path) {
+        fs::copy(fixture("callables-go.cpg.json"), dir.join("a.cpg.json")).unwrap();
+        let raw: serde_json::Value = transport::read_json(&fixture("example.cpg.json")).unwrap();
+        transport::write_json_unsealed(&dir.join("b.cpg.json.zst"), Encoding::Zstd, &raw).unwrap();
+        fs::write(dir.join("ignore.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("..", dir.join("up")).unwrap();
     }
 
     #[test]
@@ -737,16 +744,9 @@ mod tests {
     fn taint_store(label: &str, demand: rstyle_core::cpg::records::Demand) -> (PathBuf, String) {
         use rstyle_core::cpg::store::facts::FunctionFacts;
 
-        let path = fixture("taint-go.cpg.json");
-        let value: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let value = transport::read_json(&fixture("taint-go.cpg.json")).unwrap();
         let document = rstyle_core::cpg::layout::bundle(vec![value]).unwrap();
-        let store = std::env::temp_dir().join(format!(
-            "rstyle-datalog-store-{label}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&store);
-        fs::create_dir_all(&store).unwrap();
+        let store = fresh_dir(&format!("store-{label}"));
         let facts = FunctionFacts::new(&store, "test-build", demand, false);
         facts.records(&document, Some("sha256:taint-go")).unwrap();
         let manifest = facts.finish().unwrap().manifest;
@@ -776,11 +776,17 @@ mod tests {
         }
         let lean_schema =
             CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[]).unwrap();
-        assert!(lean_schema.run(crate::TAINT_FLOW_DL).is_err());
+        let error = lean_schema.run(crate::TAINT_FLOW_DL).unwrap_err();
+        assert!(
+            error.contains("requires facts this engine did not load"),
+            "{error}"
+        );
         let basic =
             CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &functions).unwrap();
         fs::remove_dir_all(store).unwrap();
-        assert_eq!(rows(&basic, functions[0]), rows(&direct_fns, functions[0]));
+        let cached = rows(&basic, functions[0]);
+        assert!(!cached.is_empty());
+        assert_eq!(cached, rows(&direct_fns, functions[0]));
     }
 
     #[test]
@@ -810,6 +816,8 @@ mod tests {
             "branch_condition(F, B, P)",
             "operand(F, A, I, B)",
             "call_node(F, I, N)",
+            "value_at(F, K, O, N)",
+            "value_pass(F, C, P, K, O, M)",
             "closure_entry(F, C, E)",
             "flow_member(F, E, N)",
         ] {

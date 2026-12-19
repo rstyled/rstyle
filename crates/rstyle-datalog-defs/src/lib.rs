@@ -83,6 +83,49 @@ post_dominates(Fn, A, C) :- flow_ipdom(Fn, A, B), post_dominates(Fn, B, C).
 must_precede(Fn, A, B) :- flow_execution(Fn, A, B).
 must_precede(Fn, A, C) :- flow_execution(Fn, A, B), must_precede(Fn, B, C).
 
+% Generic provenance is separate from the text and sanitizer policy of flow_hop.
+value_at(F, K, O, N) :- value_seed(F, K, O, N).
+value_at(F, "component", Slot, Slot) :- value_component(F, _, _, Slot).
+value_at(F, K, O, N) :- value_step(F, Prev, N, _), value_at(F, K, O, Prev).
+
+% Only join stores to loads of the same member on a common base object.
+object_field(F, K, O, M, N) :-
+    value_field(F, N, Base, M), M != "", value_at(F, K, O, Base).
+% A projected input is a distinct value. Its base alone is not its origin.
+value_at(F, "field", N, N) :-
+    value_initial(F, N), object_field(F, BK, _, _, N), BK != "record".
+value_at(F, K, O, N) :-
+    value_initial(F, N), object_field(F, "record", Record, M, N),
+    value_member(F, Record, M, Init), value_at(F, K, O, Init).
+value_at(F, K, O, N) :-
+    value_field_flow(F, W, N), object_field(F, BK, B, M, W),
+    object_field(F, BK, B, M, N), value_at(F, K, O, W).
+
+value_pass(F, Call, Pos, K, O, Mode) :-
+    value_argument(F, Call, Pos, A), value_mode(F, A, Mode), value_at(F, K, O, A).
+value_result(F, Entry, K, O) :-
+    value_return(F, Entry, R), value_at(F, K, O, R).
+value_bind(F, Call, Pos, Callee, Sym, A) :-
+    value_call(F, Call, Callee), Callee != "", value_argument(F, Call, Pos, A),
+    value_param(Callee, Pos, Sym, _).
+
+% Reapply a returned formal only to the actual at the matching call. A closure
+% returning a captured value cannot make its enclosing function forward it.
+value_forward(F, Pos) :-
+    value_entry(F, E), value_result(F, E, "param", Sym), value_param(F, Pos, Sym, _).
+value_at(F, K, O, Call) :-
+    value_bind(F, Call, Pos, Callee, _, A), value_forward(Callee, Pos), value_at(F, K, O, A).
+
+% A direct invocation evaluates to the closure result. A callback result
+% need not be the result of the library function that invokes it.
+value_at(F, K, O, Call) :-
+    closure_invoke(F, Call, Closure, "direct"), closure_entry(F, Closure, Entry),
+    value_result(F, Entry, K, O).
+
+value_at(F, K, O, Call) :-
+    value_callee(F, Call, Head), value_at(F, "closure", Closure, Head),
+    closure_entry(F, Closure, Entry), value_result(F, Entry, K, O).
+
 % Intra-procedural CFG reachability.
 cfg_reaches(Fn, A, B) :-
     cfg_edge(Fn, A, B, _, _).
@@ -122,6 +165,12 @@ pub const CROSS_FN_STDLIB: &[&str] = &[
     "reaches_ext",
     "reaches_effect",
     "reaches_mutation",
+    "value_at",
+    "value_pass",
+    "value_result",
+    "value_bind",
+    "value_forward",
+    "object_field",
 ];
 
 /// Declarative statistical `ignored_result` rule (defaults: `min_calls = 5`, `min_used_percent = 90`).

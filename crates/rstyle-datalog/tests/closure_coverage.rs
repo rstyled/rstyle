@@ -1,8 +1,9 @@
 //! Compare each document separately since different fixtures can reuse function and node IDs.
 
+mod support;
+
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rstyle_datalog::CpgEngine;
 use serde_json::{Value, json};
@@ -175,32 +176,11 @@ fn check_fixture(path: &Path) -> HashSet<String> {
     cases
 }
 
-fn fixtures_in(dir: &str) -> impl Iterator<Item = PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    fs::read_dir(root.join(dir))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| is_document(path))
-}
-
-fn is_document(path: &Path) -> bool {
-    let name = path.to_string_lossy();
-    name.ends_with(".cpg.json") || name.ends_with(".cpg.json.zst")
-}
-
 #[test]
 fn all_fixture_graphs_and_closure_facts_match_the_source_json() {
     let mut cases = HashSet::new();
-    for (dir, minimum) in [
-        ("../rstyle-core/src/cpg/testdata", 46),
-        ("../rstyle-core/tests/testdata", 3),
-        ("../../tests/frontends/go/testdata", 13),
-        ("tests/data", 1),
-    ] {
-        let mut paths: Vec<_> = fixtures_in(dir).collect();
-        assert!(paths.len() >= minimum, "missing fixtures in {dir}");
-        paths.sort();
-        cases.extend(paths.iter().flat_map(|path| check_fixture(path)));
+    for path in support::fixtures() {
+        cases.extend(check_fixture(&path));
     }
     for case in ["branching", "branchless", "capture", "direct", "callback"] {
         assert!(cases.contains(case), "no fixture covers {case}");

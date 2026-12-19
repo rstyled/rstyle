@@ -221,6 +221,50 @@ These links give no timing or invocation count. `closure(Fn, Closure)` and
 `closure_capture(Fn, Closure, Symbol, Mode)` identify the syntax node and captured bindings
 even when the frontend supplies no body graph. In that case there is no `closure_entry` row.
 
+### Tracking values and objects
+
+In the bundled `Project` example, `q` aliases `p`. A call to `Open` stores an integer
+descriptor in `q.Left`. Find which later call receives that descriptor via `p.Left`.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    value_call("go::example.org/handles.Project", Source, "go::example.org/handles.Open"),
+    value_pass("go::example.org/handles.Project", Call, Pos, "call", Source, Mode),
+    value_call("go::example.org/handles.Project", Call, Callee)' crates/rstyle-datalog/tests/data/handles-go.cpg.json
+```
+
+The query returns `Close` at position zero. The intervening `Peek(p.Right)` reads a different
+field. These relations take CPG documents or a run manifest. They use syntax node IDs, so
+they also work on calls with no `flow_call` index. The text filters in `flow_hop` still apply
+to taint queries.
+
+- `value_at(Fn, Kind, Origin, Node)` follows a possible origin through assignments, reaching
+  definitions, references, dereferences, casts and control-flow joins. Origins are scoped
+  to a function. A parameter origin is its symbol ID. A call origin is its call node ID.
+  For opaque multi-result calls, join a `component` origin to
+  `value_component(Fn, Source, Position, Target)` on `Target`.
+- `object_field(Fn, Kind, Origin, Member, Field)` identifies a field access by its base
+  object's origin. `value_member` links explicitly initialized fields to their values.
+  Field stores can reach later reads of the same member through a common base within
+  a body. Unknown aliases and incomplete field paths limit precision.
+- `value_bind(Fn, Call, Pos, Callee, Symbol, Argument)` connects an actual operand to a
+  resolved formal. Receivers come first. `value_call` keeps the call node with an empty
+  callee for unresolved or dynamic dispatch. `value_argument` keeps unplaced arguments
+  at position -1. `value_pass` records the operand mode, including `owned`, `shared`,
+  `exclusive`, `raw`, `value` or `unknown`. Passing by value alone does not establish
+  ownership transfer or release.
+- `value_result(Fn, Entry, Kind, Origin)` keeps returns scoped to each body.
+  `value_forward(Fn, Pos)` identifies parameters that can contribute a returned value.
+  A caller inherits that provenance from its own argument and retains the call site
+  as an origin. Direct closure returns can flow to the invocation. For borrowed captures,
+  the analysis uses definitions at identifiable local invocations and falls back to
+  closure creation when no invocation is known. A callback's return does not automatically
+  flow to its caller.
+
+These are possible flows. An origin shared by two nodes does not prove they alias at
+runtime. Branch feasibility, conditional ownership changes and arbitrary heap effects
+of unknown calls are outside this analysis.
+
 ## Rules
 
 | Rule | Flags | Setting | Default |

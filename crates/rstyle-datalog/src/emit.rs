@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 use datafox::{FactId, NumberedFacts, NumberedFactsBuilder};
 use rstyle_core::config::EffectPaths;
 use rstyle_core::cpg::model::{
-    Definition, Document, FileSpan, Function, NodeKind, Ran, RefTarget, Step, TargetKind, Unit,
+    Definition, Document, FileSpan, Function, NodeKind, Producer, Ran, RefTarget, Step, TargetKind,
+    Unit,
 };
 use rstyle_core::cpg::records::{Demand, Measured, Record};
 use rstyle_core::facts::{CallEvent, EdgeKind, EffectKind, FnFacts, LibraryClass, Pdg};
@@ -44,7 +45,8 @@ impl EmitLayers {
     pub const CALL_NODES: u32 = 1 << 14;
     pub const CLOSURES: u32 = 1 << 15;
     pub const FLOW_MEMBERS: u32 = 1 << 16;
-    const ALL_BITS: u32 = (1 << 17) - 1;
+    pub const VALUES: u32 = 1 << 17;
+    const ALL_BITS: u32 = (1 << 18) - 1;
     const GRAPHS: u32 = Self::CFG | Self::FLOW_MEMBERS;
     pub(crate) const DERIVED_FLOW: u32 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
     pub(crate) const RECORD_FLOW: u32 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
@@ -201,6 +203,20 @@ define_relations! {
         BranchTaken("branch_taken", "(FnId, BranchNode, TargetNode, Truth) — true = 1, false = 0", EmitLayers::SYNTAX),
         CallNode("call_node", "(FnId, CallIdx, NodeId) — joins flow_call to CPG nodes", EmitLayers::CALL_NODES),
         CallArgument("call_argument", "(FnId, CallIdx, ArgPos, NodeId) — positions match flow_hop", EmitLayers::CALL_NODES),
+        ValueEntry("value_entry", "(FnId, Entry) — outer CFG only", EmitLayers::VALUES),
+        ValueParam("value_param", "(FnId, Pos, Symbol, TypeId) — receiver first", EmitLayers::VALUES),
+        ValueCall("value_call", "(FnId, Call, Callee) — empty for unknown targets", EmitLayers::VALUES),
+        ValueCallee("value_callee", "(FnId, Call, Operand) — called function value", EmitLayers::VALUES),
+        ValueArgument("value_argument", "(FnId, Call, Pos, Node) — inner operand, -1 for unplaced arguments", EmitLayers::VALUES),
+        ValueMode("value_mode", "(FnId, Node, Mode) — argument mode after adjustments", EmitLayers::VALUES),
+        ValueReturn("value_return", "(FnId, Entry, Node) — separate function and closure returns", EmitLayers::VALUES),
+        ValueSeed("value_seed", "(FnId, Kind, Origin, Node) — site or binding that introduces a value", EmitLayers::VALUES),
+        ValueStep("value_step", "(FnId, From, To, Kind) — direct provenance edge", EmitLayers::VALUES),
+        ValueComponent("value_component", "(FnId, Source, Position, Target) — destructured result", EmitLayers::VALUES),
+        ValueField("value_field", "(FnId, Field, Base, Member) — empty for unknown members", EmitLayers::VALUES),
+        ValueMember("value_member", "(FnId, Record, Member, Initializer)", EmitLayers::VALUES),
+        ValueFieldFlow("value_field_flow", "(FnId, WriteField, ReadField) — candidate before checking base identity", EmitLayers::VALUES),
+        ValueInitial("value_initial", "(FnId, ReadField) — may still see the initializer", EmitLayers::VALUES),
         CpgNode("cpg_node", "(FnId, NodeId, Kind, OriginalKind, Line)", EmitLayers::CPG_CFG),
     }
     flow {
@@ -380,12 +396,28 @@ pub fn emit_documents_with_layers(
             .as_ref()
             .ok_or_else(|| "The document has no unit".to_owned())?;
         functions_loaded += emit_document(&mut emitter, doc, (unit, &records), layers);
-        if layers.has(EmitLayers::CALL_NODES) {
-            crate::emit_calls::emit_calls(&mut emitter, unit, &doc.producer, &records)?;
+        if layers.has(EmitLayers::VALUES | EmitLayers::CALL_NODES) {
+            emit_tree_facts(&mut emitter, (unit, &doc.producer), &records, layers)?;
         }
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
+}
+
+fn emit_tree_facts(
+    emitter: &mut Emitter,
+    (unit, producer): (&Unit, &Producer),
+    records: &[Record],
+    layers: EmitLayers,
+) -> Result<(), String> {
+    let tables = rstyle_core::cpg::tree::Tables::for_producer(unit, producer)?;
+    if layers.has(EmitLayers::VALUES) {
+        crate::emit_values::emit_values(emitter, unit, &tables)?;
+    }
+    if layers.has(EmitLayers::CALL_NODES) {
+        crate::emit_calls::emit_calls(emitter, unit, &tables, records)?;
+    }
+    Ok(())
 }
 
 /// Emits the layers of `layers` that pre-derived `rstyle-core` [`Record`]s hold, as a store's
