@@ -6,6 +6,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn call(&self, node: &Node, depth: usize) -> Option<Scalar> {
         self.layout_query(node)
             .or_else(|| self.byte_length(node))
+            .or_else(|| self.metadata_length(node, depth))
             .or_else(|| self.float_bits(node, depth))
     }
 

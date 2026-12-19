@@ -15,6 +15,7 @@ mod observations;
 mod patterns;
 mod projections;
 mod reals;
+mod slice_metadata;
 mod tuples;
 mod updates;
 mod wide;

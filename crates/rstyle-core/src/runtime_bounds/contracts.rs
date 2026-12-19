@@ -261,6 +261,7 @@ pub struct PureExpressions {
     #[serde(default)]
     pub float_bits: std::collections::BTreeSet<String>,
     pub byte_reads: Option<ByteReads>,
+    pub slice_metadata: Option<SliceMetadata>,
     pub layout: Option<LayoutQueries>,
     pub node_observations: Option<NodeObservations>,
     pub field_patterns: Option<FieldPatterns>,
@@ -407,6 +408,20 @@ pub struct LayoutQueries {
     pub alignment: String,
     /// Measure a sized value through an identity reborrow of a shared reference.
     pub borrowed_size: Option<String>,
+}
+
+/// A pointer to a fixed sequence acquires its element count on unsizing.
+/// Casting between these slice pointers preserves that count, even when
+/// element widths differ. The length query observes only the metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SliceMetadata {
+    pub length: String,
+    pub count_type: String,
+    pub slice_type: String,
+    pub cast: String,
+    pub borrow: String,
+    pub repeat: String,
 }
 
 /// Shared byte views of decoded literals and their standard operations.

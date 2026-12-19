@@ -113,6 +113,15 @@ identity = "rust:compiler-identity"
 declaration_kind = "def_kind"
 disjoint_record = "Struct"
 
+# Slice pointer casts preserve element count. This grants no access to the pointee.
+[pure_expressions.slice_metadata]
+length = "rust:const_slice_ptr.len"
+count_type = "rust:usize"
+slice_type = "rust:slice"
+cast = "expr_cast"
+borrow = "expr_addr_of"
+repeat = "expr_repeat"
+
 [pure_expressions.byte_reads]
 byte_constants = "rust:exact-constants"
 text_type = "rust:str"
@@ -241,6 +250,7 @@ operations = [
   "Vec.is_empty",
   "Vec.len",
   "Vec.new",
+  "const_slice_ptr.len",
   "slice.first",
   "slice.is_empty",
   "slice.last",

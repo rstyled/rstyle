@@ -296,6 +296,7 @@ none = [
     { exact = "owned_box.new_uninit" },
     { exact = "owned_box.new_uninit_slice" },
     { exact = "pin.new_unchecked" },
+    { exact = "const_slice_ptr.len" },
     { exact = "slice.copy_from_slice" },
     "slice.first",
     "slice.get",
