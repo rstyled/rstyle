@@ -503,6 +503,7 @@ fn emit_selects_packages_and_targets() {
 mod analyze;
 mod bounds;
 mod build_outputs;
+mod bytes;
 mod callables;
 mod capture;
 mod comprehensions;
@@ -510,6 +511,8 @@ mod containers;
 mod deferred;
 #[cfg(unix)]
 mod descriptor;
+mod discriminants;
+mod drop_scopes;
 mod effects;
 mod exceptions;
 mod extensions;
@@ -518,15 +521,23 @@ mod flow;
 mod guards;
 mod ids;
 mod keywords;
+mod layout;
 mod loops;
+mod pattern_fields;
 mod ranges;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod resource_writes;
 #[cfg(unix)]
 mod runner;
+mod slice_metadata;
 mod stdin;
 mod store;
 mod tables;
+mod transfers;
 mod transport;
+mod tuple_constants;
 mod values;
+mod wildcard_reads;
 
 fn parsed(documents: &[String]) -> Vec<Value> {
     documents
@@ -833,6 +844,144 @@ fn a_method_a_trait_declares_without_a_body_is_marked_abstract() {
     };
     assert_eq!(modifiers("single::Shape::area"), json!(["abstract"]));
     assert_eq!(modifiers("single::Shape::twice"), json!([]));
+}
+
+#[test]
+fn rust_patterns_preserve_signed_literals_and_range_endpoints() {
+    let dir = one_crate(
+        r#"const END: i8 = 7;
+pub fn minimum(x: i8) -> bool { matches!(x, -128i8) }
+pub fn lower(x: i8) -> bool { matches!(x, 8..) }
+pub fn upper(x: i8) -> bool { matches!(x, ..8) }
+pub fn through(x: i8) -> bool { match x { ..=8 => true, _ => false } }
+pub fn closed(x: i8) -> bool { matches!(x, -7i8..=-2i8) }
+pub fn named(x: i8) -> bool { matches!(x, -7..END) }
+"#,
+    );
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let body = function(&documents, "minimum");
+        let minimum = body["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["kind"] == "pattern_literal")
+            .unwrap();
+        assert_eq!(
+            pattern_value(body, minimum),
+            &json!({"kind":"integer","value":"-128"})
+        );
+        check_range(&documents, "lower", json!(["lower_only"]), &[Some("8")]);
+        check_range(&documents, "upper", json!(["upper_only"]), &[Some("8")]);
+        check_range(
+            &documents,
+            "through",
+            json!(["upper_only", "inclusive"]),
+            &[Some("8")],
+        );
+        check_range(
+            &documents,
+            "closed",
+            json!(["inclusive"]),
+            &[Some("-7"), Some("-2")],
+        );
+        check_range(&documents, "named", Value::Null, &[Some("-7"), None]);
+    }
+}
+
+fn pattern_value<'a>(body: &'a Value, node: &Value) -> &'a Value {
+    assert!(node.get("value").is_none());
+    let rows = &body["extensions"]["rust:node-observations"];
+    &rows[node["id"].as_str().unwrap()]["pattern_literal"]
+}
+
+fn check_range(documents: &[Value], name: &str, modifiers: Value, bounds: &[Option<&str>]) {
+    let body = function(documents, name);
+    let nodes = body["nodes"].as_array().unwrap();
+    let range = nodes
+        .iter()
+        .find(|node| node["kind"] == "pattern_range")
+        .unwrap();
+    assert_eq!(range["modifiers"], modifiers, "{name}");
+    let children = range["children"].as_array().unwrap();
+    assert_eq!(children.len(), bounds.len());
+
+    for (id, expected) in children.iter().zip(bounds) {
+        let bound = nodes.iter().find(|node| node["id"] == *id).unwrap();
+        assert_eq!(bound["kind"], "pattern_literal");
+        if let Some(value) = expected {
+            assert_eq!(
+                pattern_value(body, bound),
+                &json!({"kind":"integer","value":value})
+            );
+        } else {
+            assert!(pattern_value(body, bound).is_null());
+            assert!(body["refs"].as_array().unwrap().iter().any(|reference| {
+                reference["node"] == *id
+                    && reference["status"] == "resolved"
+                    && reference["target"]["kind"] == "definition"
+            }));
+        }
+    }
+}
+
+const VARIADIC_FUNCTIONS: &str = r#"pub unsafe extern "C" fn all(args: ...) { let _ = &args; }
+pub unsafe extern "C" fn prefixed(n: i32, mut rest: ...) { let _ = (n, &mut rest); }
+pub unsafe extern "C" fn ordinary(n: i32) { let _ = n; }
+"#;
+
+#[test]
+fn variadic_bindings_are_typed_without_extending_the_callers_fixed_inputs() {
+    let dir = one_crate(VARIADIC_FUNCTIONS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        check_signatures(&documents);
+    }
+}
+
+fn check_signatures(documents: &[Value]) {
+    check_variadic(documents, "all", "args", &[]);
+    check_variadic(documents, "prefixed", "rest", &["type:i32"]);
+    let ordinary = function(documents, "ordinary");
+    assert_eq!(
+        ordinary["signature"]["modifiers"],
+        json!(["unsafe", "rust:foreign-abi"])
+    );
+}
+
+fn check_variadic(documents: &[Value], name: &str, binding: &str, fixed: &[&str]) {
+    let body = function(documents, name);
+    let signature = &body["signature"];
+    let parameters = signature["parameters"].as_array().unwrap();
+    assert_eq!(parameters.len(), fixed.len() + 1);
+    let tail = &parameters[fixed.len()];
+    let symbol = body["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == binding)
+        .unwrap();
+    assert_eq!(tail["position"], fixed.len());
+    assert_eq!(tail["symbol"], symbol["id"]);
+    assert_eq!(tail["type"], symbol["type"]);
+    assert!(tail["type"].as_str().unwrap().contains("VaList"));
+
+    let definition = documents
+        .iter()
+        .flat_map(|d| d["unit"]["definitions"].as_array().unwrap())
+        .find(|d| d["id"] == body["definition"])
+        .unwrap();
+    assert_eq!(definition["callable"]["parameters"], json!(fixed));
+    for entry in [definition, &definition["callable"], signature] {
+        assert!(
+            entry["modifiers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("variadic"))
+        );
+    }
 }
 
 #[test]

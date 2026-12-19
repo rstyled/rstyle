@@ -3,8 +3,10 @@
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
 mod late;
+mod resources;
 mod results;
 pub use late::written_late;
+pub(crate) use resources::attach as attach_resource_writes;
 pub use results::ResultEdge;
 mod package_init;
 pub(crate) use package_init::attach as attach_package_readiness;
@@ -810,6 +812,9 @@ pub struct ExecutionEdge {
 /// A function's derived flow facts, in terms of the node IDs of its document.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Derived {
+    /// Last declared resource writes on a complete straight path to normal exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_exit: Option<resources::ResourceExit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_readiness: Option<package_init::Readiness>,
     /// Reachable returns at the program boundary and their effect on pending asynchronous calls.

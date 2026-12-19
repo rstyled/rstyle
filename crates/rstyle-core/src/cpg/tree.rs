@@ -4,7 +4,9 @@ use super::model::{
     Definition, DefinitionKind, Dispatch, FileSpan, Function, Node, NodeKind, Origin, Producer,
     Ref, RefStatus, Spread, Symbol, TargetKind, Type, TypeKind, Unit,
 };
-use crate::runtime_bounds::contracts::{Contracts, FlowProfile, Profiles, ScalarProfile};
+use crate::runtime_bounds::contracts::{
+    Contracts, FlowProfile, Profiles, PureExpressions, ResourceProfile, ScalarProfile,
+};
 use crate::wording::Wording;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -12,12 +14,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub struct Tables<'a> {
     definitions: BTreeMap<&'a str, &'a Definition>,
     types: BTreeMap<&'a str, &'a Type>,
+    values: BTreeMap<&'a str, Option<&'a super::model::Value>>,
     unbounded_integers: bool,
     wording: Wording,
     /// The unit's language, the namespace of its contracts.
     language: &'a str,
     flow_profile: Option<&'a FlowProfile>,
+    resource_profile: Option<&'a ResourceProfile>,
     scalar_profile: Option<&'a ScalarProfile>,
+    pure_expressions: Option<&'a PureExpressions>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
@@ -42,7 +47,9 @@ impl<'a> Tables<'a> {
             unit,
             Profiles {
                 scalar: contracts.scalar(&unit.language.name),
+                pure_expressions: contracts.pure_expressions(&unit.language.name),
                 flow: contracts.flow(&unit.language.name),
+                resources: contracts.resources(&unit.language.name),
             },
         )
     }
@@ -56,14 +63,26 @@ impl<'a> Tables<'a> {
                 .and_modify(|slot| *slot = None)
                 .or_insert(Some(function));
         }
+        let mut values = BTreeMap::new();
+        for value in &unit.values {
+            if let Some(id) = value.definition.as_deref() {
+                values
+                    .entry(id)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(value));
+            }
+        }
         Ok(Self {
+            values,
             definitions: index("definition", &unit.definitions, |d| &d.id)?,
             types: index("type", &unit.types, |t| &t.id)?,
             unbounded_integers: unit.semantics.integer_overflow == "unbounded",
             wording: Wording::of(&unit.language.name),
             language: &unit.language.name,
             flow_profile: profiles.flow,
+            resource_profile: profiles.resources,
             scalar_profile: profiles.scalar,
+            pure_expressions: profiles.pure_expressions,
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -78,8 +97,28 @@ impl<'a> Tables<'a> {
         self.flow_profile
     }
 
+    pub(crate) fn resource_profile(&self) -> Option<&'a ResourceProfile> {
+        self.resource_profile
+    }
+
     pub(crate) fn scalar_profile(&self) -> Option<&'a ScalarProfile> {
         self.scalar_profile
+    }
+
+    pub(crate) fn pure_expressions(&self) -> Option<&'a PureExpressions> {
+        self.pure_expressions
+    }
+
+    /// Only an unambiguous declaration fact can supply a constant at its uses.
+    pub(crate) fn constant(&self, id: &str, ty: &str) -> Option<&'a super::model::Literal> {
+        let value = (*self.values.get(id)?)?;
+        if value.node.is_some()
+            || value.ty.as_deref()? != ty
+            || self.definition(id).ok()?.kind != DefinitionKind::Constant
+        {
+            return None;
+        }
+        Some(&value.value)
     }
 
     /// The unique body of a resolved definition in this unit.

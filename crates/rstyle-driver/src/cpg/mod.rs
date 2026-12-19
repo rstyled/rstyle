@@ -330,6 +330,13 @@ fn reflexive_conversion(unit: &mut unit::Unit<'_>) -> Option<Value> {
     Some(json!({"method": unit.definition(method), "implementation": implementation}))
 }
 
+/// A function a library macro generates, as `thread_local!` does, is located at
+/// the workspace invocation that expands it.
+fn function_span(unit: &mut unit::Unit<'_>, span: rustc_span::Span) -> Option<Value> {
+    unit.span(span)
+        .or_else(|| unit.span(span.source_callsite()))
+}
+
 // rstyle-allow(mutated_targets, mutation_per_target): assembles one document from the builder that accumulates it
 fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<Value, String> {
     let tcx = unit.tcx;
@@ -339,15 +346,8 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
         _ => return Err(format!("{} has no signature or body", tcx.def_path_str(id))),
     };
     let missing = || format!("{} has no workspace source span", tcx.def_path_str(id));
-    // A function a library macro generates, as `thread_local!` does, is located at
-    // the workspace invocation that expands it.
-    let mut located = |span: rustc_span::Span| {
-        unit.span(span)
-            .or_else(|| unit.span(span.source_callsite()))
-            .ok_or_else(missing)
-    };
-    let span = located(sig.span.to(body.value.span))?;
-    let signature_span = located(sig.span)?;
+    let span = function_span(unit, sig.span.to(body.value.span)).ok_or_else(missing)?;
+    let signature_span = function_span(unit, sig.span).ok_or_else(missing)?;
     let has_self = sig.decl.implicit_self().has_implicit_self();
     let params = body.params.iter().map(|param| param.pat.hir_id).collect();
     let mut builder = body::Builder::new(unit, id, params, prefix.to_owned());
@@ -362,6 +362,7 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
     let written = places::nested_places(tcx, id, &mut builder);
     let (cfg, accesses) = control_flow(&builder, &root, (&places, &written));
 
+    builder.record_drop_scopes(&root);
     let id_text = format!("fn:{}", crate::ids::def_id_str(tcx, id.to_def_id()));
     let mut function = object([
         ("id", id_text.into()),
@@ -380,6 +381,9 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
     ]);
     if let Some(implements) = implements {
         function["implements"] = json!(implements);
+    }
+    if !builder.node_observations.is_empty() {
+        function["extensions"]["rust:node-observations"] = Value::Object(builder.node_observations);
     }
     Ok(function)
 }
@@ -410,6 +414,7 @@ fn control_flow(
         nodes: &builder.nodes,
         symbols: &builder.symbols,
         refs: &builder.refs,
+        unread: &builder.unread,
         places: &[places, nested].concat(),
     });
 
@@ -459,7 +464,7 @@ fn signature<'tcx>(
     let mut signature = json!({"parameters": parameters, "result": builder.unit.ty(fn_sig.output()),
                                "generics": generics(builder.unit, id), "lifetimes": lifetimes(builder.unit, id),
                                "constants": constants(builder.unit, id),
-                               "outlives": [], "modifiers": fn_modifiers(sig.header)});
+                               "outlives": [], "modifiers": fn_modifiers(sig)});
     if let Some(provenance) = declared_provenance(builder, sig.span) {
         signature["provenance"] = provenance;
     }
@@ -490,7 +495,7 @@ fn parameters<'tcx>(
     let mut receiver = None;
     for (index, param) in body.params.iter().enumerate() {
         let (symbol, bindings) = builder.parameter(param.pat, index);
-        let ty = builder.unit.ty(fn_sig.inputs()[index]);
+        let ty = builder.parameter_type(param.pat, fn_sig.inputs().get(index).copied());
         let declared = declared_provenance(builder, param.pat.span);
         if has_self && index == 0 {
             let annotation = sig.decl.inputs.first().map(|ty| ty.span);
@@ -610,10 +615,12 @@ fn generics(unit: &mut unit::Unit<'_>, id: LocalDefId) -> Vec<Value> {
         .collect()
 }
 
-fn fn_modifiers(header: rustc_hir::FnHeader) -> Vec<&'static str> {
+fn fn_modifiers(sig: &rustc_hir::FnSig<'_>) -> Vec<&'static str> {
+    let header = sig.header;
     [
         (header.is_async(), "async"),
         (header.is_unsafe(), "unsafe"),
+        (sig.decl.c_variadic(), "variadic"),
         (header.constness != rustc_hir::Constness::NotConst, "const"),
         (header.abi != rustc_abi::ExternAbi::Rust, "rust:foreign-abi"),
     ]

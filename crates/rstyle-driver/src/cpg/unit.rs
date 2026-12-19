@@ -1,6 +1,8 @@
 //! Unit tables of an emitted `compat.cpg` document: files, definitions and types,
 //! interned as functions reference them.
 
+mod discriminants;
+
 use crate::ids;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
@@ -467,6 +469,7 @@ impl<'tcx> Unit<'tcx> {
         let modifiers: Vec<&str> = [
             (tcx.asyncness(def_id).is_async(), "async"),
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (tcx.is_const_fn(def_id), "const"),
             (foreign, "foreign"),
             (
@@ -549,6 +552,24 @@ impl<'tcx> Unit<'tcx> {
             json!({"id": id, "kind": "other", "name": "<value>", "stable_identity": "<value>", "scope": "unit"})
         });
         id
+    }
+
+    /// Only concrete types with a direct destructor defined in this workspace.
+    pub(super) fn has_workspace_destructor(&self, id: &str) -> bool {
+        let Some(ty) = self.types.get(id) else {
+            return false;
+        };
+        let Some(def) = ty["definition"]
+            .as_str()
+            .and_then(|key| self.definitions.get(key))
+        else {
+            return false;
+        };
+        def["destructor"] == true
+            && matches!(def["scope"].as_str(), Some("unit" | "workspace"))
+            && ty["modifiers"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag == "rust:needs-drop"))
     }
 
     /// The type ID of `ty`, recording a structured type on first use.
@@ -646,6 +667,7 @@ impl<'tcx> Unit<'tcx> {
         }
         let modifiers: Vec<&str> = [
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (
                 signature.abi() != rustc_abi::ExternAbi::Rust,
                 "rust:foreign-abi",
@@ -736,21 +758,20 @@ impl<'tcx> Unit<'tcx> {
 
     /// A sum's variants in declaration order: shape, discriminant and fields.
     fn variants(&mut self, adt: ty::AdtDef<'tcx>, args: ty::GenericArgsRef<'tcx>) -> Vec<Value> {
-        let discriminants: Vec<i64> = adt
-            .discriminants(self.tcx)
-            .map(|(_, discriminant)| discriminant.val as i64)
-            .collect();
         adt.variants()
-            .iter()
-            .zip(discriminants)
-            .map(|(variant, discriminant)| {
+            .iter_enumerated()
+            .map(|(index, variant)| {
                 let shape = match variant.ctor_kind() {
                     Some(rustc_hir::def::CtorKind::Const) => "unit",
                     Some(rustc_hir::def::CtorKind::Fn) => "tuple",
                     None => "record",
                 };
-                json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
-                       "shape": shape, "discriminant": discriminant, "fields": self.fields(variant, args)})
+                let mut entry = json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
+                       "shape": shape, "fields": self.fields(variant, args)});
+                if let Some(value) = discriminants::declaration(self.tcx, adt, index) {
+                    entry["discriminant"] = json!(value);
+                }
+                entry
             })
             .collect()
     }
@@ -882,7 +903,7 @@ impl<'tcx> Unit<'tcx> {
     }
 
     // rstyle-allow(mutation_per_target): the unit interns referenced records as it builds them
-    /// A local, nongeneric constant's evaluated scalar value.
+    /// A local, nongeneric constant's evaluated literal value.
     fn constant_value(&mut self, def_id: DefId, id: &str) {
         let tcx = self.tcx;
         if !(def_id.is_local() || primitive_constant(tcx, def_id))
@@ -938,6 +959,11 @@ fn literal<'tcx>(
             .try_to_bool()
             .map(|value| json!({"kind": "bool", "value": value.to_string()})),
         ty::Tuple(items) if items.is_empty() => Some(json!({"kind": "unit", "value": "()"})),
+        ty::Tuple(items)
+            if (2..=32).contains(&items.len()) && items.iter().all(|item| item.is_bool()) =>
+        {
+            bool_tuple(tcx, def_id, ty, evaluated)
+        }
         ty::Int(_) => evaluated.try_to_scalar_int().map(
             |value| json!({"kind": "integer", "value": value.to_int(value.size()).to_string()}),
         ),
@@ -955,6 +981,57 @@ fn literal<'tcx>(
         }),
         _ => None,
     }
+}
+
+fn bool_literal(byte: &u8) -> Option<Value> {
+    match byte {
+        0 => Some(json!({"kind": "bool", "value": "false"})),
+        1 => Some(json!({"kind": "bool", "value": "true"})),
+        _ => None,
+    }
+}
+
+/// Only dense, already evaluated boolean tuples. The compiler's field
+/// offsets give declaration order even when storage order differs.
+fn bool_tuple<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    ty: Ty<'tcx>,
+    evaluated: rustc_middle::mir::ConstValue,
+) -> Option<Value> {
+    use rustc_middle::mir::{
+        ConstValue,
+        interpret::{GlobalAlloc, alloc_range},
+    };
+    let ty::Tuple(items) = ty.kind() else {
+        return None;
+    };
+    let ConstValue::Indirect { alloc_id, offset } = evaluated else {
+        return None;
+    };
+    let GlobalAlloc::Memory(allocation) = tcx.global_alloc(alloc_id) else {
+        return None;
+    };
+    let allocation = allocation.inner();
+    let environment = ty::TypingEnv::post_analysis(tcx, def_id);
+    let layout = tcx.layout_of(environment.as_query_input(ty)).ok()?;
+    if layout.fields.count() != items.len()
+        || layout.size.bytes() != u64::try_from(items.len()).ok()?
+        || layout.align.abi.bytes() != 1
+        || offset.bytes().checked_add(layout.size.bytes())? > allocation.size().bytes()
+    {
+        return None;
+    }
+    let bytes = allocation
+        .get_bytes_strip_provenance(&tcx, alloc_range(offset, layout.size))
+        .ok()?;
+    let values: Option<Vec<Value>> = (0..items.len())
+        .map(|index| {
+            let offset = usize::try_from(layout.fields.offset(index).bytes()).ok()?;
+            bool_literal(bytes.get(offset)?)
+        })
+        .collect();
+    Some(json!({"kind":"tuple","items":values?}))
 }
 
 /// A bool array constant's elements, read from its evaluated allocation.
@@ -986,14 +1063,7 @@ fn bool_array<'tcx>(
     }
     let range = alloc_range(offset, rustc_abi::Size::from_bytes(length));
     let bytes = allocation.get_bytes_strip_provenance(&tcx, range).ok()?;
-    let items: Option<Vec<Value>> = bytes
-        .iter()
-        .map(|byte| match byte {
-            0 => Some(json!({"kind": "bool", "value": "false"})),
-            1 => Some(json!({"kind": "bool", "value": "true"})),
-            _ => None,
-        })
-        .collect();
+    let items: Option<Vec<Value>> = bytes.iter().map(bool_literal).collect();
 
     Some(json!({"kind": "array", "items": items?}))
 }
@@ -1078,19 +1148,18 @@ fn definition_kind(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> &'static st
 fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str> {
     match kind {
         DefKind::Fn | DefKind::AssocFn => {
-            let unsafe_call = tcx
-                .fn_sig(def_id)
-                .skip_binder()
-                .skip_binder()
-                .safety()
-                .is_unsafe();
+            let signature = tcx.fn_sig(def_id).skip_binder().skip_binder();
             let without_body = kind == DefKind::AssocFn
                 && tcx.trait_of_assoc(def_id).is_some()
                 && !tcx.associated_item(def_id).defaultness(tcx).has_value();
-            [(unsafe_call, "unsafe"), (without_body, "abstract")]
-                .into_iter()
-                .filter_map(|(holds, modifier)| holds.then_some(modifier))
-                .collect()
+            [
+                (signature.safety().is_unsafe(), "unsafe"),
+                (signature.c_variadic(), "variadic"),
+                (without_body, "abstract"),
+            ]
+            .into_iter()
+            .filter_map(|(holds, modifier)| holds.then_some(modifier))
+            .collect()
         }
         DefKind::Static { mutability, .. } if mutability.is_mut() => vec!["mutable"],
         _ => vec![],

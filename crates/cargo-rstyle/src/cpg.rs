@@ -131,18 +131,13 @@ pub fn values(args: &CpgFlowArgs, format: Format) -> Result<(String, u8), String
     let output = match format {
         Format::Text => {
             let lines = functions
-                .flat_map(|r| {
-                    r.exact_values
-                        .iter()
-                        .flatten()
-                        .map(|(node, value)| format!("{}  {}  {:?}", r.name, node, value))
-                })
+                .flat_map(value_lines)
                 .collect::<Vec<_>>()
                 .join("\n");
             receipt::text(lines, &received.receipt)
         }
         Format::Json => {
-            let rows = functions.map(|r| json!({"compilation":r.compilation,"function":r.function,"root":r.root,"name":r.name,"known":r.exact_values})).collect::<Vec<_>>();
+            let rows = functions.map(value_row).collect::<Vec<_>>();
             receipt::json(
                 &json!({"schema":"rstyle.exact-values/1","functions":rows}),
                 &received.receipt,
@@ -150,6 +145,34 @@ pub fn values(args: &CpgFlowArgs, format: Format) -> Result<(String, u8), String
         }
     };
     Ok((output, 0))
+}
+
+fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    let exact = record
+        .exact_values
+        .iter()
+        .flatten()
+        .map(move |(node, value)| format!("{name}  {node}  {value:?}"));
+    let checks = record.representations.iter().map(move |(node, fact)| {
+        let word = fact.word.as_deref().unwrap_or("?");
+        format!(
+            "{name}  {node}  representation of {} ({word})  {:?}",
+            fact.argument, fact.status
+        )
+    });
+    exact.chain(checks)
+}
+
+fn value_row(record: &Record) -> serde_json::Value {
+    let mut row = json!({
+        "compilation": record.compilation, "function": record.function,
+        "root": record.root, "name": record.name, "known": record.exact_values,
+    });
+    if !record.representations.is_empty() {
+        row["representations"] = json!(record.representations);
+    }
+    row
 }
 
 fn flow_text(functions: &[FlowRow]) -> String {

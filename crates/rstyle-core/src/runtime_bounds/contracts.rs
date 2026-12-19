@@ -14,6 +14,7 @@ mod iteration;
 mod iteration_roles;
 mod loops;
 mod ranges;
+mod representations;
 mod scalar_rules;
 mod state;
 
@@ -32,6 +33,7 @@ pub use iteration::{
 };
 pub use loops::{Guard, LoopForm, OperatorRole};
 pub use ranges::{RangeForm, Traversal};
+pub use representations::{BitDomain, Reinterpretation};
 
 use super::Bound;
 use serde::{Deserialize, Serialize};
@@ -94,7 +96,9 @@ struct File {
     schema: String,
     namespace: String,
     scalar: Option<ScalarProfile>,
+    pure_expressions: Option<PureExpressions>,
     flow: Option<FlowProfile>,
+    resources: Option<ResourceProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -226,6 +230,247 @@ pub struct ReflectionProfile {
     pub tag_member: String,
 }
 
+/// A typed block yields its tail expression. The producer distinguishes overloaded
+/// operators from built-in ones and emits decoded primitive literals. Only the
+/// listed primitive type keys, operators and conversions can be interpreted.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PureExpressions {
+    pub producer: ProducerContract,
+    pub types: std::collections::BTreeSet<String>,
+    pub operators: std::collections::BTreeSet<String>,
+    pub casts: std::collections::BTreeSet<String>,
+    /// Evaluate unguarded scalar patterns in order, with explicit endpoint roles.
+    #[serde(default)]
+    pub ordered_patterns: bool,
+    /// Tuple patterns and their alternatives follow child order and share binding identities.
+    #[serde(default)]
+    pub tuple_patterns: bool,
+    /// Immutable bindings preserve their tuple components for typed reads.
+    #[serde(default)]
+    pub tuple_locals: bool,
+    /// A childless tuple construction with unit type is the empty product.
+    #[serde(default)]
+    pub unit_tuple: bool,
+    pub constructors: Option<SumConstructors>,
+    pub tuple_payloads: Option<TuplePayloads>,
+    /// Exact declaration values have the type and identity of the referenced constant.
+    #[serde(default)]
+    pub named_constants: bool,
+    /// Convert source integer magnitudes modulo the destination width.
+    #[serde(default)]
+    pub modular_literals: bool,
+    /// Methods returning the bit representation of a binary float as an unsigned integer.
+    #[serde(default)]
+    pub float_bits: std::collections::BTreeSet<String>,
+    pub byte_reads: Option<ByteReads>,
+    pub slice_metadata: Option<SliceMetadata>,
+    pub layout: Option<LayoutQueries>,
+    pub node_observations: Option<NodeObservations>,
+    pub field_patterns: Option<FieldPatterns>,
+    /// Resolved bit-preserving calls and their destination value domains.
+    pub reinterpretation: Option<Reinterpretation>,
+    pub tagged_payloads: Option<TaggedPayloads>,
+    pub leaf_calls: Option<LeafCalls>,
+    /// Closed control transfers have explicit labels, branch edges and loop roles.
+    pub structured_control: Option<StructuredControl>,
+    /// Block declarations bind evaluated values to lexical symbols in order.
+    #[serde(default)]
+    pub local_bindings: bool,
+    /// Immutable locals retain all primitive fields of a disjoint record.
+    #[serde(default)]
+    pub record_locals: bool,
+    /// Direct local writes have nonescaping places, RHS-before-place evaluation
+    /// and a linear runtime path that omits inert item declarations.
+    #[serde(default)]
+    pub mutable_locals: bool,
+    /// A single flat, mutable product with nonescaping projected write places.
+    pub projected_writes: Option<ProjectedWrites>,
+    /// A wildcard declaration evaluates a runtime aggregate before discarding it.
+    pub discarded_aggregates: Option<DiscardedAggregates>,
+    /// A direct exclusive reference can update its single, proven local target.
+    pub exclusive_alias: Option<ExclusiveAlias>,
+    /// Childless item declarations outside executable control flow have no runtime effects.
+    #[serde(default)]
+    pub inert_items: bool,
+    /// Permitted direct projections from fully evaluated aggregates.
+    #[serde(default)]
+    pub projections: std::collections::BTreeSet<String>,
+}
+
+/// The producer links sum constructors to their variant and nominal declarations.
+/// Each listed library type has one empty variant and one variant containing its
+/// sole type argument. Only the declaration links distinguish their identities.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SumConstructors {
+    pub identity: String,
+    pub nominal: String,
+    pub variant: String,
+    pub single_payload: std::collections::BTreeSet<String>,
+}
+
+/// Declaration roles for a certified library sum with a single tuple payload.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuplePayloads {
+    pub kind: String,
+    pub empty: String,
+    pub occupied: String,
+}
+
+/// Typed bottom coercion and the synthetic false arm of a pre-test loop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructuredControl {
+    /// Ordered conjunctions bind a successful pattern only in their true continuation.
+    #[serde(default)]
+    pub guarded_patterns: bool,
+    /// A refutable declaration branches to a return when its pattern fails.
+    #[serde(default)]
+    pub conditional_bindings: bool,
+    /// A directly reassigned single-payload local can supply a loop condition.
+    #[serde(default)]
+    pub local_sum_guards: bool,
+    /// A successful tuple alternative may return its binding from a pre-test loop.
+    #[serde(default)]
+    pub tuple_guard_returns: bool,
+    /// A failed guard dispatches to the next ordered tuple case, then to default.
+    #[serde(default)]
+    pub tuple_guard_retries: bool,
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub bottom_coercion: String,
+    pub while_lowering: String,
+}
+
+/// Direct calls to functions with a closed body and by-value scalar parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeafCalls {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub bottom_coercion: String,
+}
+
+/// Per-node payload names in the producer's registered observation table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeObservations {
+    pub extension: String,
+    /// Exact declaration tag for a resolved cast of a unit constructor.
+    pub discriminant: Option<String>,
+    pub pattern_literal: String,
+    pub binary_literal: String,
+    pub type_layout: String,
+    /// Ordered input, omission and temporary links for positional assignment.
+    pub assignment_transfers: Option<String>,
+}
+
+/// A local sum's distinct scalar payloads and exact unsigned tag widths in bits.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaggedPayloads {
+    pub nominal: String,
+    pub unsigned: BTreeMap<String, u8>,
+}
+
+/// Closed product initializers, disjoint field identities and explicit rest positions.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldPatterns {
+    pub fields: String,
+    pub sequence_rest: String,
+    pub identity: String,
+    pub kind: String,
+    pub product: String,
+    pub overlay: String,
+    pub product_constructor: String,
+    pub variant_constructor: String,
+}
+
+/// Opt in only when the escape bit records a write crossing the reference
+/// root. The borrow itself must have a separate nonescaping place.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExclusiveAlias {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub reference_mode: String,
+    pub borrow_modifier: String,
+    pub dereference: String,
+}
+
+/// A runtime repeat evaluates its single initializer once at every fixed length.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardedAggregates {
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub runtime_repeat: String,
+}
+
+/// The producer identifies disjoint record fields through a declaration fact.
+/// The configured kind excludes storage with overlapping members.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedWrites {
+    /// Primitive compound updates evaluate the complete RHS before selecting the slot.
+    #[serde(default)]
+    pub indexed_compound: bool,
+    pub modifiers: std::collections::BTreeSet<String>,
+    pub identity: String,
+    pub declaration_kind: String,
+    pub disjoint_record: String,
+    /// Built-in load through a shared binding of a fresh disjoint field.
+    pub shared_field_read: Option<String>,
+}
+
+/// Concrete target measurements and the static operations that select them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutQueries {
+    pub facts: String,
+    pub size: String,
+    pub alignment: String,
+    /// Measure a sized value through an identity reborrow of a shared reference.
+    pub borrowed_size: Option<String>,
+}
+
+/// A pointer to a fixed sequence acquires its element count on unsizing.
+/// Casting between these slice pointers preserves that count, even when
+/// element widths differ. The length query observes only the metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SliceMetadata {
+    pub length: String,
+    pub count_type: String,
+    pub slice_type: String,
+    pub cast: String,
+    pub borrow: String,
+    pub repeat: String,
+}
+
+/// Shared byte views of decoded literals and their standard operations.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByteReads {
+    pub byte_constants: String,
+    pub text_type: String,
+    pub terminated_type: String,
+    pub text_length: String,
+    pub text_bytes: String,
+    pub sequence_length: String,
+    pub without_terminator: String,
+    pub with_terminator: String,
+}
+
+/// Independent named outputs declared by opaque operations. Only the
+/// producer knows which identities denote the same resource.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceProfile {
+    pub producer: ProducerContract,
+    pub extension: String,
+    pub writes: String,
+}
+
 /// Trusted roles for the optional extended flow analyses. The capture supplies
 /// evidence, never which interpretation of that evidence to use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -257,7 +502,9 @@ impl ProducerContract {
 #[derive(Default)]
 pub(crate) struct Profiles<'a> {
     pub scalar: Option<&'a ScalarProfile>,
+    pub pure_expressions: Option<&'a PureExpressions>,
     pub flow: Option<&'a FlowProfile>,
+    pub resources: Option<&'a ResourceProfile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -265,7 +512,9 @@ pub(crate) struct Profiles<'a> {
 pub struct Contracts {
     operations: BTreeMap<String, Contract>,
     scalar: BTreeMap<String, ScalarProfile>,
+    pure_expressions: BTreeMap<String, PureExpressions>,
     flow: BTreeMap<String, FlowProfile>,
+    resources: BTreeMap<String, ResourceProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -308,13 +557,34 @@ fn declare<'a, T: Clone>(
     Ok(())
 }
 
+fn declare_profile<T: Clone>(
+    table: &mut BTreeMap<String, T>,
+    (namespace, role): (&str, &str),
+    profile: Option<&T>,
+) -> Result<(), String> {
+    if let Some(profile) = profile
+        && table.insert(namespace.into(), profile.clone()).is_some()
+    {
+        return Err(format!("Duplicate {role} semantics for {namespace}"));
+    }
+    Ok(())
+}
+
 impl Contracts {
     pub fn scalar(&self, namespace: &str) -> Option<&ScalarProfile> {
         self.scalar.get(namespace)
     }
 
+    pub fn pure_expressions(&self, namespace: &str) -> Option<&PureExpressions> {
+        self.pure_expressions.get(namespace)
+    }
+
     pub fn flow(&self, namespace: &str) -> Option<&FlowProfile> {
         self.flow.get(namespace)
+    }
+
+    pub(crate) fn resources(&self, namespace: &str) -> Option<&ResourceProfile> {
+        self.resources.get(namespace)
     }
 
     /// Select the same optional analyses for computation and cache invalidation.
@@ -330,7 +600,13 @@ impl Contracts {
             scalar: self
                 .scalar(language)
                 .filter(|p| p.producer.accepts(producer)),
+            pure_expressions: self
+                .pure_expressions(language)
+                .filter(|p| p.producer.accepts(producer)),
             flow: self.flow(language).filter(|p| p.producer.accepts(producer)),
+            resources: self
+                .resources(language)
+                .filter(|p| p.producer.accepts(producer)),
         }
     }
 
@@ -369,24 +645,23 @@ impl Contracts {
         self.extend_roles(&file)
     }
 
+    fn extend_profiles(&mut self, file: &File) -> Result<(), String> {
+        let ns = file.namespace.as_str();
+        declare_profile(&mut self.scalar, (ns, "scalar"), file.scalar.as_ref())?;
+        declare_profile(&mut self.flow, (ns, "flow"), file.flow.as_ref())?;
+        let role = (ns, "pure_expressions");
+        let pure = file.pure_expressions.as_ref();
+        if let Some(profile) = pure
+            && let Some(conversion) = &profile.reinterpretation
+        {
+            conversion.validate(profile)?;
+        }
+        declare_profile(&mut self.pure_expressions, role, pure)
+    }
+
     fn extend_operations(&mut self, file: &File) -> Result<(), String> {
+        self.extend_profiles(file)?;
         let namespace = file.namespace.as_str();
-        if let Some(profile) = &file.scalar
-            && self
-                .scalar
-                .insert(namespace.into(), profile.clone())
-                .is_some()
-        {
-            return Err(format!("Duplicate scalar semantics for {namespace}"));
-        }
-        if let Some(profile) = &file.flow
-            && self
-                .flow
-                .insert(namespace.into(), profile.clone())
-                .is_some()
-        {
-            return Err(format!("Duplicate flow semantics for {namespace}"));
-        }
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {
                 steps: entry.steps.clone(),
@@ -399,6 +674,8 @@ impl Contracts {
 
     fn extend_storage(&mut self, file: &File) -> Result<(), String> {
         let namespace = file.namespace.as_str();
+        let resources = file.resources.as_ref();
+        declare_profile(&mut self.resources, (namespace, "resources"), resources)?;
         let extents = file
             .extent
             .iter()
@@ -583,7 +860,10 @@ impl Contracts {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.operations.is_empty() && self.scalar.is_empty() && self.flow.is_empty()
+        self.operations.is_empty()
+            && self.scalar.is_empty()
+            && self.pure_expressions.is_empty()
+            && self.flow.is_empty()
     }
 }
 
@@ -597,12 +877,12 @@ mod tests {
 
     #[test]
     fn semantics_require_an_unambiguous_contract() {
-        let profiles = EMBEDDED
-            .iter()
-            .find(|text| text.contains("[scalar]"))
-            .unwrap();
-        let mut data: toml::Table = toml::from_str(profiles).unwrap();
-        for role in ["scalar", "flow"] {
+        for role in ["scalar", "flow", "pure_expressions"] {
+            let profiles = EMBEDDED
+                .iter()
+                .find(|text| text.contains(&format!("[{role}]")))
+                .unwrap();
+            let mut data: toml::Table = toml::from_str(profiles).unwrap();
             let profile = file(
                 &toml::to_string(&toml::Table::from_iter([(
                     role.to_owned(),
@@ -613,6 +893,73 @@ mod tests {
             assert!(!Contracts::parse_all(&[&profile]).unwrap().is_empty());
             let error = Contracts::parse_all(&[&profile, &profile]).unwrap_err();
             assert_eq!(error, format!("Duplicate {role} semantics for t"));
+        }
+    }
+
+    const PURE: &str = r#"
+[pure_expressions]
+producer = { name = "example", versions = ["1"] }
+types = ["t:word"]
+operators = ["add"]
+casts = []
+"#;
+
+    #[test]
+    fn pure_expressions_require_a_known_producer_and_version() {
+        let contracts = Contracts::parse_all(&[&file(PURE)]).unwrap();
+        let accepted = |name: &str, version: &str, namespace: &str| {
+            let producer = crate::cpg::model::Producer {
+                name: name.into(),
+                version: version.into(),
+                namespace: namespace.into(),
+                revision: None,
+            };
+            contracts
+                .profiles("t", &producer)
+                .pure_expressions
+                .is_some()
+        };
+        assert!(accepted("example", "1", "t"));
+        assert!(!accepted("other", "1", "t"));
+        assert!(!accepted("example", "2", "t"));
+        assert!(!accepted("example", "1", "other"));
+    }
+
+    #[test]
+    fn representation_domains_must_match_the_scalar_profile() {
+        let conversion = r#"
+[pure_expressions.reinterpretation]
+operation = "t:read"
+identity = "std.read"
+[pure_expressions.reinterpretation.domains]
+"t:word" = {kind="char", bits=8, ranges=[[0,2],[4,8]]}
+"#;
+        let text = format!("{PURE}{conversion}");
+        assert!(Contracts::parse_all(&[&file(&text)]).is_ok());
+        for malformed in [
+            conversion.replace("t:word", "t:missing"),
+            conversion.replace("bits=8", "bits=0"),
+            conversion.replace("bits=8", "bits=128"),
+            conversion.replace("[4,8]", "[2,8]"),
+            conversion.replace("[4,8]", "[4,256]"),
+            conversion.replace("[4,8]", "[4,3]"),
+            conversion.replace("[[0,2],[4,8]]", "[]"),
+            conversion.replace("char", "integer"),
+            conversion.replace("char", "pointer"),
+        ] {
+            assert!(Contracts::parse_all(&[&file(&format!("{PURE}{malformed}"))]).is_err());
+        }
+    }
+
+    #[test]
+    fn pure_expressions_reject_missing_or_unknown_fields() {
+        for malformed in [
+            PURE.replace("casts = []", ""),
+            PURE.replace("operators", "operations"),
+            PURE.replace("producer", "frontend"),
+            format!("{PURE}default_all = true"),
+        ] {
+            assert!(Contracts::parse_all(&[&file(&malformed)]).is_err());
         }
     }
 

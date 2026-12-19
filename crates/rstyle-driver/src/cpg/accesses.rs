@@ -28,6 +28,7 @@ pub struct Records<'a> {
     pub nodes: &'a [Value],
     pub symbols: &'a [Value],
     pub refs: &'a [Value],
+    pub unread: &'a HashSet<String>,
     pub places: &'a [Value],
 }
 
@@ -49,14 +50,17 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    /// A name reads its symbol, and an alternative of an or-pattern writes the symbol its
-    /// first alternative declares.
+    /// A value use reads its symbol. An alternative of an or-pattern writes
+    /// the symbol its first alternative declares.
     fn references(&mut self, records: &Records<'a>, patterns: &HashSet<&'a str>) {
         for reference in records.refs {
             if reference["target"]["kind"] != "symbol" {
                 continue;
             }
             let node = reference["node"].as_str();
+            if node.is_some_and(|id| records.unread.contains(id)) {
+                continue;
+            }
             let mode = match node.is_some_and(|node| patterns.contains(node)) {
                 true => Mode::Write,
                 false => Mode::Read,
