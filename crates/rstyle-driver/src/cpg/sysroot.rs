@@ -96,6 +96,23 @@ fn holds_unnamed(kind: ty::TyKind<'_>) -> bool {
     }
 }
 
+/// These standard queries inspect a type without receiving any value of
+/// that type. A callable nested in the type cannot run during the query.
+fn type_layout_query(tcx: ty::TyCtxt<'_>, callee: DefId) -> bool {
+    let Some(name) = tcx.get_diagnostic_name(callee) else {
+        return false;
+    };
+    if !matches!(name.as_str(), "mem_size_of" | "mem_align_of")
+        || callee.is_local()
+        || tcx.lang_items().sized_trait().map(|item| item.krate) != Some(callee.krate)
+        || tcx.def_kind(callee) != DefKind::Fn
+    {
+        return false;
+    }
+    let signature = tcx.fn_sig(callee).instantiate_identity().skip_binder();
+    signature.inputs().is_empty() && signature.output().is_usize()
+}
+
 /// A standard callee may run other code through callable arguments, or through an implementation
 /// one of its bounds selects, such as `PartialEq::ne`, `Into::into` or `sort` on workspace items.
 pub(crate) fn ran<'tcx>(
@@ -105,6 +122,9 @@ pub(crate) fn ran<'tcx>(
     arguments: ty::GenericArgsRef<'tcx>,
 ) -> Ran<'tcx> {
     let mut ran = Ran::default();
+    if type_layout_query(tcx, callee) {
+        return ran;
+    }
     for ty in arguments.types() {
         ran.handed(tcx, owner.to_def_id(), ty);
     }
