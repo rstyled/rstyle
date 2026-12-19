@@ -6,6 +6,7 @@
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
 //! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
 
+mod resource_writes;
 mod transfers;
 
 use super::compiler;
@@ -296,6 +297,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.check_written_keyword(expr.hir_id, kind);
         self.reference(expr, &id);
         self.observe_cast(expr, &id);
+        self.observe_resource_writes(expr, &id);
 
         Some(id)
     }
