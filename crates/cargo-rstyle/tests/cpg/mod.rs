@@ -512,6 +512,7 @@ mod deferred;
 #[cfg(unix)]
 mod descriptor;
 mod discriminants;
+mod drop_scopes;
 mod effects;
 mod exceptions;
 mod extensions;
