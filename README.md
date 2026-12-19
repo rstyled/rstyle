@@ -167,6 +167,36 @@ its own: `uv tool install git+https://github.com/rstyled/rstyle-py`, from [rstyl
 which is private for now. It reads your project's environment without running it, and `--python` names an interpreter to run
 instead. A file that doesn't parse ends the run, and `--exclude` or `exclude` names a path or glob for it not to read.
 
+## Querying control flow
+
+From this checkout, find calls whose results are direct operands of a branch test. The example
+returns both successors of the comparison against `os.Getenv` in `onlyDecides`.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    flow_call(Fn, I, _, _, _, Callee, _),
+    call_node(Fn, I, Call),
+    operand(Fn, Test, _, Call),
+    operator(Fn, Test, Op),
+    branch_condition(Fn, Branch, Test),
+    branch_taken(Fn, Branch, Target, Truth),
+    must_precede(Fn, Call, Branch)' crates/rstyle-core/src/cpg/testdata/taint-go.cpg.json
+```
+
+Join on function and node IDs even when two calls share a line. `call_node` covers the same
+sites as `flow_call`, including library variable reads and map key stores.
+`call_argument(Fn, I, Pos, Node)` identifies the written argument at a `flow_hop` parameter
+position, counting a receiver as zero. Arguments with unknown positions are omitted.
+`operand` numbers an operator's children from zero in source order. Like `cfg_edge`,
+`branch_taken` reads the outer function CFG, excluding separate closure bodies. It reports
+only explicit true (1) and false (0) edges. `branch_condition` links their source to the test
+expression, which can be the source itself.
+
+`dominates(Fn, A, B)`, `post_dominates(Fn, A, B)` and `must_precede(Fn, A, B)` are strict
+relations. Their immediate edges are `flow_idom`, `flow_ipdom` and `flow_execution`.
+Flow-enabled facts manifests support these six relations. To join them to syntax and call nodes,
+use the original CPG documents or a run manifest. Use `--schema` to inspect the available facts.
+
 ## Rules
 
 | Rule | Flags | Setting | Default |

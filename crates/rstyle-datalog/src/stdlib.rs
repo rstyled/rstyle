@@ -37,6 +37,9 @@ define_stdlib! {
     ("call_under_branch", "(Fn, BranchLine, Callee, CallLine) — call is control-dependent on a branch/match/loop", EmitLayers::PDG),
     ("cfg_reaches", "(Fn, FromNode, ToNode) — intra-procedural CFG reachability", EmitLayers::CFG),
     ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CFG),
+    ("dominates", "(Fn, A, B) — A strictly dominates B, excluding the entry", EmitLayers::FLOW_ORDER),
+    ("post_dominates", "(Fn, A, B) — A strictly post-dominates B, excluding the virtual exit", EmitLayers::FLOW_ORDER),
+    ("must_precede", "(Fn, A, B) — operation A must run before B, excluding entry and exits", EmitLayers::FLOW_ORDER),
 }
 
 /// Standard derived Datalog rules over Rstyle CPG facts.
