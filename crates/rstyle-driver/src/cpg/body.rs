@@ -39,6 +39,8 @@ pub struct Builder<'u, 'tcx> {
     pub diverging: HashSet<String>,
     bound: HashSet<HirId>,
     pub nodes: Vec<Value>,
+    /// Direct local paths ignored by a wildcard. Their names still resolve.
+    pub unread: HashSet<String>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
     /// Compiler observations keyed by node, separate from the shared syntax fields.
@@ -82,6 +84,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             diverging: HashSet::new(),
             bound: HashSet::new(),
             nodes: vec![],
+            unread: HashSet::new(),
             symbols: vec![],
             refs: vec![],
             node_observations: serde_json::Map::new(),
@@ -771,6 +774,19 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.node(block.hir_id, block.span, shape)
     }
 
+    fn initializer(&mut self, local: &'tcx hir::LetStmt<'tcx>) -> Option<String> {
+        let init = local.init?;
+        let id = self.expr(init)?;
+        if matches!(local.pat.kind, PatKind::Wild)
+            && let ExprKind::Path(ref path) = init.kind
+            && matches!(self.typeck.qpath_res(path, init.hir_id), Res::Local(_))
+            && self.typeck.expr_adjustments(init).is_empty()
+        {
+            self.unread.insert(id.clone());
+        }
+        Some(id)
+    }
+
     fn block_shape(&mut self, block: &'tcx Block<'tcx>, label: Option<rustc_ast::Label>) -> Shape {
         let mut children: Vec<String> = block
             .stmts
@@ -803,7 +819,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 if let Some(ty) = local.ty {
                     children.push(self.node(ty.hir_id, ty.span, shape("type_annotation", vec![])));
                 }
-                children.extend(local.init.and_then(|init| self.expr(init)));
+                children.extend(self.initializer(local));
                 children.extend(local.els.map(|els| self.block(els, None)));
                 shape("local_declaration", children)
             }
