@@ -96,6 +96,7 @@ struct File {
     scalar: Option<ScalarProfile>,
     pure_expressions: Option<PureExpressions>,
     flow: Option<FlowProfile>,
+    resources: Option<ResourceProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -447,6 +448,16 @@ pub struct ByteReads {
     pub with_terminator: String,
 }
 
+/// Independent named outputs declared by opaque operations. Only the
+/// producer knows which identities denote the same resource.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceProfile {
+    pub producer: ProducerContract,
+    pub extension: String,
+    pub writes: String,
+}
+
 /// Trusted roles for the optional extended flow analyses. The capture supplies
 /// evidence, never which interpretation of that evidence to use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -480,6 +491,7 @@ pub(crate) struct Profiles<'a> {
     pub scalar: Option<&'a ScalarProfile>,
     pub pure_expressions: Option<&'a PureExpressions>,
     pub flow: Option<&'a FlowProfile>,
+    pub resources: Option<&'a ResourceProfile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -489,6 +501,7 @@ pub struct Contracts {
     scalar: BTreeMap<String, ScalarProfile>,
     pure_expressions: BTreeMap<String, PureExpressions>,
     flow: BTreeMap<String, FlowProfile>,
+    resources: BTreeMap<String, ResourceProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -557,6 +570,10 @@ impl Contracts {
         self.flow.get(namespace)
     }
 
+    pub(crate) fn resources(&self, namespace: &str) -> Option<&ResourceProfile> {
+        self.resources.get(namespace)
+    }
+
     /// Select the same optional analyses for computation and cache invalidation.
     pub(crate) fn profiles(
         &self,
@@ -574,6 +591,9 @@ impl Contracts {
                 .pure_expressions(language)
                 .filter(|p| p.producer.accepts(producer)),
             flow: self.flow(language).filter(|p| p.producer.accepts(producer)),
+            resources: self
+                .resources(language)
+                .filter(|p| p.producer.accepts(producer)),
         }
     }
 
@@ -636,6 +656,8 @@ impl Contracts {
 
     fn extend_storage(&mut self, file: &File) -> Result<(), String> {
         let namespace = file.namespace.as_str();
+        let resources = file.resources.as_ref();
+        declare_profile(&mut self.resources, (namespace, "resources"), resources)?;
         let extents = file
             .extent
             .iter()

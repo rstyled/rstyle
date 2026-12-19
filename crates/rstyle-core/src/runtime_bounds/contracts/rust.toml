@@ -17,6 +17,12 @@
 schema = "rstyle.library-contracts/1"
 namespace = "rust"
 
+# Only canonical independent output identities on closed opaque operations.
+[resources]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+extension = "rust:node-observations"
+writes = "resource_writes"
+
 # A typed expression block yields its tail. Primitive operators have no
 # dispatch reference. Literal values have already been decoded by rustc.
 [pure_expressions]

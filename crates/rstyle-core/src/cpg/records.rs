@@ -436,6 +436,7 @@ fn flow_of(
         super::flow::attach_channels(tables, function, &mut derived);
         super::flow::attach_select_cases(tables, function, &mut derived);
         super::flow::attach_evaluation_order(tables, function, &mut derived);
+        super::flow::attach_resource_writes(tables, function, &mut derived);
         derived
     })
 }

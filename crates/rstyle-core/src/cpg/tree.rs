@@ -5,7 +5,7 @@ use super::model::{
     Ref, RefStatus, Spread, Symbol, TargetKind, Type, TypeKind, Unit,
 };
 use crate::runtime_bounds::contracts::{
-    Contracts, FlowProfile, Profiles, PureExpressions, ScalarProfile,
+    Contracts, FlowProfile, Profiles, PureExpressions, ResourceProfile, ScalarProfile,
 };
 use crate::wording::Wording;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,6 +20,7 @@ pub struct Tables<'a> {
     /// The unit's language, the namespace of its contracts.
     language: &'a str,
     flow_profile: Option<&'a FlowProfile>,
+    resource_profile: Option<&'a ResourceProfile>,
     scalar_profile: Option<&'a ScalarProfile>,
     pure_expressions: Option<&'a PureExpressions>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
@@ -48,6 +49,7 @@ impl<'a> Tables<'a> {
                 scalar: contracts.scalar(&unit.language.name),
                 pure_expressions: contracts.pure_expressions(&unit.language.name),
                 flow: contracts.flow(&unit.language.name),
+                resources: contracts.resources(&unit.language.name),
             },
         )
     }
@@ -78,6 +80,7 @@ impl<'a> Tables<'a> {
             wording: Wording::of(&unit.language.name),
             language: &unit.language.name,
             flow_profile: profiles.flow,
+            resource_profile: profiles.resources,
             scalar_profile: profiles.scalar,
             pure_expressions: profiles.pure_expressions,
             extensions: unit.extensions.as_ref(),
@@ -92,6 +95,10 @@ impl<'a> Tables<'a> {
 
     pub(crate) fn flow_profile(&self) -> Option<&'a FlowProfile> {
         self.flow_profile
+    }
+
+    pub(crate) fn resource_profile(&self) -> Option<&'a ResourceProfile> {
+        self.resource_profile
     }
 
     pub(crate) fn scalar_profile(&self) -> Option<&'a ScalarProfile> {
