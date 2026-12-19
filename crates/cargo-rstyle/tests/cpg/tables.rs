@@ -5,6 +5,10 @@ use super::*;
 
 /// The documents `cpg emit` writes for a crate named `tables` whose library is `source`.
 fn emitted(source: &str) -> Vec<Value> {
+    emit_files(source, &[])
+}
+
+fn emit_files(source: &str, modules: &[(&str, &str)]) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = dir.path().join(path);
@@ -16,6 +20,9 @@ fn emitted(source: &str) -> Vec<Value> {
         "[package]\nname = \"tables\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     );
     write("src/lib.rs", source);
+    for (path, text) in modules {
+        write(path, text);
+    }
     let out = dir.path().join("cpg");
     let emit = rstyle(
         dir.path(),
@@ -112,4 +119,39 @@ fn a_type_first_met_under_a_late_bound_lifetime_is_judged_as_any_other() {
         let modifiers = record["modifiers"].as_array().cloned().unwrap_or_default();
         assert!(modifiers.contains(&json!("rust:copy")), "{record:#}");
     }
+}
+
+#[test]
+fn closure_types_distinguish_const_arguments_of_one_definition() {
+    // The driver emits a separate document for the caller. Each document must
+    // give the closure the same definition and distinguish its result types.
+    let source = r#"
+pub mod caller;
+
+pub fn rows<const N: usize>(items: &[u8]) -> impl Iterator<Item = [u8; N]> {
+    items.iter().map(|row| [*row; N])
+}
+"#;
+    let caller = r#"
+pub fn read(items: &[u8]) {
+    for [_, _] in super::rows(items) {}
+    for [_, _, _] in super::rows(items) {}
+}
+"#;
+    let documents = emit_files(source, &[("src/caller.rs", caller)]);
+    let mut ids = std::collections::BTreeMap::new();
+    for document in &documents {
+        for record in document["unit"]["types"].as_array().unwrap() {
+            if record["kind"] == "closure" {
+                assert_eq!(record["definition"], "def:tables::rows::{closure#0}");
+                ids.insert(
+                    record["result"].as_str().unwrap(),
+                    record["id"].as_str().unwrap(),
+                );
+            }
+        }
+    }
+    assert_ne!(ids["type:[u8; N]"], ids["type:[u8; 2]"]);
+    assert_ne!(ids["type:[u8; 2]"], ids["type:[u8; 3]"]);
+    assert_ne!(ids["type:[u8; N]"], ids["type:[u8; 3]"]);
 }
