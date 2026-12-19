@@ -15,6 +15,7 @@ mod observations;
 mod patterns;
 mod projections;
 mod reals;
+pub(in crate::cpg::bounds) mod representations;
 mod slice_metadata;
 mod tag_cast;
 mod tuples;
