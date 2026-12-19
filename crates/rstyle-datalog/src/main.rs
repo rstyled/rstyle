@@ -16,7 +16,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rstyle_datalog::{
-    Cell, CpgEngine, DEFAULT_SUMMARY_ALTERNATIVES, QueryTable, RunReport, builtin_rule,
+    Cell, CpgEngine, DEFAULT_PATH_BUDGET, DEFAULT_SUMMARY_ALTERNATIVES, QueryTable, RunReport,
+    builtin_rule,
 };
 
 const SUMMARY_ENV: &str = "RSTYLE_SUMMARY_ALTERNATIVES";
@@ -31,6 +32,7 @@ struct Args {
     schema: bool,
     json: bool,
     strict_summaries: bool,
+    path_budget: NonZeroUsize,
     summary_alternatives: Option<NonZeroUsize>,
     limit: Option<usize>,
     sources: Vec<SourceSpec>,
@@ -46,6 +48,7 @@ fn parse_args() -> Result<Args, String> {
         schema: false,
         json: false,
         strict_summaries: false,
+        path_budget: DEFAULT_PATH_BUDGET,
         summary_alternatives: None,
         limit: None,
         sources: Vec::new(),
@@ -90,6 +93,10 @@ fn summary_budget(flag: Option<NonZeroUsize>) -> Result<NonZeroUsize, String> {
 
 fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> {
     match arg {
+        "--path-budget" => Ok(Args {
+            path_budget: parse_budget(arg, &value)?,
+            ..out
+        }),
         "--summary-alternatives" => Ok(Args {
             summary_alternatives: Some(parse_budget(arg, &value)?),
             ..out
@@ -157,6 +164,7 @@ fn apply_arg(
         | "--only-file"
         | "--store"
         | "--manifest"
+        | "--path-budget"
         | "--summary-alternatives" => {
             let value = rest
                 .next()
@@ -184,6 +192,7 @@ fn usage() -> String {
         "  rstyle-datalog -q '<query or program>'... [-f <rules.dl>...] [--only-file <path>...] [--limit <N>] [--json] <file-or-dir...>",
         "",
         "Multiple --rule, -q, and -f flags can be combined to run in a single CPG load.",
+        &format!("--path-budget <N> limits work per path candidate (positive integer, default {DEFAULT_PATH_BUDGET})."),
         &format!("--summary-alternatives <N> keeps up to N guard sets per fact (positive integer, overrides {SUMMARY_ENV}, default {DEFAULT_SUMMARY_ALTERNATIVES})."),
         "--strict-summaries fails queries that need widened summaries and still prints independent results.",
         "--only-file filters output rows to matching files (by File/TargetFile/Path or Fn) before --limit applies.",
@@ -464,7 +473,9 @@ fn execute() -> Result<Output, String> {
     if !args.only_files.is_empty() && !source_texts.is_empty() {
         source_texts.push("fn_def(_, _, _, _, _, _, _, _)");
     }
-    let engine = load_engine(&args, &source_texts)?.with_summary_alternatives(budget);
+    let engine = load_engine(&args, &source_texts)?
+        .with_summary_alternatives(budget)
+        .with_path_budget(args.path_budget);
     let Some(sources) = sources else {
         return Ok(Output {
             body: engine.format_schema(),

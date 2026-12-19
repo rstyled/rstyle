@@ -22,6 +22,9 @@ use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 const MAX_QUERY_NESTING: usize = 64;
 
+/// Per-candidate work limit for selective CFG path validation.
+pub const DEFAULT_PATH_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+
 /// Maximum incomparable guard sets retained per origin or effect by default.
 pub const DEFAULT_SUMMARY_ALTERNATIVES: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
@@ -62,6 +65,7 @@ pub struct RunReport {
 
 /// Loaded CPG fact store with pre-parsed stdlib and shared datafox planning cache.
 pub struct CpgEngine {
+    path_budget: NonZeroUsize,
     summary_alternatives: NonZeroUsize,
     layers: EmitLayers,
     storage: InMemoryStorage,
@@ -78,6 +82,13 @@ pub struct CpgEngine {
 }
 
 impl CpgEngine {
+    /// Bound work per path candidate. Exhaustion yields unknown/path_budget for that pair.
+    #[must_use]
+    pub fn with_path_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.path_budget = budget;
+        self
+    }
+
     /// Set the per-fact guard budget for all queries on this engine, including strict queries.
     /// Defaults to [`DEFAULT_SUMMARY_ALTERNATIVES`]. Larger limits can increase time and memory use.
     #[must_use]
@@ -115,6 +126,7 @@ impl CpgEngine {
             .map(ToOwned::to_owned)
             .collect();
         Ok(Self {
+            path_budget: DEFAULT_PATH_BUDGET,
             summary_alternatives: DEFAULT_SUMMARY_ALTERNATIVES,
             layers,
             storage,
@@ -321,6 +333,9 @@ impl CpgEngine {
                     .into(),
             );
         }
+        if layers.has(EmitLayers::PATH_TESTS) {
+            crate::paths::prepare(&mut program)?;
+        }
         let stdlib_derived = self.evaluate_stdlib(&program, layers);
         let below = Layered::new(&self.storage, &stdlib_derived);
         let mut summaries = if layers.has(EmitLayers::CASES) {
@@ -334,7 +349,7 @@ impl CpgEngine {
         } else {
             (program, Vec::new())
         };
-        let tables = self.query_tables(&program, &below)?;
+        let tables = self.query_tables(program, &below)?;
         let report = RunReport {
             tables,
             total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -345,13 +360,16 @@ impl CpgEngine {
 
     fn query_tables(
         &self,
-        program: &Program,
+        mut program: Program,
         below: &impl FactStore,
     ) -> Result<Vec<QueryTable>, String> {
+        if self.layers.has(EmitLayers::PATH_TESTS) {
+            crate::paths::materialize(&self.env, &mut program, below, self.path_budget)?;
+        }
         let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
             Derived::default()
         } else {
-            datafox::evaluate_in(&self.env, program, below, None)
+            datafox::evaluate_in(&self.env, &program, below, None)
                 .map_err(|e| format!("rule evaluation error: {e}"))?
         };
         let store = Layered::new(below, &user_derived);

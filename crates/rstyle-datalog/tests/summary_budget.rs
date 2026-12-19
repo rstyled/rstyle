@@ -427,3 +427,26 @@ fn strict_rejection_skips_dependent_rules_before_evaluating_other_queries() {
     assert_eq!(report.tables[0].rows.len(), 1);
     assert_eq!(json!(report.tables[1].rows), json!([["entry"]]));
 }
+
+#[test]
+fn strict_path_selection_tracks_dependencies_on_widened_cases() {
+    let source = format!(
+        r#"
+        path_candidate(F,E,E,N) :- summary_evidence(F,E,_,N,_,_).
+        path_feasibility("{STMTS}",E,A,B,S,R);
+        path_feasibility("unrelated",E,A,B,S,R)
+        "#
+    );
+    let mut layers = EmitLayers::empty();
+    layers.add_predicate("summary_evidence");
+    layers.add_predicate("path_feasibility");
+    let engine = CpgEngine::from_documents_with_layers(&[go_document(7)], layers).unwrap();
+    let (report, errors) = engine.run_strict_batch(&source).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(STMTS));
+    assert_eq!(report.tables.len(), 1);
+    assert_eq!(
+        json!(report.tables[0].rows),
+        json!([["entry", "entry", "deref", "feasible", "witness"]])
+    );
+}

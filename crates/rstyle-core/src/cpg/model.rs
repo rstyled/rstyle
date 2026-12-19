@@ -649,7 +649,7 @@ pub struct Provenance {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cfg {
     pub entry: Id,
@@ -662,7 +662,7 @@ pub struct Cfg {
 
 /// A closure's own flow. Its body runs when the closure is called, so no edge joins it to the
 /// function's flow, where the closure's node is one vertex.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClosureFlow {
     pub node: Id,
@@ -671,14 +671,14 @@ pub struct ClosureFlow {
     pub edges: Vec<CfgEdge>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exit {
     pub id: Id,
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CfgEdge {
     pub id: Id,

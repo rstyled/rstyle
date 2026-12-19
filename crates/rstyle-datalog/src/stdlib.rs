@@ -37,6 +37,8 @@ define_stdlib! {
     ("call_under_branch", "(Fn, BranchLine, Callee, CallLine) — call is control-dependent on a branch/match/loop", EmitLayers::PDG),
     ("cfg_reaches", "(Fn, FromNode, ToNode) — intra-procedural CFG reachability", EmitLayers::CFG),
     ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CFG),
+    ("path_candidate", "(Fn, Entry, First, Then) — input facts or rules selecting ordered sites", 0),
+    ("path_feasibility", "(Fn, Entry, First, Then, Status, Reason) — feasible, infeasible or unknown", EmitLayers::PATHS),
     ("summary_origin", "(Fn, Node, Pos) — read of an incoming formal", EmitLayers::VALUES),
     ("value_field_source", "(Fn, Source, Read) — matching store or initializer", EmitLayers::VALUES | EmitLayers::CLOSURES),
     ("summary_closure", "(Fn, Call, Entry, Mode) — possible closure invocation", EmitLayers::VALUES | EmitLayers::CLOSURES),

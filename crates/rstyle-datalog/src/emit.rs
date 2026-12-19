@@ -50,7 +50,9 @@ impl EmitLayers {
     pub(crate) const CASES: u32 = 1 << 19;
     pub(crate) const SUMMARIES: u32 =
         Self::CASES | Self::SUMMARY_INPUTS | Self::VALUES | Self::CLOSURES;
-    const ALL_BITS: u32 = (1 << 20) - 1;
+    pub const PATH_TESTS: u32 = 1 << 20;
+    pub(crate) const PATHS: u32 = Self::PATH_TESTS | Self::CFG | Self::FLOW_MEMBERS;
+    const ALL_BITS: u32 = (1 << 21) - 1;
     const GRAPHS: u32 = Self::CFG | Self::FLOW_MEMBERS;
     pub(crate) const DERIVED_FLOW: u32 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
     pub(crate) const RECORD_FLOW: u32 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
@@ -207,6 +209,8 @@ define_relations! {
         BranchTaken("branch_taken", "(FnId, BranchNode, TargetNode, Truth) — true = 1, false = 0", EmitLayers::SYNTAX),
         CallNode("call_node", "(FnId, CallIdx, NodeId) — joins flow_call to CPG nodes", EmitLayers::CALL_NODES),
         CallArgument("call_argument", "(FnId, CallIdx, ArgPos, NodeId) — positions match flow_hop", EmitLayers::CALL_NODES),
+        PathConflict("path_conflict", "(Fn) — multiple control graphs or test interpretations for one stable identity", EmitLayers::PATH_TESTS),
+        PathTest("path_test", "(Fn, Branch, Symbol, Op, Value, Min, Max) — stable predicate, decimal string bounds", EmitLayers::PATH_TESTS),
         SummarySite("summary_site", "(Fn, Entry, Site) — reachable in this body", EmitLayers::SUMMARY_INPUTS),
         SummaryGuard("summary_guard", "(Fn, Entry, Site, Test, Truth) — required branch outcome", EmitLayers::SUMMARY_INPUTS),
         SummaryEffect("summary_effect", "(Fn, Site, Operand, Kind, Detail) — local operation on an operand", EmitLayers::SUMMARY_INPUTS),
@@ -395,6 +399,10 @@ pub fn emit_documents_with_layers(
     } else {
         documents.iter().map(|_| Ok(Vec::new())).collect()
     };
+    let mut trees = TreeFacts {
+        layers,
+        paths: crate::path_tests::Index::default(),
+    };
     let mut functions_loaded = 0usize;
 
     for (doc, records) in documents.iter().zip(derived) {
@@ -404,31 +412,55 @@ pub fn emit_documents_with_layers(
             .as_ref()
             .ok_or_else(|| "The document has no unit".to_owned())?;
         functions_loaded += emit_document(&mut emitter, doc, (unit, &records), layers);
-        if layers.has(EmitLayers::VALUES | EmitLayers::CALL_NODES | EmitLayers::SUMMARY_INPUTS) {
-            emit_tree_facts(&mut emitter, (unit, &doc.producer), &records, layers)?;
+        if layers.has(
+            EmitLayers::VALUES
+                | EmitLayers::CALL_NODES
+                | EmitLayers::SUMMARY_INPUTS
+                | EmitLayers::PATH_TESTS,
+        ) {
+            trees.emit(&mut emitter, (unit, &doc.producer), &records)?;
         }
     }
 
     Ok(emitter.finish(documents.len(), functions_loaded))
 }
 
-fn emit_tree_facts(
-    emitter: &mut Emitter,
-    (unit, producer): (&Unit, &Producer),
-    records: &[Record],
+struct TreeFacts<'a> {
     layers: EmitLayers,
-) -> Result<(), String> {
-    let tables = rstyle_core::cpg::tree::Tables::for_producer(unit, producer)?;
-    if layers.has(EmitLayers::VALUES) {
-        crate::emit_values::emit_values(emitter, unit, &tables)?;
+    paths: crate::path_tests::Index<'a>,
+}
+
+impl<'a> TreeFacts<'a> {
+    fn emit(
+        &mut self,
+        emitter: &mut Emitter,
+        (unit, producer): (&'a Unit, &Producer),
+        records: &[Record],
+    ) -> Result<(), String> {
+        let tables = rstyle_core::cpg::tree::Tables::for_producer(unit, producer)?;
+        if self.layers.has(EmitLayers::CALL_NODES) {
+            crate::emit_calls::emit_calls(emitter, unit, &tables, records)?;
+        }
+        if self.layers.has(EmitLayers::PATH_TESTS) {
+            self.paths.emit(emitter, unit, &tables)?;
+        }
+        self.emit_value_inputs(emitter, unit, &tables)
     }
-    if layers.has(EmitLayers::SUMMARY_INPUTS) {
-        crate::summary_inputs::emit_inputs(emitter, unit, &tables)?;
+
+    fn emit_value_inputs(
+        &self,
+        emitter: &mut Emitter,
+        unit: &Unit,
+        tables: &rstyle_core::cpg::tree::Tables<'_>,
+    ) -> Result<(), String> {
+        if self.layers.has(EmitLayers::VALUES) {
+            crate::emit_values::emit_values(emitter, unit, tables)?;
+        }
+        if self.layers.has(EmitLayers::SUMMARY_INPUTS) {
+            crate::summary_inputs::emit_inputs(emitter, unit, tables)?;
+        }
+        Ok(())
     }
-    if layers.has(EmitLayers::CALL_NODES) {
-        crate::emit_calls::emit_calls(emitter, unit, &tables, records)?;
-    }
-    Ok(())
 }
 
 /// Emits the layers of `layers` that pre-derived `rstyle-core` [`Record`]s hold, as a store's
