@@ -249,8 +249,39 @@ pub(crate) fn operation(tcx: ty::TyCtxt<'_>, callee: DefId) -> Option<String> {
         .skip_norm_wip();
     match type_key(tcx, self_ty) {
         Some(owner) => Some(key(&owner, tcx, callee)),
+        None if const_slice_length(tcx, callee, self_ty) => {
+            Some(key("const_slice_ptr", tcx, callee))
+        }
         None => implementation_operation(tcx, callee),
     }
+}
+
+/// The standard raw slice length query has no diagnostic item. Identify its
+/// inherent declaration without assigning a general key to raw pointers.
+fn const_slice_length<'tcx>(tcx: ty::TyCtxt<'tcx>, member: DefId, owner: Ty<'tcx>) -> bool {
+    let ty::RawPtr(target, rustc_hir::Mutability::Not) = owner.kind() else {
+        return false;
+    };
+    let ty::Slice(element) = target.kind() else {
+        return false;
+    };
+    if !matches!(element.kind(), ty::Param(parameter) if parameter.index == 0)
+        || tcx.lang_items().sized_trait().map(|id| id.krate) != Some(member.krate)
+        || tcx.inherent_impl_of_assoc(member).is_none()
+        || !tcx
+            .opt_associated_item(member)
+            .is_some_and(|item| item.is_method())
+        || tcx.item_name(member) != sym::len
+        || tcx.generics_of(member).count() != 1
+        || !tcx.is_const_fn(member)
+    {
+        return false;
+    }
+    let signature = tcx.fn_sig(member).instantiate_identity().skip_binder();
+    signature.inputs() == std::slice::from_ref(&owner)
+        && signature.output().is_usize()
+        && !signature.safety().is_unsafe()
+        && !signature.c_variadic()
 }
 
 /// Key of a standard free function by the path it's defined at, as its stable identity names

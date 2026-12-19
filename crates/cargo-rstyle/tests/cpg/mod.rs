@@ -525,6 +525,7 @@ mod pattern_fields;
 mod ranges;
 #[cfg(unix)]
 mod runner;
+mod slice_metadata;
 mod stdin;
 mod store;
 mod tables;
