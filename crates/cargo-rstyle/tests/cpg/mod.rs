@@ -536,6 +536,7 @@ mod transfers;
 mod transport;
 mod tuple_constants;
 mod values;
+mod wildcard_reads;
 
 fn parsed(documents: &[String]) -> Vec<Value> {
     documents
