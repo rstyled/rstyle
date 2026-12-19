@@ -161,6 +161,15 @@ impl<'a> Tables<'a> {
         (op == profile.false_constant).then_some(false)
     }
 
+    /// A producer-registered null constant, distinct from a same-named local.
+    pub fn nil_constant(&self, def: &Definition) -> bool {
+        def.standard
+            && def.kind == DefinitionKind::Constant
+            && self
+                .scalar_profile()
+                .is_some_and(|profile| def.operation.as_deref() == Some(profile.nil.as_str()))
+    }
+
     pub fn ty(&self, id: &str) -> Result<&'a Type, String> {
         lookup(&self.types, id, || format!("Unknown type {id}"))
     }

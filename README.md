@@ -367,6 +367,57 @@ function. Independent queries still print in order, including across repeated
 any query was rejected. Rust callers can use `CpgEngine::run_strict_batch` for
 successful tables and numbered errors, or `run_strict` for an all-or-error result.
 
+### Check whether two sites can execute in order
+
+Define `path_candidate(F, Entry, First, Then)` with facts or rules in a query.
+For each distinct pair, the engine looks for a path from the selected body entry
+through `First` and **later** through `Then`. Asking about the same site twice
+requires a second visit. Use `flow_member` to select sites in a closure's own CFG.
+
+In the Go fixture, `Exchange` calls `Close` under `flag` and `Take` under
+`!flag`. Both calls are reachable separately. The following query returns
+`infeasible, no_path` because the same parameter cannot satisfy both tests.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    path_candidate(F,E,A,B) :-
+        value_entry(F,E), F = "go::example.org/summary.Exchange",
+        value_call(F,A,"go::example.org/summary.Close"),
+        value_call(F,B,"go::example.org/summary.Take").
+    path_feasibility(_,_,_,_,Status,Reason)' crates/rstyle-datalog/tests/data/summary-go.cpg.json
+```
+
+| Status | Reason | Meaning |
+| --- | --- | --- |
+| `feasible` | `witness` | A path satisfies all branch constraints in this model. |
+| `infeasible` | `no_path` | Control flow or contradictory guards rule out every route. |
+| `unknown` | `unsupported` | A possible route depends on an unmodeled decision. |
+| `unknown` | `outside_body` | A site is missing or belongs to a different body. |
+| `unknown` | `conflicting_inputs` | Documents disagree on this function's CFG or predicates. |
+| `unknown` | `path_budget` | The symbolic search ran out of work units. |
+
+For conservative filtering, keep rows where `Status != "infeasible"`. Put scope
+filters in `path_candidate` so the engine only searches relevant pairs. You can
+use verdicts in downstream rules, including counts and negation. Candidate
+selection cannot depend on those verdicts. Use CPG documents or a run manifest.
+
+`path_test(F, Branch, Symbol, Op, Value, Min, Max)` describes supported tests
+on stable parameters, including receivers. Comparisons use decimal strings
+for integer values and bounds, including unsigned 64-bit values. Boolean and
+null tests use 0 and 1, with 0 for false or nil. An empty symbol denotes a
+constant. `path_conflict(F)` identifies conflicting input snapshots.
+The solver handles negation, equality, disequality and ordered comparisons
+against constants for fixed-width integers up to 64 bits. Null checks require
+a recognized producer contract. Mutable or unsupported expressions can leave
+the result unknown. Calls follow local CFG edges without executing the callee.
+A witness establishes feasibility in this model, without proving a runtime bug.
+
+Use `--path-budget N` or `CpgEngine::with_path_budget` to set a positive budget
+per pair (default 4,096). Each edge considered costs one unit plus one per
+tracked symbol and excluded value. This bounds symbolic expansion. Candidate
+selection and two linear reverse CFG walks per pair are separate costs.
+Summary widening and the output row limit are independent of this budget.
+
 ## Rules
 
 | Rule | Flags | Setting | Default |

@@ -276,3 +276,19 @@ fn cli_filters_only_file_before_limit() {
         assert_eq!(!rows.is_empty(), expect_rows, "{args:?}");
     }
 }
+
+#[test]
+fn path_budget_only_limits_symbolic_search() {
+    let file = fixture_str("example.cpg.json");
+    let source = r#"
+        path_candidate(F,E,E,T) :- flow_member(F,E,E), cfg_edge(F,E,T,"normal",_).
+        path_feasibility(F,E,_,T,"feasible","witness")
+    "#;
+    let (ok, out, _) = run_cli(&["--path-budget", "1", "--json", "-q", source, &file]);
+    assert!(ok);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = json["tables"][0]["rows"].as_array().unwrap();
+    assert!(rows.len() > 1);
+    let (ok, _, err) = run_cli(&["--path-budget", "0", "-q", source, &file]);
+    assert!(!ok && err.contains("--path-budget"));
+}
