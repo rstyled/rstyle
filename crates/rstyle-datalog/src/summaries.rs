@@ -12,6 +12,7 @@ use datafox::{Atom, FactStore, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
+use crate::paths::{Applied, Operand};
 use inputs::Inputs;
 use origins::Origins;
 use worklist::Worklist;
@@ -27,6 +28,7 @@ struct Condition<'a> {
     truth: bool,
     // The boolean formal (if known) in the *current* caller's coordinate system.
     binding: Option<Binding>,
+    operand: Operand<'a>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,13 +123,14 @@ impl<'a> Case<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct Analysis {
+pub(super) struct Analysis<'a> {
+    pub cases: Vec<Applied<'a>>,
     pub facts: Vec<Atom>,
     pub widened_functions: Vec<String>,
     affected: BTreeMap<String, String>,
 }
 
-impl Analysis {
+impl Analysis<'_> {
     pub fn reject_widened(&self, program: Program, limit: NonZeroUsize) -> (Program, Vec<String>) {
         if self.affected.is_empty() {
             return (program, Vec::new());
@@ -169,12 +172,12 @@ impl Analysis {
     }
 }
 
-pub(super) fn derive(
-    store: &impl FactStore,
-    program: &Program,
+pub(super) fn derive<'a>(
+    store: &'a impl FactStore,
+    program: &'a Program,
     limit: NonZeroUsize,
-) -> Result<Analysis, String> {
-    let inputs = Inputs::load(store);
+) -> Result<Analysis<'a>, String> {
+    let inputs = Inputs::load(store, program.used().contains(crate::paths::SUMMARY_OUTPUT));
     let origins = Origins::derive(store, &inputs, limit);
     let seeds = inputs.seeds(store, program)?;
     let mut work = Worklist::new(seeds.len(), limit);
@@ -223,7 +226,7 @@ impl<'a> Inputs<'a> {
                 };
                 self.enqueue(work, applied, guards.clone());
             } else if let Some(args) = self.arguments.get(&(site, pos))
-                && let Some(bound) = self.instantiate(&guards, site)
+                && let Some(bound) = self.instantiate(&guards, body.0, site)
             {
                 for &arg in args {
                     let applied = Case {
@@ -237,19 +240,34 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    fn instantiate(&self, guards: &Conditions<'a>, site: Point<'a>) -> Option<Conditions<'a>> {
+    fn instantiate(
+        &self,
+        guards: &Conditions<'a>,
+        callee: &'a str,
+        site: Point<'a>,
+    ) -> Option<Conditions<'a>> {
         let mut result = Conditions {
             widened_by: guards.widened_by,
             ..Conditions::default()
         };
         for guard in &guards.tests {
-            let binding = guard.binding.and_then(|(pos, truth)| {
-                let [actual] = self.arguments.get(&(site, pos))?.as_slice() else {
+            let actual = |pos| {
+                let [arg] = self.arguments.get(&(site, pos))?.as_slice() else {
                     return None;
                 };
-                self.binding((site.0, actual), truth)
+                Some(*arg)
+            };
+            let binding = guard
+                .binding
+                .and_then(|(pos, truth)| self.binding((site.0, actual(pos)?), truth));
+            let operand = self.paths.as_ref().map_or(Operand::Unknown, |paths| {
+                paths.substitute(guard.operand, (site.0, callee), actual)
             });
-            if !result.require(Condition { binding, ..*guard }) {
+            if !result.require(Condition {
+                binding,
+                operand,
+                ..*guard
+            }) {
                 return None;
             }
         }

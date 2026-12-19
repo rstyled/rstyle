@@ -2,6 +2,7 @@
 //! rule heads. A join or expression whose value is unknown can read any owner.
 
 use crate::emit::EmitLayers;
+use crate::paths::{SUMMARY_INPUT, SUMMARY_OUTPUT};
 use crate::stdlib::layer_of;
 use datafox::{Clause, Head, HeadTerm, Program, Query, Term, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,11 +34,17 @@ pub(super) fn offender(
             continue;
         }
         if reads_summaries(goal.name) {
-            let Some(Some(owner)) = goal.args.first() else {
-                return Some(global.clone());
+            let offender = |owner: Option<&Value>| match owner {
+                Some(value) => value.as_str().and_then(|name| affected.get(name)).cloned(),
+                None => Some(global.clone()),
             };
-            if let Some(origin) = owner.as_str().and_then(|name| affected.get(name)) {
-                return Some(origin.clone());
+            let error = if goal.name == SUMMARY_OUTPUT {
+                goal.selected_owner(program, offender)
+            } else {
+                offender(goal.args.first().copied().flatten())
+            };
+            if error.is_some() {
+                return error;
             }
         } else if !program
             .needed([goal.name])
@@ -59,6 +66,27 @@ pub(super) fn offender(
 }
 
 fn goals<'a>(clauses: &'a [Clause], mut bindings: Bindings<'a>) -> impl Iterator<Item = Goal<'a>> {
+    equalities(clauses, &mut bindings);
+    clauses.iter().filter_map(move |clause| {
+        let (Clause::Atom(atom) | Clause::Negated(atom)) = clause else {
+            return None;
+        };
+        let args = atom.args.iter().map(|term| term_value(term, &bindings));
+        Some(Goal {
+            name: &atom.predicate,
+            args: args.collect(),
+        })
+    })
+}
+
+fn term_value<'a>(term: &'a Term, bindings: &Bindings<'a>) -> Option<&'a Value> {
+    match term {
+        Term::Var(name) => bindings.get(name.as_str()).copied(),
+        _ => term.const_value(),
+    }
+}
+
+fn equalities<'a>(clauses: &'a [Clause], bindings: &mut Bindings<'a>) {
     for clause in clauses {
         if let Clause::Builtin { name, args } = clause
             && name == "="
@@ -68,23 +96,56 @@ fn goals<'a>(clauses: &'a [Clause], mut bindings: Bindings<'a>) -> impl Iterator
             bindings.insert(var, value);
         }
     }
-    clauses.iter().filter_map(move |clause| {
-        let (Clause::Atom(atom) | Clause::Negated(atom)) = clause else {
-            return None;
-        };
-        let args = atom.args.iter().map(|term| match term {
-            Term::Const(value) => Some(value),
-            Term::Var(name) => bindings.get(name.as_str()).copied(),
-            Term::Call { .. } | Term::Wildcard => None,
-        });
-        Some(Goal {
-            name: &atom.predicate,
-            args: args.collect(),
-        })
-    })
 }
 
 impl<'a> Goal<'a> {
+    // A verdict with an unbound owner still only reads the cases requested
+    // by its candidate facts and rules. The normal dependency walk handles
+    // any additional summary predicates read while selecting those cases.
+    fn selected_owner(
+        &self,
+        program: &'a Program,
+        offender: impl Fn(Option<&Value>) -> Option<String>,
+    ) -> Option<String> {
+        let selected = Self {
+            name: SUMMARY_INPUT,
+            args: self.args[..6].to_vec(),
+        };
+        for fact in program
+            .facts
+            .iter()
+            .filter(|a| a.predicate == SUMMARY_INPUT)
+        {
+            if selected
+                .args
+                .iter()
+                .zip(&fact.args)
+                .all(|(want, t)| want.is_none() || *want == t.const_value())
+                && let Some(error) = check_cases(
+                    fact.args[0].const_value(),
+                    fact.args[3].const_value(),
+                    fact.args[5].const_value(),
+                    &offender,
+                )
+            {
+                return Some(error);
+            }
+        }
+        for rule in &program.rules {
+            if let Some(mut bound) = selected.bind(&rule.head) {
+                equalities(&rule.body, &mut bound);
+                let value = |i: usize| match &rule.head.args[i] {
+                    HeadTerm::Term(t) => term_value(t, &bound),
+                    _ => None,
+                };
+                if let Some(error) = check_cases(value(0), value(3), value(5), &offender) {
+                    return Some(error);
+                }
+            }
+        }
+        None
+    }
+
     fn bind(&self, head: &'a Head) -> Option<Bindings<'a>> {
         if self.name != head.predicate || self.args.len() != head.args.len() {
             return None;
@@ -105,6 +166,18 @@ impl<'a> Goal<'a> {
         }
         Some(bindings)
     }
+}
+
+fn check_cases(
+    owner: Option<&Value>,
+    first: Option<&Value>,
+    then: Option<&Value>,
+    offender: &impl Fn(Option<&Value>) -> Option<String>,
+) -> Option<String> {
+    if first == Some(&Value::Integer(-1)) && then == Some(&Value::Integer(-1)) {
+        return None;
+    }
+    offender(owner)
 }
 
 #[cfg(test)]
@@ -161,6 +234,16 @@ mod tests {
             r#"pair(X,Y) :- pair(Y,X).
                pair(X,Y) :- call_summary(X,Y,_,_,_,_).
                pair("safe","safe"); pair("safe","caller")"#,
+            &[None, Some("callee")],
+        );
+    }
+
+    #[test]
+    fn an_aggregate_case_id_still_uses_the_selected_owner() {
+        check(
+            r#"summary_path_candidate(F,E,E,-1,S,min(C)) :- summary_evidence(F,E,C,S,_,_).
+               summary_path_feasibility("safe",_,_,_,_,_,Status,Reason);
+               summary_path_feasibility("caller",_,_,_,_,_,Status,Reason)"#,
             &[None, Some("callee")],
         );
     }

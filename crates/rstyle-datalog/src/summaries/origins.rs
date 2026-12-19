@@ -114,7 +114,7 @@ impl<'i, 'a> Flow<'i, 'a> {
             if mode == "direct" {
                 self.push(call, pos, guards.clone());
             } else if mode == "call"
-                && let Some(bound) = self.inputs.instantiate(guards, call)
+                && let Some(bound) = self.inputs.instantiate(guards, body.0, call)
             {
                 for &arg in self
                     .inputs

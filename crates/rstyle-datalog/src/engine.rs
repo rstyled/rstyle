@@ -338,8 +338,10 @@ impl CpgEngine {
         }
         let stdlib_derived = self.evaluate_stdlib(&program, layers);
         let below = Layered::new(&self.storage, &stdlib_derived);
+        let source;
         let mut summaries = if layers.has(EmitLayers::CASES) {
-            crate::summaries::derive(&below, &program, self.summary_alternatives)?
+            source = program.clone();
+            crate::summaries::derive(&below, &source, self.summary_alternatives)?
         } else {
             crate::summaries::Analysis::default()
         };
@@ -349,7 +351,7 @@ impl CpgEngine {
         } else {
             (program, Vec::new())
         };
-        let tables = self.query_tables(program, &below)?;
+        let tables = self.query_tables(program, &below, &summaries.cases)?;
         let report = RunReport {
             tables,
             total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -362,9 +364,14 @@ impl CpgEngine {
         &self,
         mut program: Program,
         below: &impl FactStore,
+        cases: &[crate::paths::Applied<'_>],
     ) -> Result<Vec<QueryTable>, String> {
         if self.layers.has(EmitLayers::PATH_TESTS) {
-            crate::paths::materialize(&self.env, &mut program, below, self.path_budget)?;
+            let validation = crate::paths::Validation {
+                budget: self.path_budget,
+                cases,
+            };
+            crate::paths::materialize(&self.env, &mut program, below, validation)?;
         }
         let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
             Derived::default()

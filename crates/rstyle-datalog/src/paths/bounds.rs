@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Test<'a> {
-    symbol: &'a str,
+    pub(super) symbol: &'a str,
     op: &'a str,
     value: i128,
     min: i128,
@@ -13,6 +13,37 @@ pub(super) struct Test<'a> {
 }
 
 impl<'a> Test<'a> {
+    pub fn rebind(self, symbol: &'a str) -> Self {
+        Self { symbol, ..self }
+    }
+
+    // Substitute !b in the comparison itself. Inverting the result is
+    // incorrect for ordered tests such as !b <= true.
+    pub fn inverted(self) -> Self {
+        let op = match self.op {
+            "lt" => "gt",
+            "gt" => "lt",
+            "le" => "ge",
+            "ge" => "le",
+            op => op,
+        };
+        Self {
+            op,
+            value: 1 - self.value,
+            ..self
+        }
+    }
+
+    pub fn constant(self, value: &str) -> Option<Self> {
+        let n = value.parse().ok()?;
+        (self.min..=self.max).contains(&n).then_some(Self {
+            symbol: "",
+            min: n,
+            max: n,
+            ..self
+        })
+    }
+
     pub fn new(symbol: &'a str, op: &'a str, value: &str, (min, max): (&str, &str)) -> Self {
         Self {
             symbol,
@@ -116,6 +147,18 @@ mod tests {
                 let concrete = (-2..=2).any(|x| accepts(a, x) == left && accepts(b, x) == right);
                 let mut bounds = Bounds::default();
                 assert_eq!(bounds.assume(a, left) && bounds.assume(b, right), concrete);
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_substitution_matches_concrete_negation() {
+        for op in ["lt", "gt", "le", "ge", "eq", "ne"] {
+            for value in ["0", "1"] {
+                let test = Test::new("flag", op, value, ("0", "1"));
+                for actual in [0, 1] {
+                    assert_eq!(accepts(test.inverted(), actual), accepts(test, 1 - actual));
+                }
             }
         }
     }

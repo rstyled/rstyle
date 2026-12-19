@@ -12,6 +12,7 @@ type Callers<'a> = HashMap<Point<'a>, Vec<(Point<'a>, &'a str)>>;
 type Models<'a> = HashMap<&'a str, Vec<(Position, &'a str, &'a str)>>;
 
 pub(super) struct Inputs<'a> {
+    pub paths: Option<crate::paths::Bindings<'a>>,
     pub entries: HashMap<Point<'a>, &'a str>,
     pub arguments: Arguments<'a>,
     pub callers: Callers<'a>,
@@ -43,7 +44,7 @@ pub(super) fn number(v: &Value) -> i64 {
 }
 
 impl<'a> Inputs<'a> {
-    pub fn load(store: &'a impl FactStore) -> Self {
+    pub fn load(store: &'a impl FactStore, paths: bool) -> Self {
         let entries = rows(store, "summary_site")
             .into_iter()
             .map(|[f, e, s]| ((text(f), text(s)), text(e)))
@@ -53,6 +54,7 @@ impl<'a> Inputs<'a> {
             .map(|[f, n, p, b]| ((text(f), text(n)), (number(p), number(b) == 1)))
             .collect();
         let mut inputs = Self {
+            paths: paths.then(|| crate::paths::Bindings::load(store)),
             entries,
             booleans,
             arguments: arguments(store),
@@ -76,6 +78,11 @@ impl<'a> Inputs<'a> {
             let guard = Condition {
                 test,
                 truth,
+                operand: self
+                    .paths
+                    .as_ref()
+                    .map(|paths| paths.operand(test))
+                    .unwrap_or_default(),
                 binding,
             };
             self.guards

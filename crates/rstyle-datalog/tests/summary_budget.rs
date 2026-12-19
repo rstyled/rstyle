@@ -450,3 +450,54 @@ fn strict_path_selection_tracks_dependencies_on_widened_cases() {
         json!([["entry", "entry", "deref", "feasible", "witness"]])
     );
 }
+
+#[test]
+fn widened_applications_remain_unknown_and_strict_mode_respects_selection() {
+    let mut layers = EmitLayers::empty();
+    layers.add_predicate("summary_path_feasibility");
+    let engine = CpgEngine::from_documents_with_layers(&[go_document(7)], layers).unwrap();
+    let program = format!(
+        r#"
+        summary_path_candidate(F,E,E,-1,N,C) :- summary_evidence(F,E,C,N,_,_).
+        summary_path_feasibility("{STMTS}",_,_,_,_,_,S,R);
+        summary_path_feasibility("unrelated",_,_,_,_,_,S,R)
+        "#
+    );
+    let normal = engine.run(&program).unwrap();
+    assert_eq!(
+        json!(normal.tables[0].rows),
+        json!([["unknown", "alternative_budget"]])
+    );
+    let (kept, errors) = engine.run_strict_batch(&program).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(STMTS));
+    assert_eq!(json!(kept.tables[0].rows), json!([["feasible", "witness"]]));
+
+    let filtered = r#"
+        summary_path_candidate(F,E,E,-1,N,C) :-
+          summary_evidence(F,E,C,N,_,_), F = "unrelated".
+        summary_path_feasibility(_,_,_,_,_,_,S,R)
+    "#;
+    let exact = engine.run_strict(filtered).unwrap();
+    assert_eq!(exact.tables[0].rows, kept.tables[0].rows);
+}
+
+#[test]
+fn strict_mode_checks_literal_cases_and_skips_plain_sites() {
+    let mut layers = EmitLayers::empty();
+    layers.add_predicate("summary_path_feasibility");
+    let engine = CpgEngine::from_documents_with_layers(&[go_document(7)], layers).unwrap();
+    let source = format!(
+        r#"
+        summary_path_candidate("{STMTS}","entry","entry",-1,"stmt",0).
+        summary_path_candidate("{STMTS}","entry","entry",-1,"stmt",-1).
+        summary_path_feasibility(_,_,_,_,_,0,S,R);
+        summary_path_feasibility(_,_,_,_,_,-1,S,R)
+    "#
+    );
+    let (report, errors) = engine.run_strict_batch(&source).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(STMTS));
+    assert_eq!(report.tables.len(), 1);
+    assert_eq!(report.tables[0].rows.len(), 1);
+}

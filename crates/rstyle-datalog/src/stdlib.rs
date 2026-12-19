@@ -39,6 +39,8 @@ define_stdlib! {
     ("cfg_in_loop", "(Fn, Node) — CFG node on a cycle (reachable from itself)", EmitLayers::CFG),
     ("path_candidate", "(Fn, Entry, First, Then) — input facts or rules selecting ordered sites", 0),
     ("path_feasibility", "(Fn, Entry, First, Then, Status, Reason) — feasible, infeasible or unknown", EmitLayers::PATHS),
+    ("summary_path_candidate", "(Fn, Entry, First, FirstCase, Then, ThenCase) — use -1 for a plain site", 0),
+    ("summary_path_feasibility", "(Fn, Entry, First, FirstCase, Then, ThenCase, Status, Reason) — check ordered sites with applied summary guards", EmitLayers::SUMMARY_PATHS),
     ("summary_origin", "(Fn, Node, Pos) — read of an incoming formal", EmitLayers::VALUES),
     ("value_field_source", "(Fn, Source, Read) — matching store or initializer", EmitLayers::VALUES | EmitLayers::CLOSURES),
     ("summary_closure", "(Fn, Call, Entry, Mode) — possible closure invocation", EmitLayers::VALUES | EmitLayers::CLOSURES),

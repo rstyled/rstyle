@@ -52,7 +52,10 @@ impl EmitLayers {
         Self::CASES | Self::SUMMARY_INPUTS | Self::VALUES | Self::CLOSURES;
     pub const PATH_TESTS: u32 = 1 << 20;
     pub(crate) const PATHS: u32 = Self::PATH_TESTS | Self::CFG | Self::FLOW_MEMBERS;
-    const ALL_BITS: u32 = (1 << 21) - 1;
+    pub const PATH_BINDINGS: u32 = 1 << 21;
+    pub(crate) const SUMMARY_PATHS: u32 =
+        Self::PATHS | Self::PATH_BINDINGS | Self::SYNTAX | Self::SUMMARIES;
+    const ALL_BITS: u32 = (1 << 22) - 1;
     const GRAPHS: u32 = Self::CFG | Self::FLOW_MEMBERS;
     pub(crate) const DERIVED_FLOW: u32 = Self::FLOW_DATA | Self::FLOW_CTRL | Self::FLOW_ORDER;
     pub(crate) const RECORD_FLOW: u32 = Self::DERIVED_FLOW | Self::RESULTS | Self::VALUE_FLOWS;
@@ -210,6 +213,8 @@ define_relations! {
         CallNode("call_node", "(FnId, CallIdx, NodeId) — joins flow_call to CPG nodes", EmitLayers::CALL_NODES),
         CallArgument("call_argument", "(FnId, CallIdx, ArgPos, NodeId) — positions match flow_hop", EmitLayers::CALL_NODES),
         PathConflict("path_conflict", "(Fn) — multiple control graphs or test interpretations for one stable identity", EmitLayers::PATH_TESTS),
+        PathBindingConflict("path_binding_conflict", "(Fn) — documents disagree on call bindings or parameters", EmitLayers::PATH_BINDINGS),
+        PathBinding("path_binding", "(Fn, Node, Symbol, Kind, Value, Min, Max) — formal or actual scalar binding", EmitLayers::PATH_BINDINGS),
         PathTest("path_test", "(Fn, Branch, Symbol, Op, Value, Min, Max) — stable predicate, decimal string bounds", EmitLayers::PATH_TESTS),
         SummarySite("summary_site", "(Fn, Entry, Site) — reachable in this body", EmitLayers::SUMMARY_INPUTS),
         SummaryGuard("summary_guard", "(Fn, Entry, Site, Test, Truth) — required branch outcome", EmitLayers::SUMMARY_INPUTS),
@@ -416,7 +421,8 @@ pub fn emit_documents_with_layers(
             EmitLayers::VALUES
                 | EmitLayers::CALL_NODES
                 | EmitLayers::SUMMARY_INPUTS
-                | EmitLayers::PATH_TESTS,
+                | EmitLayers::PATH_TESTS
+                | EmitLayers::PATH_BINDINGS,
         ) {
             trees.emit(&mut emitter, (unit, &doc.producer), &records)?;
         }
@@ -441,9 +447,8 @@ impl<'a> TreeFacts<'a> {
         if self.layers.has(EmitLayers::CALL_NODES) {
             crate::emit_calls::emit_calls(emitter, unit, &tables, records)?;
         }
-        if self.layers.has(EmitLayers::PATH_TESTS) {
-            self.paths.emit(emitter, unit, &tables)?;
-        }
+        self.paths
+            .emit_layers(emitter, (unit, &tables), self.layers)?;
         self.emit_value_inputs(emitter, unit, &tables)
     }
 
