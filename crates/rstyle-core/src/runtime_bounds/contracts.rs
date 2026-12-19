@@ -347,6 +347,8 @@ pub struct LeafCalls {
 #[serde(deny_unknown_fields)]
 pub struct NodeObservations {
     pub extension: String,
+    /// Exact declaration tag for a resolved cast of a unit constructor.
+    pub discriminant: Option<String>,
     pub pattern_literal: String,
     pub binary_literal: String,
     pub type_layout: String,

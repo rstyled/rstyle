@@ -16,6 +16,7 @@ mod patterns;
 mod projections;
 mod reals;
 mod slice_metadata;
+mod tag_cast;
 mod tuples;
 mod updates;
 mod wide;
@@ -54,6 +55,9 @@ pub(in crate::cpg::bounds) fn result(
         parameters: Default::default(),
     };
     let kind = eval.kind(root)?;
+    if let Some(tag) = eval.tag_cast(root) {
+        return Some((root.id.clone(), tag));
+    }
     let value = eval
         .value(root, 32)
         .or_else(|| eval.updated_result(root, 32))

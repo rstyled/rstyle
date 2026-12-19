@@ -90,5 +90,6 @@ pub(super) fn roles() -> NodeObservations {
         pattern_literal: "value".into(),
         binary_literal: "binary".into(),
         type_layout: "layout".into(),
+        discriminant: Some("tag".into()),
     }
 }

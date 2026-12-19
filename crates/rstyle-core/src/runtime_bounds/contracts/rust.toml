@@ -44,7 +44,7 @@ named_constants = true
 modular_literals = true
 float_bits = ["rust:f32.to_bits", "rust:f64.to_bits"]
 casts = [
-    "integer_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char",
+    "integer_to_integer", "tag_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char",
     "integer_to_float", "float_to_float", "float_to_saturating_integer",
 ]
 
@@ -74,6 +74,7 @@ bottom_coercion = "rust:never-to-any"
 
 [pure_expressions.node_observations]
 extension = "rust:node-observations"
+discriminant = "discriminant"
 pattern_literal = "pattern_literal"
 binary_literal = "binary_literal"
 type_layout = "type_layout"
