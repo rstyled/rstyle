@@ -352,6 +352,8 @@ pub struct NodeObservations {
     pub pattern_literal: String,
     pub binary_literal: String,
     pub type_layout: String,
+    /// Ordered input, omission and temporary links for positional assignment.
+    pub assignment_transfers: Option<String>,
 }
 
 /// Closed product initializers, disjoint field identities and explicit rest positions.

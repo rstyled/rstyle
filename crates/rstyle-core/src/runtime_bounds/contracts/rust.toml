@@ -76,6 +76,7 @@ bottom_coercion = "rust:never-to-any"
 extension = "rust:node-observations"
 discriminant = "discriminant"
 pattern_literal = "pattern_literal"
+assignment_transfers = "assignment_transfers"
 binary_literal = "binary_literal"
 type_layout = "type_layout"
 

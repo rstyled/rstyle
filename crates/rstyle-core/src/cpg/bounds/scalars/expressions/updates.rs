@@ -162,8 +162,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn direct_node(&self, node: &Node) -> bool {
-        !node.synthetic
-            && node.label.is_none()
+        !node.synthetic && self.plain_node(node)
+    }
+
+    fn plain_node(&self, node: &Node) -> bool {
+        node.label.is_none()
             && node.definition.is_none()
             && node.modifiers.is_empty()
             && !self.facts.adjusted_of(node)

@@ -6,6 +6,7 @@ mod indexed;
 mod shapes;
 #[cfg(test)]
 mod tests;
+mod transfers;
 
 use super::{
     AccessMode, BTreeSet, Cursor, Evaluator, Kind, LIMIT, Node, NodeKind, PlaceMode, RefStatus,
@@ -41,6 +42,15 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     pub(super) fn closed_update(&self, root: &Node, modifiers: &BTreeSet<String>) -> Option<()> {
+        self.closed_sources(root, modifiers, 0)
+    }
+
+    fn closed_sources(
+        &self,
+        root: &Node,
+        modifiers: &BTreeSet<String>,
+        hidden: usize,
+    ) -> Option<()> {
         let function = self.facts.body.function;
         let signature = &function.signature;
         if !signature.parameters.is_empty()
@@ -57,7 +67,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let inert = self.checked_sites()?;
-        (function.cfg.edges.len() + inert == function.nodes.len() + 1).then_some(())
+        (function.cfg.edges.len() + inert + hidden == function.nodes.len() + 1).then_some(())
     }
 
     fn checked_sites(&self) -> Option<usize> {

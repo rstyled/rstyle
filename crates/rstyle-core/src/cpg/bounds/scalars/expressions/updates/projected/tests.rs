@@ -1,5 +1,6 @@
 mod fixtures;
 mod indexed;
+mod transfers;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
 use crate::cpg::bounds::scalars::test_support::with_facts;
@@ -16,6 +17,7 @@ fn verify(doc: Value, enabled: bool, indexed_compound: bool, expected: Option<i3
     let doc: Document = serde_json::from_value(doc).unwrap();
     let mut roles = profile();
     roles.local_bindings = true;
+    roles.node_observations = Some(super::super::super::observations::roles());
     roles.mutable_locals = true;
     roles.inert_items = true;
     roles.types.insert("example:index".into());
