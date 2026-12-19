@@ -28,7 +28,7 @@ fn emit_branches<'a>(
     function: &'a Function,
 ) -> HashSet<&'a str> {
     let mut branches = HashSet::new();
-    for edge in &function.cfg.edges {
+    for edge in crate::emit_cfg::graphs(&function.cfg).flat_map(|graph| graph.edges) {
         let truth = match edge.kind.as_str() {
             "true" => true,
             "false" => false,

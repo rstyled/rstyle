@@ -187,15 +187,39 @@ Join on function and node IDs even when two calls share a line. `call_node` cove
 sites as `flow_call`, including library variable reads and map key stores.
 `call_argument(Fn, I, Pos, Node)` identifies the written argument at a `flow_hop` parameter
 position, counting a receiver as zero. Arguments with unknown positions are omitted.
-`operand` numbers an operator's children from zero in source order. Like `cfg_edge`,
-`branch_taken` reads the outer function CFG, excluding separate closure bodies. It reports
-only explicit true (1) and false (0) edges. `branch_condition` links their source to the test
-expression, which can be the source itself.
+`operand` numbers an operator's children from zero in source order. `cfg_edge`, `cfg_exit`,
+`branch_condition` and `branch_taken` cover the outer function and each recorded closure body.
+`branch_taken` reports only explicit true (1) and false (0) edges. `branch_condition` links
+their source to the test expression, which can be the source itself.
 
 `dominates(Fn, A, B)`, `post_dominates(Fn, A, B)` and `must_precede(Fn, A, B)` are strict
 relations. Their immediate edges are `flow_idom`, `flow_ipdom` and `flow_execution`.
 Flow-enabled facts manifests support these six relations. To join them to syntax and call nodes,
 use the original CPG documents or a run manifest. Use `--schema` to inspect the available facts.
+
+### Closures
+
+Use a CPG document or run manifest to query closures. Each body has its own control-flow
+graph under the enclosing function ID. `closure_entry(Fn, Closure, Entry)` identifies the
+body. `flow_member(Fn, Entry, Node)` lists the vertices of the graph with that entry,
+including its entry and exits. This works for the outer function too.
+
+Find both outcomes of the comparison inside the inner closure in `Make` with this query.
+
+```sh
+cargo run -q -p rstyle-datalog -- -q '
+    closure_entry(Fn, Closure, Entry),
+    flow_member(Fn, Entry, Branch),
+    branch_condition(Fn, Branch, Test),
+    branch_taken(Fn, Branch, Target, Truth)' crates/rstyle-datalog/tests/data/nested-go.cpg.json
+```
+
+Creating a closure does not run its body. `cfg_reaches` stays within a graph.
+Use `closure_invoke(Fn, Call, Closure, Kind)` to connect a call site to a body. The frontend
+can identify a direct call (`"direct"`) or a closure that a callee runs (`"callback"`).
+These links give no timing or invocation count. `closure(Fn, Closure)` and
+`closure_capture(Fn, Closure, Symbol, Mode)` identify the syntax node and captured bindings
+even when the frontend supplies no body graph. In that case there is no `closure_entry` row.
 
 ## Rules
 

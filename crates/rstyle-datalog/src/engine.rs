@@ -810,6 +810,8 @@ mod tests {
             "branch_condition(F, B, P)",
             "operand(F, A, I, B)",
             "call_node(F, I, N)",
+            "closure_entry(F, C, E)",
+            "flow_member(F, E, N)",
         ] {
             let error = load(query).err().unwrap();
             assert!(error.contains("pass the run's manifest"), "{error}");

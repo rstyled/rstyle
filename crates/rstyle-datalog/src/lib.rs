@@ -2,6 +2,8 @@
 
 pub mod emit;
 mod emit_calls;
+mod emit_cfg;
+mod emit_closures;
 pub mod emit_flow;
 mod emit_syntax;
 mod emit_writes;
