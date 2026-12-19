@@ -226,3 +226,37 @@ fn reject_overflow_noncanonical_text_and_lossy_legacy_values() {
         u64::MAX.to_string()
     );
 }
+
+fn plus_one(mut doc: Value) -> Value {
+    let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+    nodes[0]["children"] = json!(["sum"]);
+    nodes.push(
+        json!({"id":"sum","type":"target","kind":"operator","original_kind":"op",
+        "operator":"add","children":["cast","one"],"provenance":{"origin":"source"}}),
+    );
+    nodes.push(
+        json!({"id":"one","type":"target","kind":"literal","original_kind":"integer",
+        "children":[],"provenance":{"origin":"source"},"value":{"kind":"integer","value":"1"}}),
+    );
+    doc
+}
+
+#[test]
+fn a_nested_tag_is_narrowed_before_arithmetic() {
+    check(plus_one(base()), &contracts(), Some("2"));
+    let negative = document("first", "-2", signed(64), signed(8));
+    check(plus_one(negative), &contracts(), Some("-1"));
+}
+
+#[test]
+fn nested_tags_require_the_same_identity_and_a_representable_operand() {
+    let mut wrong = base();
+    wrong["unit"]["functions"][1]["refs"][0]["target"]["id"] = json!("make.second");
+    check(plus_one(wrong), &contracts(), None);
+    let mut roles = contracts();
+    roles.casts.remove("tag_to_integer");
+    check(plus_one(base()), &roles, None);
+    let wide = Integer::unsigned(128);
+    let doc = document("first", &u128::MAX.to_string(), wide, wide);
+    check(plus_one(doc), &contracts(), None);
+}
