@@ -51,6 +51,21 @@ pub fn selecting(value: Option<u32>) -> u32 {
     }
 }
 
+pub fn retry(left: u32, right: u32) -> u32 {
+    let mut count = 0;
+    match (left, right) {
+        (x, _) | (_, x) if { count += 1; x == 2 } => count,
+        _ => 0,
+    }
+}
+
+pub fn refutable(left: u32, right: u32) -> u32 {
+    match (left, right) {
+        (x, 1) | (0, x) if x == 2 => x,
+        _ => 0,
+    }
+}
+
 pub fn question(value: Result<u32, String>) -> Result<u32, String> {
     let inner = value?;
     Ok(inner + 1)
@@ -502,6 +517,62 @@ fn a_failed_guard_falls_to_the_next_arm() {
     // The next arm's pattern binds `n` first.
     assert_eq!(selecting.text(failed["target"].as_str().unwrap()), "n");
     assert!(selecting.depends("n > 3", "true", "n"));
+}
+
+fn unique_kind<'a>(record: &'a Value, kind: &str) -> &'a Value {
+    let mut nodes = record["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == kind);
+    let node = nodes.next().unwrap();
+    assert!(nodes.next().is_none());
+    node
+}
+
+#[test]
+fn a_failed_guard_retries_the_other_binding_before_the_default() {
+    let observed = function("retry");
+    let record = observed.record;
+    let guard = unique_kind(record, "match_guard");
+    let choices = unique_kind(record, "pattern_or");
+    let subject = unique_kind(record, "tuple");
+    let child = |id: &Value| {
+        record["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == *id)
+            .unwrap()
+    };
+    let first = child(&choices["children"][0]);
+    let second = child(&choices["children"][1]);
+    let root = unique_kind(record, "match");
+    let wildcard = &child(&root["children"][2])["children"][0];
+    let edges = observed.cfg["edges"].as_array().unwrap();
+    let linked = |from: &Value, kind: &str, to: &Value| {
+        edges
+            .iter()
+            .any(|e| e["source"] == *from && e["target"] == *to && e["kind"] == kind)
+    };
+    assert!(linked(&subject["id"], "case", &first["children"][0]));
+    assert!(linked(&first["id"], "normal", &choices["id"]));
+    assert!(linked(&second["id"], "normal", &choices["id"]));
+    assert!(linked(&guard["children"][0], "false", &guard["id"]));
+    assert!(linked(&guard["id"], "case", &second["children"][0]));
+    assert!(linked(&guard["id"], "default", wildcard));
+    assert!(!linked(&subject["id"], "default", wildcard));
+    assert_eq!(observed.edges_with("case").len(), 2);
+    assert!(observed.loops().is_empty());
+    let skipped = function("refutable");
+    let wrapper = &unique_kind(skipped.record, "match_guard")["id"];
+    assert!(
+        skipped.cfg["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["source"] != *wrapper && e["target"] != *wrapper)
+    );
 }
 
 #[test]
