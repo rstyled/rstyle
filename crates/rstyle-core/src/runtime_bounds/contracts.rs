@@ -14,6 +14,7 @@ mod iteration;
 mod iteration_roles;
 mod loops;
 mod ranges;
+mod representations;
 mod scalar_rules;
 mod state;
 
@@ -32,6 +33,7 @@ pub use iteration::{
 };
 pub use loops::{Guard, LoopForm, OperatorRole};
 pub use ranges::{RangeForm, Traversal};
+pub use representations::{BitDomain, Reinterpretation};
 
 use super::Bound;
 use serde::{Deserialize, Serialize};
@@ -266,6 +268,8 @@ pub struct PureExpressions {
     pub layout: Option<LayoutQueries>,
     pub node_observations: Option<NodeObservations>,
     pub field_patterns: Option<FieldPatterns>,
+    /// Resolved bit-preserving calls and their destination value domains.
+    pub reinterpretation: Option<Reinterpretation>,
     pub tagged_payloads: Option<TaggedPayloads>,
     pub leaf_calls: Option<LeafCalls>,
     /// Closed control transfers have explicit labels, branch edges and loop roles.
@@ -647,6 +651,11 @@ impl Contracts {
         declare_profile(&mut self.flow, (ns, "flow"), file.flow.as_ref())?;
         let role = (ns, "pure_expressions");
         let pure = file.pure_expressions.as_ref();
+        if let Some(profile) = pure
+            && let Some(conversion) = &profile.reinterpretation
+        {
+            conversion.validate(profile)?;
+        }
         declare_profile(&mut self.pure_expressions, role, pure)
     }
 
@@ -914,6 +923,32 @@ casts = []
         assert!(!accepted("other", "1", "t"));
         assert!(!accepted("example", "2", "t"));
         assert!(!accepted("example", "1", "other"));
+    }
+
+    #[test]
+    fn representation_domains_must_match_the_scalar_profile() {
+        let conversion = r#"
+[pure_expressions.reinterpretation]
+operation = "t:read"
+identity = "std.read"
+[pure_expressions.reinterpretation.domains]
+"t:word" = {kind="char", bits=8, ranges=[[0,2],[4,8]]}
+"#;
+        let text = format!("{PURE}{conversion}");
+        assert!(Contracts::parse_all(&[&file(&text)]).is_ok());
+        for malformed in [
+            conversion.replace("t:word", "t:missing"),
+            conversion.replace("bits=8", "bits=0"),
+            conversion.replace("bits=8", "bits=128"),
+            conversion.replace("[4,8]", "[2,8]"),
+            conversion.replace("[4,8]", "[4,256]"),
+            conversion.replace("[4,8]", "[4,3]"),
+            conversion.replace("[[0,2],[4,8]]", "[]"),
+            conversion.replace("char", "integer"),
+            conversion.replace("char", "pointer"),
+        ] {
+            assert!(Contracts::parse_all(&[&file(&format!("{PURE}{malformed}"))]).is_err());
+        }
     }
 
     #[test]

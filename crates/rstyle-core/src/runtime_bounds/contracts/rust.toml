@@ -54,6 +54,18 @@ casts = [
     "integer_to_float", "float_to_float", "float_to_saturating_integer",
 ]
 
+# A direct transmute preserves all bits. Only initialized unsigned words
+# of the same width are sources here. Restrict bool and char to valid encodings.
+[pure_expressions.reinterpretation]
+operation = "rust:core::intrinsics::transmute"
+identity = "core::intrinsics::transmute"
+
+[pure_expressions.reinterpretation.domains]
+"rust:u8" = { kind = "integer", bits = 8, ranges = [[0, 255]] }
+"rust:u32" = { kind = "integer", bits = 32, ranges = [[0, 0xffffffff]] }
+"rust:bool" = { kind = "bool", bits = 8, ranges = [[0, 1]] }
+"rust:char" = { kind = "char", bits = 32, ranges = [[0, 0xd7ff], [0xe000, 0x10ffff]] }
+
 [pure_expressions.constructors]
 identity = "rust:compiler-identity"
 nominal = "enum"
