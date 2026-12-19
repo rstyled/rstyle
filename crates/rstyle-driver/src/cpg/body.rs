@@ -4,7 +4,9 @@
 //! one node whose source children come first, followed by the lowering's own
 //! nodes as synthetic children, so every expression rustc walks has a node. A
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
-//! lowering's pattern; the lowering's temporaries are left out.
+//! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
+
+mod transfers;
 
 use super::compiler;
 use super::sysroot::Ran;
@@ -662,7 +664,13 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             .chain(lowering)
             .collect();
 
-        self.node(expr.hir_id, expr.span, shape("assignment", children))
+        let id = self.node(expr.hir_id, expr.span, shape("assignment", children));
+        if !expr.span.from_expansion()
+            && let Some(links) = self.assignment_links(block)
+        {
+            self.observe(id.clone(), "assignment_transfers", links);
+        }
+        id
     }
 
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design

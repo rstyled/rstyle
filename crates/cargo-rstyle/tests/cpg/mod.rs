@@ -530,6 +530,7 @@ mod slice_metadata;
 mod stdin;
 mod store;
 mod tables;
+mod transfers;
 mod transport;
 mod tuple_constants;
 mod values;
