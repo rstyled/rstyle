@@ -266,6 +266,7 @@ pub struct PureExpressions {
     pub layout: Option<LayoutQueries>,
     pub node_observations: Option<NodeObservations>,
     pub field_patterns: Option<FieldPatterns>,
+    pub tagged_payloads: Option<TaggedPayloads>,
     pub leaf_calls: Option<LeafCalls>,
     /// Closed control transfers have explicit labels, branch edges and loop roles.
     pub structured_control: Option<StructuredControl>,
@@ -358,6 +359,14 @@ pub struct NodeObservations {
     pub type_layout: String,
     /// Ordered input, omission and temporary links for positional assignment.
     pub assignment_transfers: Option<String>,
+}
+
+/// A local sum's distinct scalar payloads and exact unsigned tag widths in bits.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaggedPayloads {
+    pub nominal: String,
+    pub unsigned: BTreeMap<String, u8>,
 }
 
 /// Closed product initializers, disjoint field identities and explicit rest positions.

@@ -87,6 +87,10 @@ assignment_transfers = "assignment_transfers"
 binary_literal = "binary_literal"
 type_layout = "type_layout"
 
+[pure_expressions.tagged_payloads]
+nominal = "Enum"
+unsigned = { "rust:repr-u8" = 8 }
+
 [pure_expressions.field_patterns]
 fields = "pattern_fields"
 sequence_rest = "rest"
