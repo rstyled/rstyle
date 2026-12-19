@@ -1,6 +1,7 @@
 //! One flat positional assignment. Only the source tree executes. Its
 //! generated temporary reads must independently account for each store.
 
+mod indexed;
 mod links;
 mod sites;
 
@@ -101,6 +102,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn transfer_writes(&self, frame: &Frame<'a>) -> Option<BTreeSet<&'a str>> {
+        if frame.tail.kind == NodeKind::IndexAccess {
+            return self.sequence_writes(frame);
+        }
         let destination = self.destination(frame)?;
         direct_writes(self.facts.body.function, destination)
     }
@@ -119,6 +123,19 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn execute_transfers(
+        &self,
+        frame: &Frame<'a>,
+        plan: &Plan<'a>,
+        cursor: &mut Cursor<'a>,
+        depth: usize,
+    ) -> Option<Scalar> {
+        if frame.tail.kind == NodeKind::IndexAccess {
+            return self.sequence_transfers(frame, plan, cursor, depth);
+        }
+        self.direct_transfers(frame, plan, cursor, depth)
+    }
+
+    fn direct_transfers(
         &self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,

@@ -9,6 +9,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
         match node.kind {
             NodeKind::PatternBinding => (symbol.node.as_ref()? == &node.id).then_some(()),
             NodeKind::Identifier => self.direct_reference(node, symbol),
+            NodeKind::IndexAccess => {
+                let base = self.facts.body.child(node, 0).ok()?;
+                self.direct_reference(base, symbol)
+            }
             _ => None,
         }
     }

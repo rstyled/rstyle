@@ -1,5 +1,6 @@
 mod fixtures;
 mod indexed;
+mod transfer_indices;
 mod transfers;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};

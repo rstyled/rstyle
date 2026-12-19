@@ -55,7 +55,7 @@ fn body(nodes: &mut Vec<Value>, position: u32) {
     ]);
 }
 
-fn example(position: u32) -> Value {
+pub(super) fn example(position: u32) -> Value {
     let mut doc = document(Form::Array, 0);
     let f = &mut doc["unit"]["functions"][1];
     body(f["nodes"].as_array_mut().unwrap(), position);
