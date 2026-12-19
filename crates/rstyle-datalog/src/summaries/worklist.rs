@@ -3,8 +3,7 @@
 
 use super::Conditions;
 use std::collections::{BTreeMap, VecDeque};
-
-pub(super) const MAX_ALTERNATIVES: usize = 64;
+use std::num::NonZeroUsize;
 
 #[derive(Default)]
 pub(super) struct Alternatives<'a> {
@@ -14,13 +13,6 @@ pub(super) struct Alternatives<'a> {
 }
 
 impl<'a> Alternatives<'a> {
-    fn insert(&mut self, guards: Conditions<'a>, owner: &'a str) -> Option<Conditions<'a>> {
-        if self.merged {
-            return self.weaken(&guards);
-        }
-        self.insert_choice(guards, owner)
-    }
-
     fn weaken(&mut self, guards: &Conditions<'a>) -> Option<Conditions<'a>> {
         let common = &mut self.choices[0];
         let before = common.tests.len();
@@ -28,7 +20,15 @@ impl<'a> Alternatives<'a> {
         (before != common.tests.len()).then(|| common.clone())
     }
 
-    fn insert_choice(&mut self, guards: Conditions<'a>, owner: &'a str) -> Option<Conditions<'a>> {
+    fn insert(
+        &mut self,
+        guards: Conditions<'a>,
+        owner: &'a str,
+        limit: NonZeroUsize,
+    ) -> Option<Conditions<'a>> {
+        if self.merged {
+            return self.weaken(&guards);
+        }
         if let Some(old) = self
             .choices
             .iter_mut()
@@ -42,13 +42,18 @@ impl<'a> Alternatives<'a> {
             }
             return None;
         }
-        self.choices
-            .retain(|old| !guards.tests.is_subset(&old.tests));
-        Some(self.add(guards, owner))
+        Some(self.add(guards, owner, limit))
     }
 
-    fn add(&mut self, guards: Conditions<'a>, owner: &'a str) -> Conditions<'a> {
-        if self.choices.len() == MAX_ALTERNATIVES {
+    fn add(
+        &mut self,
+        guards: Conditions<'a>,
+        owner: &'a str,
+        limit: NonZeroUsize,
+    ) -> Conditions<'a> {
+        self.choices
+            .retain(|old| !guards.tests.is_subset(&old.tests));
+        if self.choices.len() == limit.get() {
             return self.merge(guards, owner);
         }
         self.choices.push(guards.clone());
@@ -67,20 +72,23 @@ impl<'a> Alternatives<'a> {
 }
 
 pub(super) struct Worklist<'a, K> {
+    limit: NonZeroUsize,
     pub known: BTreeMap<K, Alternatives<'a>>,
     pending: VecDeque<(K, Conditions<'a>)>,
 }
 
 impl<'a, K: Copy + Ord> Worklist<'a, K> {
-    pub fn with_capacity(seeds: usize) -> Self {
+    pub fn new(seeds: usize, limit: NonZeroUsize) -> Self {
         Self {
+            limit,
             known: BTreeMap::new(),
             pending: VecDeque::with_capacity(seeds),
         }
     }
 
     pub fn insert(&mut self, key: K, guards: Conditions<'a>, owner: &'a str) {
-        if let Some(updated) = self.known.entry(key).or_default().insert(guards, owner) {
+        let alternatives = self.known.entry(key).or_default();
+        if let Some(updated) = alternatives.insert(guards, owner, self.limit) {
             self.pending.push_back((key, updated));
         }
     }
@@ -100,6 +108,8 @@ mod tests {
     use super::*;
     use crate::summaries::Condition;
 
+    const LIMIT: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+
     fn conditions(positions: &[usize]) -> Conditions<'static> {
         let tests = positions
             .iter()
@@ -116,8 +126,8 @@ mod tests {
     }
 
     fn at_limit() -> Worklist<'static, i32> {
-        let mut work = Worklist::with_capacity(MAX_ALTERNATIVES);
-        for i in 1..=MAX_ALTERNATIVES {
+        let mut work = Worklist::new(LIMIT.get(), LIMIT);
+        for i in 1..=LIMIT.get() {
             work.insert(0, conditions(&[0, i, 100]), "f");
         }
         work
@@ -127,7 +137,7 @@ mod tests {
     fn prune_before_counting_and_skip_obsolete_work() {
         let mut work = at_limit();
         work.insert(0, conditions(&[0, 1, 100, 101]), "f");
-        assert_eq!(work.known[&0].choices.len(), MAX_ALTERNATIVES);
+        assert_eq!(work.known[&0].choices.len(), LIMIT.get());
         work.insert(0, conditions(&[100]), "f");
         assert!(drain(work) == [(0, conditions(&[100]))]);
     }
@@ -138,7 +148,7 @@ mod tests {
 
     fn merged() -> Worklist<'static, i32> {
         let mut work = at_limit();
-        work.insert(0, conditions(&[0, 65]), "f");
+        work.insert(0, conditions(&[0, 4]), "f");
         let (_, first) = work.pop().unwrap();
         assert_eq!(first.widened_by, Some("f"));
         assert!(first.tests == conditions(&[0]).tests);
@@ -148,9 +158,9 @@ mod tests {
     #[test]
     fn overflow_and_every_later_input_participate_in_the_intersection() {
         let mut work = merged();
-        work.insert(0, conditions(&[0, 66]), "f");
+        work.insert(0, conditions(&[0, 5]), "f");
         assert!(work.pop().is_none());
-        work.insert(0, conditions(&[67]), "f");
+        work.insert(0, conditions(&[6]), "f");
         check_empty_intersection(work);
     }
 
@@ -158,13 +168,13 @@ mod tests {
         let (_, last) = work.pop().unwrap();
         assert!(last.tests.is_empty());
         assert_eq!(last.widened_by, Some("f"));
-        work.insert(0, conditions(&[68]), "f");
+        work.insert(0, conditions(&[7]), "f");
         assert!(work.pop().is_none());
     }
 
     #[test]
     fn inherited_precision_changes_requeue_once() {
-        let mut work = Worklist::with_capacity(1);
+        let mut work = Worklist::new(1, LIMIT);
         work.insert(0, conditions(&[0]), "caller");
         assert!(work.pop().unwrap().1.widened_by.is_none());
         let inherited = Conditions {
@@ -179,7 +189,7 @@ mod tests {
 
     #[test]
     fn inherited_precision_does_not_merge_independent_alternatives() {
-        let mut work = Worklist::with_capacity(1);
+        let mut work = Worklist::new(1, LIMIT);
         let inherited = Conditions {
             widened_by: Some("callee"),
             ..conditions(&[0])

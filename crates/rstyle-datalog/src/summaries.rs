@@ -10,6 +10,7 @@ mod worklist;
 
 use datafox::{Atom, FactStore, Program};
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 use inputs::Inputs;
 use origins::Origins;
@@ -127,14 +128,14 @@ pub(super) struct Analysis {
 }
 
 impl Analysis {
-    pub fn reject_widened(&self, program: Program) -> (Program, Vec<String>) {
+    pub fn reject_widened(&self, program: Program, limit: NonZeroUsize) -> (Program, Vec<String>) {
         if self.affected.is_empty() {
             return (program, Vec::new());
         }
         let mut errors = Vec::new();
         let mut selected = Program::default();
         for (index, query) in program.queries.iter().enumerate() {
-            if let Some(error) = self.strict_error(&program, index) {
+            if let Some(error) = self.strict_error(&program, index, limit) {
                 errors.push(error);
             } else {
                 selected.queries.push(query.clone());
@@ -159,9 +160,8 @@ impl Analysis {
         (selected, errors)
     }
 
-    fn strict_error(&self, program: &Program, index: usize) -> Option<String> {
+    fn strict_error(&self, program: &Program, index: usize, limit: NonZeroUsize) -> Option<String> {
         let name = scope::offender(program, &program.queries[index], &self.affected)?;
-        let limit = worklist::MAX_ALTERNATIVES;
         Some(format!(
             "query {}: conditional summary in {name} exceeds {limit} incomparable guard sets for one fact (alternative_budget)",
             index + 1
@@ -169,11 +169,15 @@ impl Analysis {
     }
 }
 
-pub(super) fn derive(store: &impl FactStore, program: &Program) -> Result<Analysis, String> {
+pub(super) fn derive(
+    store: &impl FactStore,
+    program: &Program,
+    limit: NonZeroUsize,
+) -> Result<Analysis, String> {
     let inputs = Inputs::load(store);
-    let origins = Origins::derive(store, &inputs);
+    let origins = Origins::derive(store, &inputs, limit);
     let seeds = inputs.seeds(store, program)?;
-    let mut work = Worklist::with_capacity(seeds.len());
+    let mut work = Worklist::new(seeds.len(), limit);
     for case in seeds {
         inputs.enqueue(&mut work, case, Conditions::default());
     }

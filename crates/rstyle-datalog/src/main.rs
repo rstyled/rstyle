@@ -11,10 +11,15 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rstyle_datalog::{Cell, CpgEngine, QueryTable, RunReport, builtin_rule};
+use rstyle_datalog::{
+    Cell, CpgEngine, DEFAULT_SUMMARY_ALTERNATIVES, QueryTable, RunReport, builtin_rule,
+};
+
+const SUMMARY_ENV: &str = "RSTYLE_SUMMARY_ALTERNATIVES";
 
 enum SourceSpec {
     Rule(String),
@@ -26,6 +31,7 @@ struct Args {
     schema: bool,
     json: bool,
     strict_summaries: bool,
+    summary_alternatives: Option<NonZeroUsize>,
     limit: Option<usize>,
     sources: Vec<SourceSpec>,
     only_files: Vec<String>,
@@ -40,6 +46,7 @@ fn parse_args() -> Result<Args, String> {
         schema: false,
         json: false,
         strict_summaries: false,
+        summary_alternatives: None,
         limit: None,
         sources: Vec::new(),
         only_files: Vec::new(),
@@ -65,8 +72,28 @@ fn parse_args() -> Result<Args, String> {
     Ok(out)
 }
 
+fn parse_budget(source: &str, value: &str) -> Result<NonZeroUsize, String> {
+    value
+        .parse()
+        .map_err(|_| format!("invalid {source} value: {value:?}, expected a positive integer"))
+}
+
+fn summary_budget(flag: Option<NonZeroUsize>) -> Result<NonZeroUsize, String> {
+    if let Some(limit) = flag {
+        return Ok(limit);
+    }
+    match env::var_os(SUMMARY_ENV) {
+        Some(value) => parse_budget(SUMMARY_ENV, &value.to_string_lossy()),
+        None => Ok(DEFAULT_SUMMARY_ALTERNATIVES),
+    }
+}
+
 fn apply_value_arg(out: Args, arg: &str, value: String) -> Result<Args, String> {
     match arg {
+        "--summary-alternatives" => Ok(Args {
+            summary_alternatives: Some(parse_budget(arg, &value)?),
+            ..out
+        }),
         "-l" | "--limit" => {
             let n = value
                 .parse::<usize>()
@@ -119,8 +146,18 @@ fn apply_arg(
             strict_summaries: true,
             ..out
         }),
-        "-l" | "--limit" | "-r" | "--rule" | "-q" | "--query" | "-f" | "--file" | "--only-file"
-        | "--store" | "--manifest" => {
+        "-l"
+        | "--limit"
+        | "-r"
+        | "--rule"
+        | "-q"
+        | "--query"
+        | "-f"
+        | "--file"
+        | "--only-file"
+        | "--store"
+        | "--manifest"
+        | "--summary-alternatives" => {
             let value = rest
                 .next()
                 .ok_or_else(|| format!("missing value for {arg}"))?;
@@ -147,6 +184,7 @@ fn usage() -> String {
         "  rstyle-datalog -q '<query or program>'... [-f <rules.dl>...] [--only-file <path>...] [--limit <N>] [--json] <file-or-dir...>",
         "",
         "Multiple --rule, -q, and -f flags can be combined to run in a single CPG load.",
+        &format!("--summary-alternatives <N> keeps up to N guard sets per fact (positive integer, overrides {SUMMARY_ENV}, default {DEFAULT_SUMMARY_ALTERNATIVES})."),
         "--strict-summaries fails queries that need widened summaries and still prints independent results.",
         "--only-file filters output rows to matching files (by File/TargetFile/Path or Fn) before --limit applies.",
         "--manifest takes either digest `rstyle --store` prints. The run's (\"run kept in\") reads its CPG",
@@ -415,6 +453,7 @@ fn resolve_rules(input: &str) -> Result<Vec<(String, String)>, String> {
 // rstyle-allow(side_effect_density): CLI orchestration boundary: loads query/CPG inputs and formats output
 fn execute() -> Result<Output, String> {
     let args = parse_args()?;
+    let budget = summary_budget(args.summary_alternatives)?;
     let sources = load_query_sources(&args)?;
     let mut source_texts: Vec<&str> = sources
         .as_ref()
@@ -425,7 +464,7 @@ fn execute() -> Result<Output, String> {
     if !args.only_files.is_empty() && !source_texts.is_empty() {
         source_texts.push("fn_def(_, _, _, _, _, _, _, _)");
     }
-    let engine = load_engine(&args, &source_texts)?;
+    let engine = load_engine(&args, &source_texts)?.with_summary_alternatives(budget);
     let Some(sources) = sources else {
         return Ok(Output {
             body: engine.format_schema(),

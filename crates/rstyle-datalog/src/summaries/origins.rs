@@ -4,6 +4,7 @@
 
 use datafox::FactStore;
 use std::collections::{BTreeSet, HashMap};
+use std::num::NonZeroUsize;
 
 use super::inputs::{number, rows, text};
 use super::{Conditions, Inputs, Point, Position, Worklist};
@@ -14,9 +15,9 @@ type Edges<'a> = HashMap<Point<'a>, Vec<(Point<'a>, Conditions<'a>)>>;
 pub(super) struct Origins<'a>(Values<'a>);
 
 impl<'a> Origins<'a> {
-    pub fn derive(store: &'a impl FactStore, inputs: &Inputs<'a>) -> Self {
+    pub fn derive(store: &'a impl FactStore, inputs: &Inputs<'a>, limit: NonZeroUsize) -> Self {
         let seeds = rows(store, "summary_origin");
-        let mut flow = Flow::new(store, inputs, seeds.len());
+        let mut flow = Flow::new(store, inputs, Worklist::new(seeds.len(), limit));
         for [f, n, pos] in seeds {
             flow.push((text(f), text(n)), number(pos), Conditions::default());
         }
@@ -62,7 +63,7 @@ struct Flow<'i, 'a> {
 }
 
 impl<'i, 'a> Flow<'i, 'a> {
-    fn new(store: &'a impl FactStore, inputs: &'i Inputs<'a>, seeds: usize) -> Self {
+    fn new(store: &'a impl FactStore, inputs: &'i Inputs<'a>, values: Values<'a>) -> Self {
         let mut edges = Edges::new();
         for [f, from, to, _] in rows(store, "value_step") {
             edges
@@ -85,7 +86,7 @@ impl<'i, 'a> Flow<'i, 'a> {
             inputs,
             edges,
             returns,
-            values: Worklist::with_capacity(seeds),
+            values,
         }
     }
 
@@ -211,9 +212,14 @@ mod tests {
         "#,
         )
         .unwrap();
-        let analysis = crate::summaries::derive(&store, &program).unwrap();
+        let limit = std::num::NonZeroUsize::new(64).unwrap();
+        let exact = crate::summaries::derive(&store, &program, crate::DEFAULT_SUMMARY_ALTERNATIVES)
+            .unwrap();
+        assert!(exact.widened_functions.is_empty());
+        let analysis = crate::summaries::derive(&store, &program, limit).unwrap();
         assert_eq!(analysis.widened_functions, ["pick"]);
-        assert!(analysis.strict_error(&program, 2).unwrap().contains("pick"));
+        let error = analysis.strict_error(&program, 2, limit).unwrap();
+        assert!(error.contains("pick exceeds 64"), "{error}");
         let actual: Vec<_> = analysis.facts.iter().map(ToString::to_string).collect();
         assert_eq!(
             actual,

@@ -324,11 +324,27 @@ and unknown calls can limit precision even on cases marked exact.
 
 #### When summaries grow
 
-The engine discards redundant guard sets for each value origin and effect. If a
-65th incomparable alternative arrives, the engine keeps only the conditions
-shared by all 65. Every later alternative can remove more conditions from that
-intersection. An empty intersection means the effect may occur with an unknown
-guard. Widening follows values through returns, calls and captures.
+The engine keeps up to **128 incomparable guard sets per value origin or effect**
+after discarding redundant alternatives. When the next alternative exceeds the
+budget, the engine keeps only the conditions shared by all alternatives. Every
+later alternative can remove more conditions from that intersection. An empty
+intersection means the effect may occur with an unknown guard. Widening follows
+values through returns, calls and captures.
+
+Set `RSTYLE_SUMMARY_ALTERNATIVES` for the CLI or override it for one invocation
+with `--summary-alternatives N`. Use a positive integer. Larger budgets preserve
+more conditional detail and can cost more time and memory. The budget applies
+to every query in the batch, including strict queries. `--limit` only caps output.
+
+```sh
+cargo run -q -p rstyle-datalog -- --summary-alternatives 256 \
+    -q 'function_summary(F, Entry, Pos, Kind, Detail, Case)' \
+    crates/rstyle-datalog/tests/data/summary-go.cpg.json
+```
+
+Rust callers can set the budget per engine with
+`engine.with_summary_alternatives(std::num::NonZeroUsize::new(256).unwrap())`.
+The library uses `DEFAULT_SUMMARY_ALTERNATIVES` unless overridden on the engine.
 
 Count cases separately by precision so merged paths do not look like individual
 paths. When testing for absence, retain widened cases as possible effects.

@@ -3,6 +3,8 @@
 use rstyle_core::cpg::model::Document;
 use rstyle_datalog::{CpgEngine, EmitLayers};
 use serde_json::{Value, json};
+use std::num::NonZeroUsize;
+use std::process::{Command, Output};
 
 const STMTS: &str = "go::github.com/rstyled/rstyle-go/native.(*cpgBody).stmts";
 const STMT: &str = "go::github.com/rstyled/rstyle-go/native.(*cpgBody).stmt";
@@ -164,12 +166,12 @@ fn flat_map() -> Body {
     }
 }
 
-// Six levels give 64 alternatives. The seventh (stmt or the closure body)
-// still has only 64 per site. All 128 first meet at the outer invocation.
-fn document(language: &str, leaf: &str, mut methods: Vec<Value>) -> Document {
-    for i in 0..6 {
+// Each level doubles the alternatives. The two sites in stmt or the closure
+// body first combine at the outer invocation, giving 2^(levels + 1) cases.
+fn document(language: &str, leaf: &str, mut methods: Vec<Value>, levels: usize) -> Document {
+    for i in 0..levels {
         let next = format!("route{}", i + 1);
-        let callee = if i == 5 { leaf } else { &next };
+        let callee = if i + 1 == levels { leaf } else { &next };
         methods.push(branch("entry", callee).method(&format!("route{i}")));
     }
     methods.extend([
@@ -222,6 +224,7 @@ fn check_overflow(engine: &CpgEngine, caller: &str, site: &str, leaf: &str) {
     let positive = format!(r#"function_summary("{caller}","entry",0,"requires","valid",C)"#);
     let error = engine.run_strict(&positive).unwrap_err();
     assert!(error.contains(caller), "{error}");
+    assert!(error.contains("exceeds 128 "), "{error}");
     let report = engine.run(&query).unwrap();
     assert_eq!(report.widened_functions, [caller]);
     assert_eq!(
@@ -249,17 +252,38 @@ fn check_overflow(engine: &CpgEngine, caller: &str, site: &str, leaf: &str) {
     assert!(error.contains(caller), "{error}");
 }
 
-fn go_document() -> Document {
+fn go_document(levels: usize) -> Document {
     let methods = vec![
         stmts().method(STMTS),
         branch("entry", "route0").method(STMT),
     ];
-    document("go", REFER, methods)
+    document("go", REFER, methods, levels)
+}
+
+#[test]
+fn engine_keeps_128_cases_by_default_and_applies_overrides_per_engine() {
+    let exact = format!(r#"summary_precision("{STMTS}","entry",C,"exact","none")"#);
+    let default = engine(go_document(6));
+    let report = default.run_strict(&exact).unwrap();
+    assert_eq!(report.tables[0].rows.len(), 128);
+
+    let lowered = default.with_summary_alternatives(NonZeroUsize::new(127).unwrap());
+    let error = lowered.run_strict(&exact).unwrap_err();
+    assert!(
+        error.contains(STMTS) && error.contains("exceeds 127 "),
+        "{error}"
+    );
+    assert_eq!(lowered.run(&exact).unwrap().widened_functions, [STMTS]);
+
+    let raised = engine(go_document(7)).with_summary_alternatives(NonZeroUsize::new(256).unwrap());
+    let report = raised.run_strict(&exact).unwrap();
+    assert_eq!(report.tables[0].rows.len(), 256);
+    assert_eq!(lowered.run(&exact).unwrap().widened_functions, [STMTS]);
 }
 
 #[test]
 fn go_stmt_routes_keep_the_loop_guard_on_the_receiver() {
-    let engine = engine(go_document());
+    let engine = engine(go_document(7));
     check_overflow(&engine, STMTS, "stmt", REFER);
     let query = format!(
         r#"
@@ -274,7 +298,7 @@ fn go_stmt_routes_keep_the_loop_guard_on_the_receiver() {
     let report = engine.run(&query).unwrap();
     assert_eq!(json!(report.tables[0].rows), json!([[STMTS, "more", 1]]));
     assert_eq!(report.tables[1].rows.len(), 1);
-    assert_eq!(report.tables[2].rows.len(), 128);
+    assert_eq!(report.tables[2].rows.len(), 256);
     assert_eq!(json!(report.tables[3].rows), json!([["widened", 1]]));
 }
 
@@ -284,6 +308,7 @@ fn rust_closure_routes_widen_only_at_invocation_of_the_captured_receiver() {
         "rust",
         LOCAL_ID,
         vec![flat_map().method(FLAT_MAP)],
+        7,
     ));
     check_overflow(&engine, FLAT_MAP, "invoke", LOCAL_ID);
     let query = format!(
@@ -294,23 +319,26 @@ fn rust_closure_routes_widen_only_at_invocation_of_the_captured_receiver() {
     );
     let report = engine.run(&query).unwrap();
     assert!(report.tables[0].rows.is_empty());
-    assert_eq!(report.tables[1].rows.len(), 128);
+    assert_eq!(report.tables[1].rows.len(), 256);
 }
 
-#[test]
-fn strict_cli_preserves_queries_before_and_after_an_overflow() {
-    let file = std::env::temp_dir().join(format!("rstyle-budget-{}.cpg.json", std::process::id()));
-    std::fs::write(&file, serde_json::to_vec(&go_document()).unwrap()).unwrap();
-    let output = strict_batch().arg(&file).output().unwrap();
+const BUDGET_ENV: &str = "RSTYLE_SUMMARY_ALTERNATIVES";
+
+fn run_go(command: &mut Command, name: &str) -> Output {
+    let pid = std::process::id();
+    let file = std::env::temp_dir().join(format!("rstyle-budget-{pid}-{name}.cpg.json"));
+    std::fs::write(&file, serde_json::to_vec(&go_document(6)).unwrap()).unwrap();
+    let output = command.arg(&file).output().unwrap();
     std::fs::remove_file(file).unwrap();
-    check_batch(output);
+    output
 }
 
-fn strict_batch() -> std::process::Command {
+fn strict_batch() -> Command {
     let exact = r#"summary_precision("unrelated","entry",C,"exact","none")"#;
     let overflow = format!(r#"function_summary("{STMTS}",E,P,K,D,C)"#);
     let mixed = format!("{exact}; {overflow}; {exact}");
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_rstyle-datalog"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rstyle-datalog"));
+    command.env_remove(BUDGET_ENV);
     command.args([
         "--strict-summaries",
         "--json",
@@ -324,10 +352,13 @@ fn strict_batch() -> std::process::Command {
     command
 }
 
-fn check_batch(output: std::process::Output) {
+#[test]
+fn strict_cli_preserves_queries_before_and_after_an_overflow() {
+    let output = run_go(strict_batch().env(BUDGET_ENV, "64"), "mixed");
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(errors.contains(STMTS), "{errors}");
+    assert!(errors.contains("exceeds 64 "), "{errors}");
     assert!(errors.contains("query#2: query 1"), "{errors}");
     assert!(errors.contains("query#3: query 2"), "{errors}");
     let batch: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
@@ -342,6 +373,46 @@ fn check_batch(output: std::process::Output) {
 }
 
 #[test]
+fn cli_flag_takes_precedence_over_the_environment() {
+    let mut cmd = strict_batch();
+    cmd.env(BUDGET_ENV, "256")
+        .args(["--summary-alternatives", "127"]);
+    let output = run_go(&mut cmd, "override");
+    assert!(!output.status.success());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        errors.contains(STMTS) && errors.contains("exceeds 127 "),
+        "{errors}"
+    );
+}
+
+#[test]
+fn cli_keeps_128_cases_by_default() {
+    let output = run_go(&mut strict_batch(), "default");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && errors.is_empty(), "{errors}");
+    let batch: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let rows = &batch[1]["report"]["tables"][0]["rows"];
+    assert_eq!(rows.as_array().unwrap().len(), 128);
+}
+
+#[test]
+fn cli_rejects_invalid_budgets() {
+    for value in ["0", "-1", "many"] {
+        let mut cmd = strict_batch();
+        cmd.args(["--summary-alternatives", value]);
+        check_invalid_budget(&mut cmd, "--summary-alternatives");
+    }
+    check_invalid_budget(strict_batch().env(BUDGET_ENV, "0"), BUDGET_ENV);
+}
+
+fn check_invalid_budget(cmd: &mut Command, option: &str) {
+    let output = run_go(cmd, "bad");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+}
+
+#[test]
 fn strict_rejection_skips_dependent_rules_before_evaluating_other_queries() {
     let source = r#"
         invalid(sum(P)) :- summary_precision(_,_,_,P,"alternative_budget").
@@ -349,7 +420,7 @@ fn strict_rejection_skips_dependent_rules_before_evaluating_other_queries() {
         function_summary(F,_,_,_,_,C), F = "unrelated";
         value_entry("unrelated", E)
     "#;
-    let (report, errors) = engine(go_document()).run_strict_batch(source).unwrap();
+    let (report, errors) = engine(go_document(7)).run_strict_batch(source).unwrap();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains(STMTS));
     assert_eq!(report.tables.len(), 2);

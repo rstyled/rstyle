@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 const MAX_QUERY_NESTING: usize = 64;
+
+/// Maximum incomparable guard sets retained per origin or effect by default.
+pub const DEFAULT_SUMMARY_ALTERNATIVES: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
 /// Serializable value bound to a query variable.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -58,6 +62,7 @@ pub struct RunReport {
 
 /// Loaded CPG fact store with pre-parsed stdlib and shared datafox planning cache.
 pub struct CpgEngine {
+    summary_alternatives: NonZeroUsize,
     layers: EmitLayers,
     storage: InMemoryStorage,
     counts: BTreeMap<String, usize>,
@@ -73,6 +78,14 @@ pub struct CpgEngine {
 }
 
 impl CpgEngine {
+    /// Set the per-fact guard budget for all queries on this engine, including strict queries.
+    /// Defaults to [`DEFAULT_SUMMARY_ALTERNATIVES`]. Larger limits can increase time and memory use.
+    #[must_use]
+    pub fn with_summary_alternatives(mut self, limit: NonZeroUsize) -> Self {
+        self.summary_alternatives = limit;
+        self
+    }
+
     /// Builds a query engine from already-parsed CPG documents, emitting all fact layers.
     pub fn from_documents(documents: &[Document]) -> Result<Self, String> {
         Self::from_documents_with_layers(documents, EmitLayers::all())
@@ -102,6 +115,7 @@ impl CpgEngine {
             .map(ToOwned::to_owned)
             .collect();
         Ok(Self {
+            summary_alternatives: DEFAULT_SUMMARY_ALTERNATIVES,
             layers,
             storage,
             counts: emitted.counts,
@@ -310,13 +324,13 @@ impl CpgEngine {
         let stdlib_derived = self.evaluate_stdlib(&program, layers);
         let below = Layered::new(&self.storage, &stdlib_derived);
         let mut summaries = if layers.has(EmitLayers::CASES) {
-            crate::summaries::derive(&below, &program)?
+            crate::summaries::derive(&below, &program, self.summary_alternatives)?
         } else {
             crate::summaries::Analysis::default()
         };
         program.facts.append(&mut summaries.facts);
         let (program, errors) = if strict {
-            summaries.reject_widened(program)
+            summaries.reject_widened(program, self.summary_alternatives)
         } else {
             (program, Vec::new())
         };

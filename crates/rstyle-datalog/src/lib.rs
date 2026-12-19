@@ -20,7 +20,7 @@ mod summary_inputs;
 
 pub use emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents, emit_documents_with_layers};
 pub use emit_flow::FLOW_SCHEMA;
-pub use engine::{Cell, CpgEngine, QueryTable, RunReport};
+pub use engine::{Cell, CpgEngine, DEFAULT_SUMMARY_ALTERNATIVES, QueryTable, RunReport};
 pub use rules::{DEAD_STORE_DL, IGNORED_RESULT_DL, TAINT_FLOW_DL, builtin_rule};
 pub use stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
