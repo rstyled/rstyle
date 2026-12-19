@@ -5,7 +5,7 @@ const DIRECTORIES: [(&str, usize); 4] = [
     ("../rstyle-core/src/cpg/testdata", 46),
     ("../rstyle-core/tests/testdata", 3),
     ("../../tests/frontends/go/testdata", 13),
-    ("tests/data", 2),
+    ("tests/data", 3),
 ];
 
 pub fn fixtures() -> impl Iterator<Item = PathBuf> {

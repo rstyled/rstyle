@@ -94,12 +94,13 @@ object_field(F, K, O, M, N) :-
 % A projected input is a distinct value. Its base alone is not its origin.
 value_at(F, "field", N, N) :-
     value_initial(F, N), object_field(F, BK, _, _, N), BK != "record".
-value_at(F, K, O, N) :-
+value_field_source(F, Init, N) :-
     value_initial(F, N), object_field(F, "record", Record, M, N),
-    value_member(F, Record, M, Init), value_at(F, K, O, Init).
-value_at(F, K, O, N) :-
+    value_member(F, Record, M, Init).
+value_field_source(F, W, N) :-
     value_field_flow(F, W, N), object_field(F, BK, B, M, W),
-    object_field(F, BK, B, M, N), value_at(F, K, O, W).
+    object_field(F, BK, B, M, N).
+value_at(F, K, O, N) :- value_field_source(F, W, N), value_at(F, K, O, W).
 
 value_pass(F, Call, Pos, K, O, Mode) :-
     value_argument(F, Call, Pos, A), value_mode(F, A, Mode), value_at(F, K, O, A).
@@ -125,6 +126,16 @@ value_at(F, K, O, Call) :-
 value_at(F, K, O, Call) :-
     value_callee(F, Call, Head), value_at(F, "closure", Closure, Head),
     closure_entry(F, Closure, Entry), value_result(F, Entry, K, O).
+
+% Formal roots and known invocations for conditional summaries. In particular,
+% returning a closure value does not execute its body.
+summary_origin(F, N, P) :-
+    value_seed(F, "param", Sym, N), value_param(F, P, Sym, _).
+summary_closure(F, Call, Entry, Mode) :-
+    closure_invoke(F, Call, Closure, Mode), closure_entry(F, Closure, Entry).
+summary_closure(F, Call, Entry, "direct") :-
+    value_callee(F, Call, Head), value_at(F, "closure", Closure, Head),
+    closure_entry(F, Closure, Entry).
 
 % Intra-procedural CFG reachability.
 cfg_reaches(Fn, A, B) :-
@@ -171,6 +182,8 @@ pub const CROSS_FN_STDLIB: &[&str] = &[
     "value_bind",
     "value_forward",
     "object_field",
+    "value_field_source",
+    "summary_closure",
 ];
 
 /// Declarative statistical `ignored_result` rule (defaults: `min_calls = 5`, `min_used_percent = 90`).

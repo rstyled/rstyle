@@ -26,7 +26,12 @@ pub(crate) fn emit_sites(
             sites.emit_call(emitter, node)?;
         }
     }
-    sites.emit_returns(emitter)
+    for_each_return(body, tables, |entry, node, _| {
+        emitter.row(
+            Rel::ValueReturn,
+            &[owner, Arg::Str(entry), Arg::Str(&node.id)],
+        );
+    })
 }
 
 fn emit_params(emitter: &mut Emitter, owner: Arg<'_>, function: &Function) {
@@ -123,68 +128,80 @@ impl<'f> Sites<'_, 'f> {
         }
         Ok(())
     }
+}
 
-    fn emit_returns(&self, emitter: &mut Emitter) -> Result<(), String> {
-        let function = self.body.function;
-        let cfg = &function.cfg;
-        let result = Some(function.signature.result.as_str());
-        self.emit_body(emitter, &cfg.entry, (self.body.root()?, result))?;
+pub(crate) fn for_each_return<'f>(
+    body: &Body<'f>,
+    tables: &Tables<'f>,
+    mut visit: impl FnMut(&str, &Node, Option<&str>),
+) -> Result<(), String> {
+    let returns = Returns { body, tables };
+    let function = body.function;
+    let cfg = &function.cfg;
+    let result = Some(function.signature.result.as_str());
+    returns.walk(body.root()?, result, |node| visit(&cfg.entry, node, result))?;
 
-        // Closure children are the parameter patterns followed by the body.
-        for graph in &cfg.closures {
-            let closure = self.body.node(&graph.node)?;
-            if let Some(root) = closure.children.last() {
-                let ty = closure.ty.as_deref().and_then(|id| self.tables.ty(id).ok());
-                let result = ty.and_then(|ty| ty.result.as_deref());
-                self.emit_body(emitter, &graph.entry, (self.body.node(root)?, result))?;
-            }
+    // Closure children are the parameter patterns followed by the body.
+    for graph in &cfg.closures {
+        let closure = body.node(&graph.node)?;
+        if let Some(root) = closure.children.last() {
+            let ty = closure.ty.as_deref().and_then(|id| tables.ty(id).ok());
+            let result = ty.and_then(|ty| ty.result.as_deref());
+            returns.walk(body.node(root)?, result, |node| {
+                visit(&graph.entry, node, result)
+            })?;
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    fn emit_body(
+struct Returns<'a, 'f> {
+    body: &'a Body<'f>,
+    tables: &'a Tables<'f>,
+}
+
+impl<'f> Returns<'_, 'f> {
+    fn walk(
         &self,
-        emitter: &mut Emitter,
-        entry: &str,
-        (root, result): (&'f Node, Option<&str>),
+        root: &'f Node,
+        result: Option<&str>,
+        mut visit: impl FnMut(&Node),
     ) -> Result<(), String> {
-        let entry = Arg::Str(entry);
         if self.has_value(result)
             && let Some(tail) = self.tail(root)?
         {
-            emitter.row(Rel::ValueReturn, &[self.owner, entry, Arg::Str(&tail.id)]);
+            visit(tail);
         }
-
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
             // A closure without its own graph still delimits a separate body.
             if node.kind == NodeKind::Closure {
                 continue;
             }
-            if node.kind == NodeKind::Return {
-                self.emit_explicit(emitter, entry, node);
+            let returning = node.kind == NodeKind::Return;
+            if returning && self.bare_result(node) {
+                visit(node);
             }
-            for child in &node.children {
-                pending.push(self.body.node(child)?);
+            for id in &node.children {
+                let child = self.body.node(id)?;
+                if returning {
+                    visit(child);
+                }
+                pending.push(child);
             }
         }
         Ok(())
     }
 
-    fn emit_explicit(&self, emitter: &mut Emitter, entry: Arg<'_>, node: &Node) {
-        // A bare return can read named results directly. Its reads already participate
-        // in def-use, so earlier, overwritten assignments need no special treatment.
-        let accesses = &self.body.function.accesses;
-        if node.children.is_empty()
-            && accesses
+    // A bare return can read named results directly. Its reads participate in def-use.
+    fn bare_result(&self, node: &Node) -> bool {
+        node.children.is_empty()
+            && self
+                .body
+                .function
+                .accesses
                 .iter()
                 .any(|a| a.node == node.id && a.mode == AccessMode::Read)
-        {
-            emitter.row(Rel::ValueReturn, &[self.owner, entry, Arg::Str(&node.id)]);
-        }
-        for operand in &node.children {
-            emitter.row(Rel::ValueReturn, &[self.owner, entry, Arg::Str(operand)]);
-        }
     }
 
     fn has_value(&self, ty: Option<&str>) -> bool {

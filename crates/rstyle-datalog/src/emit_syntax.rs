@@ -52,7 +52,7 @@ fn emit_branches<'a>(
 /// The CFG source is the test, including for individual short-circuit operands
 /// and implicit iteration tests. A statement can wrap the test, and a block can
 /// run an initializer before it. A labeled block can also yield via a break.
-fn condition(node: &Node) -> &str {
+pub(crate) fn condition(node: &Node) -> &str {
     match (node.kind, node.children.as_slice()) {
         (NodeKind::Block, [.., test]) if node.label.is_none() => test,
         (NodeKind::ExpressionStatement, [test]) => test,

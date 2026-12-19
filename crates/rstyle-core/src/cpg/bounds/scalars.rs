@@ -491,14 +491,7 @@ impl<'a> Walk<'_, '_, 'a> {
         {
             return Some(Scalar::Callable(def.id.clone()));
         }
-        if !def.standard || def.kind != DefinitionKind::Constant {
-            return None;
-        }
-        let op = def.operation.as_deref()?;
-        if op == self.profile.true_constant {
-            return Some(Scalar::Bool(true));
-        }
-        (op == self.profile.false_constant).then_some(Scalar::Bool(false))
+        self.facts.tables.boolean_constant(def).map(Scalar::Bool)
     }
     fn compound(&mut self, node: &'a Node, depth: usize) -> Option<()> {
         let place = self.child(node, 0)?;

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 const MAX_QUERY_NESTING: usize = 64;
+
+/// Maximum incomparable guard sets retained per origin or effect by default.
+pub const DEFAULT_SUMMARY_ALTERNATIVES: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
 /// Serializable value bound to a query variable.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -51,10 +55,14 @@ pub struct QueryTable {
 pub struct RunReport {
     pub tables: Vec<QueryTable>,
     pub total_eval_ms: f64,
+    /// Owners that exceeded the alternative budget before any user projection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub widened_functions: Vec<String>,
 }
 
 /// Loaded CPG fact store with pre-parsed stdlib and shared datafox planning cache.
 pub struct CpgEngine {
+    summary_alternatives: NonZeroUsize,
     layers: EmitLayers,
     storage: InMemoryStorage,
     counts: BTreeMap<String, usize>,
@@ -70,6 +78,14 @@ pub struct CpgEngine {
 }
 
 impl CpgEngine {
+    /// Set the per-fact guard budget for all queries on this engine, including strict queries.
+    /// Defaults to [`DEFAULT_SUMMARY_ALTERNATIVES`]. Larger limits can increase time and memory use.
+    #[must_use]
+    pub fn with_summary_alternatives(mut self, limit: NonZeroUsize) -> Self {
+        self.summary_alternatives = limit;
+        self
+    }
+
     /// Builds a query engine from already-parsed CPG documents, emitting all fact layers.
     pub fn from_documents(documents: &[Document]) -> Result<Self, String> {
         Self::from_documents_with_layers(documents, EmitLayers::all())
@@ -99,6 +115,7 @@ impl CpgEngine {
             .map(ToOwned::to_owned)
             .collect();
         Ok(Self {
+            summary_alternatives: DEFAULT_SUMMARY_ALTERNATIVES,
             layers,
             storage,
             counts: emitted.counts,
@@ -266,9 +283,28 @@ impl CpgEngine {
     /// Runs a Datalog program (optional facts/rules ending with `.`, followed by one or
     /// more `;`-separated queries without a trailing `.`).
     pub fn run(&self, input: &str) -> Result<RunReport, String> {
+        self.run_program(input, false).map(|(report, _)| report)
+    }
+
+    /// Refuse queries depending on a function that exceeded the summary budget.
+    pub fn run_strict(&self, input: &str) -> Result<RunReport, String> {
+        let (report, errors) = self.run_strict_batch(input)?;
+        if errors.is_empty() {
+            Ok(report)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    /// Retain independent tables in source order alongside numbered strict errors.
+    pub fn run_strict_batch(&self, input: &str) -> Result<(RunReport, Vec<String>), String> {
+        self.run_program(input, true)
+    }
+
+    fn run_program(&self, input: &str, strict: bool) -> Result<(RunReport, Vec<String>), String> {
         let started = Instant::now();
         check_query_depth(input)?;
-        let program = datafox::parse_program(input.trim())
+        let mut program = datafox::parse_program(input.trim())
             .map_err(|e| format!("Datalog parse error: {e}"))?;
 
         if program.queries.is_empty() {
@@ -278,39 +314,71 @@ impl CpgEngine {
             );
         }
 
-        if !self.layers.contains(program_layers(&program)) {
+        let layers = program_layers(&program);
+        if !self.layers.contains(layers) {
             return Err(
                 "query requires facts this engine did not load: include it when loading the engine"
                     .into(),
             );
         }
-        let needed_stdlib = self.referenced_stdlib_relations(&program);
-        let stdlib_derived = if needed_stdlib.is_empty() {
+        let stdlib_derived = self.evaluate_stdlib(&program, layers);
+        let below = Layered::new(&self.storage, &stdlib_derived);
+        let mut summaries = if layers.has(EmitLayers::CASES) {
+            crate::summaries::derive(&below, &program, self.summary_alternatives)?
+        } else {
+            crate::summaries::Analysis::default()
+        };
+        program.facts.append(&mut summaries.facts);
+        let (program, errors) = if strict {
+            summaries.reject_widened(program, self.summary_alternatives)
+        } else {
+            (program, Vec::new())
+        };
+        let tables = self.query_tables(&program, &below)?;
+        let report = RunReport {
+            tables,
+            total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
+            widened_functions: summaries.widened_functions,
+        };
+        Ok((report, errors))
+    }
+
+    fn query_tables(
+        &self,
+        program: &Program,
+        below: &impl FactStore,
+    ) -> Result<Vec<QueryTable>, String> {
+        let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
+            Derived::default()
+        } else {
+            datafox::evaluate_in(&self.env, program, below, None)
+                .map_err(|e| format!("rule evaluation error: {e}"))?
+        };
+        let store = Layered::new(below, &user_derived);
+
+        program
+            .queries
+            .iter()
+            .map(|query| eval_one_query(&self.env, &store, query))
+            .collect()
+    }
+
+    fn evaluate_stdlib(&self, program: &Program, layers: EmitLayers) -> Derived {
+        let mut needed_stdlib = self.referenced_stdlib_relations(program);
+        if layers.has(EmitLayers::CASES) {
+            needed_stdlib.extend([
+                "summary_origin".into(),
+                "summary_closure".into(),
+                "value_field_source".into(),
+            ]);
+        }
+        if needed_stdlib.is_empty() {
             Derived::default()
         } else {
             let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
             datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
                 .expect("built-in stdlib evaluates")
-        };
-
-        let below = Layered::new(&self.storage, &stdlib_derived);
-        let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
-            Derived::default()
-        } else {
-            datafox::evaluate_in(&self.env, &program, &below, None)
-                .map_err(|e| format!("rule evaluation error: {e}"))?
-        };
-        let store = Layered::new(&below, &user_derived);
-
-        let mut tables = Vec::with_capacity(program.queries.len());
-        for query in &program.queries {
-            tables.push(eval_one_query(&self.env, &store, query)?);
         }
-
-        Ok(RunReport {
-            tables,
-            total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
-        })
     }
 
     fn referenced_stdlib_relations(&self, program: &Program) -> BTreeSet<String> {
@@ -816,6 +884,8 @@ mod tests {
             "branch_condition(F, B, P)",
             "operand(F, A, I, B)",
             "call_node(F, I, N)",
+            "function_summary(F, E, P, K, D, C)",
+            "summary_guard(F, E, S, T, B)",
             "value_at(F, K, O, N)",
             "value_pass(F, C, P, K, O, M)",
             "closure_entry(F, C, E)",
