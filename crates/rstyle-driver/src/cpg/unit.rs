@@ -554,6 +554,24 @@ impl<'tcx> Unit<'tcx> {
         id
     }
 
+    /// Only concrete types with a direct destructor defined in this workspace.
+    pub(super) fn has_workspace_destructor(&self, id: &str) -> bool {
+        let Some(ty) = self.types.get(id) else {
+            return false;
+        };
+        let Some(def) = ty["definition"]
+            .as_str()
+            .and_then(|key| self.definitions.get(key))
+        else {
+            return false;
+        };
+        def["destructor"] == true
+            && matches!(def["scope"].as_str(), Some("unit" | "workspace"))
+            && ty["modifiers"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag == "rust:needs-drop"))
+    }
+
     /// The type ID of `ty`, recording a structured type on first use.
     pub fn ty(&mut self, ty: Ty<'tcx>) -> String {
         let spelling = ty.to_string();
