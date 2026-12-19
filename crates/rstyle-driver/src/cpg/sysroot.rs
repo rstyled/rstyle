@@ -310,7 +310,18 @@ fn const_slice_length<'tcx>(tcx: ty::TyCtxt<'tcx>, member: DefId, owner: Ty<'tcx
 /// body or a foreign block, has no key.
 pub(crate) fn function_operation(tcx: ty::TyCtxt<'_>, function: DefId) -> Option<String> {
     let parent = tcx.opt_parent(function)?;
-    (tcx.def_kind(parent) == DefKind::Mod).then(|| path_key(tcx, function))
+    if tcx.def_kind(parent) != DefKind::Mod {
+        return None;
+    }
+    let operation = path_key(tcx, function);
+    // An alternative core library can supply lang items and a namesake ordinary
+    // function. Only the compiler intrinsic promises a bitwise transfer.
+    if operation == "rust:core::intrinsics::transmute"
+        && !tcx.is_intrinsic(function, sym::transmute)
+    {
+        return None;
+    }
+    Some(operation)
 }
 
 /// Key of a trait implementation's member whose self type has no compiler name, such as the
