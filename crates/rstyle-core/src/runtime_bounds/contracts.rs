@@ -401,6 +401,8 @@ pub struct ProjectedWrites {
     pub identity: String,
     pub declaration_kind: String,
     pub disjoint_record: String,
+    /// Built-in load through a shared binding of a fresh disjoint field.
+    pub shared_field_read: Option<String>,
 }
 
 /// Concrete target measurements and the static operations that select them.

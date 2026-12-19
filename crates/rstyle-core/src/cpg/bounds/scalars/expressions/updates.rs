@@ -116,7 +116,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn updated_result(&self, root: &'a Node, depth: usize) -> Option<Scalar> {
         let function = self.facts.body.function;
         if matches!(function.symbols.as_slice(), [a, b] if a.mutable != b.mutable) {
-            return self.alias_result(root, depth);
+            return self
+                .alias_result(root, depth)
+                .or_else(|| self.borrowed_field_result(root, depth));
         }
         let [exit] = function.cfg.exits.as_slice() else {
             return None;

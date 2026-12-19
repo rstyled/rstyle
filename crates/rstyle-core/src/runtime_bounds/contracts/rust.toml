@@ -114,6 +114,7 @@ modifiers = ["const"]
 identity = "rust:compiler-identity"
 declaration_kind = "def_kind"
 disjoint_record = "Struct"
+shared_field_read = "deref"
 
 # Slice pointer casts preserve element count. This grants no access to the pointee.
 [pure_expressions.slice_metadata]

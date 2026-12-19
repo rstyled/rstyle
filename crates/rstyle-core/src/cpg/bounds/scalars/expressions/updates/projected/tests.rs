@@ -1,3 +1,4 @@
+mod borrowed;
 mod fixtures;
 mod indexed;
 mod transfer_indices;
@@ -6,7 +7,7 @@ mod transfers;
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::model::Document;
-use crate::runtime_bounds::contracts::ProjectedWrites;
+use crate::runtime_bounds::contracts::{ProjectedWrites, PureExpressions};
 use fixtures::{Form::*, document};
 use serde_json::{Value, json};
 
@@ -15,25 +16,36 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
 }
 
 fn verify(doc: Value, enabled: bool, indexed_compound: bool, expected: Option<i32>) {
-    let doc: Document = serde_json::from_value(doc).unwrap();
-    let mut roles = profile();
-    roles.local_bindings = true;
-    roles.node_observations = Some(super::super::super::observations::roles());
-    roles.mutable_locals = true;
-    roles.inert_items = true;
+    evaluate(doc, projected_profile(enabled, indexed_compound), expected)
+}
+
+fn projected_profile(enabled: bool, indexed_compound: bool) -> PureExpressions {
+    let mut roles = PureExpressions {
+        local_bindings: true,
+        node_observations: Some(super::super::super::observations::roles()),
+        mutable_locals: true,
+        inert_items: true,
+        projected_writes: enabled.then(|| ProjectedWrites {
+            indexed_compound,
+            modifiers: Default::default(),
+            identity: "example:identity".into(),
+            declaration_kind: "shape".into(),
+            disjoint_record: "product".into(),
+            shared_field_read: None,
+        }),
+        ..profile()
+    };
     roles.types.insert("example:index".into());
     roles.projections.extend([
         "array_index".to_owned(),
         "tuple_field".to_owned(),
         "record_field".to_owned(),
     ]);
-    roles.projected_writes = enabled.then(|| ProjectedWrites {
-        indexed_compound,
-        modifiers: Default::default(),
-        identity: "example:identity".into(),
-        declaration_kind: "shape".into(),
-        disjoint_record: "product".into(),
-    });
+    roles
+}
+
+fn evaluate(doc: Value, roles: PureExpressions, expected: Option<i32>) {
+    let doc: Document = serde_json::from_value(doc).unwrap();
     with_facts(&doc, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &roles), want);

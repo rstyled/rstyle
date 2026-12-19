@@ -135,7 +135,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             .then_some(())
     }
 
-    pub(super) fn record_members(
+    pub(in super::super) fn record_members(
         &self,
         pattern: &Node,
         subject: &Node,

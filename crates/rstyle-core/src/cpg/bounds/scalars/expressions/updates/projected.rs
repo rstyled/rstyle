@@ -2,6 +2,7 @@
 //! verified path. The private slots correspond to initializer positions. A
 //! named field must first resolve its declaration index and initializer name.
 
+mod borrowed;
 mod indexed;
 mod shapes;
 #[cfg(test)]

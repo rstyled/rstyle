@@ -190,10 +190,15 @@ impl<'a> Evaluator<'_, '_, 'a> {
         node: &Node,
         symbol: &Symbol,
     ) -> Option<()> {
+        if node.ty != symbol.ty || !node.children.is_empty() {
+            return None;
+        }
+        self.direct_link(node)
+    }
+
+    pub(in super::super) fn direct_link(&self, node: &Node) -> Option<()> {
         let reference = self.facts.reference(node)?;
-        if node.ty != symbol.ty
-            || !node.children.is_empty()
-            || reference.status != RefStatus::Resolved
+        if reference.status != RefStatus::Resolved
             || reference.dispatch.is_some()
             || reference.selected.is_some()
             || reference.via.is_some()
