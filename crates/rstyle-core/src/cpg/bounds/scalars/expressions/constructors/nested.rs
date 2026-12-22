@@ -130,17 +130,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             _ => return None,
         };
         let expected = self.nested_tag(pattern, sum, tuple.is_some())?;
-        if tuple.is_some() != actual.data.is_some() {
-            return (expected.constructor != actual.tag.constructor
-                && expected.variant != actual.tag.variant)
-                .then_some(false);
-        }
-        if expected != actual.tag {
-            return None;
-        }
         match (&actual.data, tuple) {
-            (None, None) => Some(true),
-            (Some((input, values)), Some(tuple)) => self.nested_fields(tuple, input, values),
+            (None, None) => (expected == actual.tag).then_some(true),
+            (Some((input, values)), Some(tuple)) if expected == actual.tag => {
+                self.nested_fields(tuple, input, values)
+            }
+            (Some(_), None) | (None, Some(_)) => (expected.constructor != actual.tag.constructor
+                && expected.variant != actual.tag.variant)
+                .then_some(false),
             _ => None,
         }
     }

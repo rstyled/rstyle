@@ -86,6 +86,8 @@ fn a_pretest_suffix_must_be_exact_even_when_the_loop_is_skipped() {
         ),
         ("choice", "type", json!(NUMBER)),
         ("leave", "children", json!([])),
+        ("leave", "type", json!(UNIT)),
+        ("unused", "label", json!("label")),
         (
             "unused",
             "adjustments",
@@ -100,6 +102,28 @@ fn a_pretest_suffix_must_be_exact_even_when_the_loop_is_skipped() {
         node(&mut doc, id)[field] = bad;
         check(doc, true, None);
     }
+}
+
+#[test]
+fn a_pretest_suffix_stops_at_a_bottom_break_without_a_payload() {
+    let suffix = |doc, expected: Option<usize>| {
+        with_evaluator(doc, control_profile(true), |eval| {
+            assert_eq!(eval.while_suffix("scaffold"), expected);
+        });
+    };
+    let mut doc = pretest(true);
+    node(&mut doc, "unused")["adjustments"] = json!(null);
+    suffix(doc.clone(), Some(5));
+    let mut wrong = doc.clone();
+    node(&mut wrong, "unused")["type"] = json!(UNIT);
+    suffix(wrong, None);
+    // Check the terminal itself before the whole-tree node count can reject the extra child.
+    node(&mut doc, "unused")["children"] = json!(["payload"]);
+    doc["unit"]["functions"][1]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(number("payload", 7));
+    suffix(doc, None);
 }
 
 #[test]

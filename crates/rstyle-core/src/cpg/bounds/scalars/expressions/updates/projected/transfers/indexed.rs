@@ -148,11 +148,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<usize> {
         let n = value.into_integer()?;
         let position = usize::try_from(n).ok()?;
-        let part = self
-            .facts
-            .body
-            .node(storage.initial.children.get(position)?)
-            .ok()?;
+        let part = self.facts.body.child(storage.initial, position).ok()?;
         (node.ty == part.ty).then_some(position)
     }
 }

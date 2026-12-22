@@ -166,6 +166,38 @@ fn closed_payloads_bind_both_slots_and_distinguish_the_empty_constructor() {
 }
 
 #[test]
+fn an_empty_case_can_precede_the_occupied_case() {
+    for (present, expected) in [(false, 0), (true, 5)] {
+        let mut doc = bindings(present);
+        doc["unit"]["functions"][1]["nodes"][1]["children"] = json!(["input", "last", "first"]);
+        check(doc, true, Some(expected));
+    }
+}
+
+#[test]
+fn two_empty_constructors_for_the_same_variant_leave_the_choice_unknown() {
+    let mut doc = bindings(false);
+    let f = &mut doc["unit"]["functions"][1];
+    f["nodes"][1]["children"] = json!(["input", "first", "last", "otherwise"]);
+    f["nodes"].as_array_mut().unwrap().extend([
+        node("otherwise", "match_arm", NUMBER, &["any", "other"]),
+        node("any", "pattern_wildcard", "sum", &[]),
+        literal("other", NUMBER, "integer", "9"),
+    ]);
+    // An unjustified match yields 0 and an unjustified mismatch yields 9.
+    check(doc.clone(), true, Some(0));
+    let unit = &mut doc["unit"];
+    let mut alias = unit["definitions"][4].clone();
+    alias["id"] = json!("alternate");
+    alias["stable_identity"] = json!("alternate");
+    unit["definitions"].as_array_mut().unwrap().push(alias);
+    let refs = unit["functions"][1]["refs"].as_array_mut().unwrap();
+    let empty = refs.iter_mut().find(|r| r["node"] == "fallback").unwrap();
+    empty["target"]["id"] = json!("alternate");
+    check(doc, true, None);
+}
+
+#[test]
 fn nested_alternatives_are_tested_per_field_before_the_wildcard() {
     check(alternatives(), true, Some(9));
     for (index, value, expected) in [(10, "2", 9), (10, "3", 0), (11, "1", 0)] {

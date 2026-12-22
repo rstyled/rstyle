@@ -229,36 +229,37 @@ impl<'a> Evaluator<'_, '_, 'a> {
     /// runtime children. No call, cleanup or assignment can be hidden here.
     pub(super) fn while_suffix(&self, id: &str) -> Option<usize> {
         use NodeKind::{Block, Break, ExpressionStatement, If};
-        let roles = self.profile.structured_control.as_ref()?;
-        let shape = [Block, If, Block, ExpressionStatement, Break];
-        let mut at = self.facts.body.node(id).ok()?;
-        for kind in shape {
-            if !at.synthetic
-                || at.kind != kind
-                || at.label.is_some()
-                || at.provenance.origin != Origin::Desugaring
-                || at.provenance.construct.as_ref()? != &roles.while_lowering
-            {
-                return None;
-            }
-            let expected = match kind {
-                ExpressionStatement => at.ty.is_none(),
-                Break => self.facts.ty(at)?.kind == TypeKind::Bottom,
-                Block | If => matches!(self.facts.ty(at)?.kind, TypeKind::Unit | TypeKind::Bottom),
-                _ => false,
+        let wrappers = [Block, If, Block, ExpressionStatement];
+        let mut next = id;
+        for kind in wrappers {
+            let at = self.while_part(next, kind)?;
+            let valid = if kind == ExpressionStatement {
+                at.ty.is_none()
+            } else {
+                matches!(self.facts.ty(at)?.kind, TypeKind::Unit | TypeKind::Bottom)
             };
-            if !expected {
+            if !valid {
                 return None;
-            }
-            if kind == Break {
-                return at.children.is_empty().then_some(shape.len());
             }
             let [child] = at.children.as_slice() else {
                 return None;
             };
-            at = self.facts.body.node(child).ok()?;
+            next = child;
         }
-        None
+        let stop = self.while_part(next, Break)?;
+        (self.facts.ty(stop)?.kind == TypeKind::Bottom && stop.children.is_empty())
+            .then_some(wrappers.len() + 1)
+    }
+
+    fn while_part(&self, id: &str, kind: NodeKind) -> Option<&'a Node> {
+        let roles = self.profile.structured_control.as_ref()?;
+        let node = self.facts.body.node(id).ok()?;
+        (node.synthetic
+            && node.kind == kind
+            && node.label.is_none()
+            && node.provenance.origin == Origin::Desugaring
+            && node.provenance.construct.as_ref()? == &roles.while_lowering)
+            .then_some(node)
     }
 }
 
