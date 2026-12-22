@@ -462,12 +462,24 @@ impl<'a> Body<'a> {
         if !node.synthetic {
             return Ok(true);
         }
-        for child in self.children(node)? {
-            if self.has_source(child)? {
+        let mut pending = self.children(node)?;
+        let mut seen = BTreeSet::new();
+        while let Some(child) = pending.pop() {
+            if !seen.insert(child.id.as_str()) {
+                return Err(format!("Repeated synthetic subtree at {}", child.id));
+            }
+            if !child.synthetic {
                 return Ok(true);
             }
+            pending.extend(self.children(child)?);
         }
         Ok(false)
+    }
+
+    /// Scope calls without source children run on the way out. A wrapper around
+    /// a source expression still occupies that expression's operand position.
+    pub fn return_operand(&self, child: &Node) -> Result<bool, String> {
+        Ok(!scope_end(child) || self.has_source(child)?)
     }
 }
 

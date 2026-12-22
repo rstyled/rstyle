@@ -947,6 +947,119 @@ mod return_values {
     }
 
     #[test]
+    fn a_cleanup_without_a_source_operand_does_not_supply_a_return_value() {
+        let mut f = bare(&[
+            (ENTRY, "callee", "normal"),
+            ("callee", "receiver", "normal"),
+            ("receiver", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        f.root = "ret".into();
+        for node in &mut f.nodes {
+            if node.id == "ret" {
+                node.kind = NodeKind::Return;
+                node.children = vec!["cleanup".into()];
+                continue;
+            }
+            node.synthetic = true;
+            node.provenance.origin = super::super::model::Origin::Desugaring;
+            node.provenance.construct = Some("scope".into());
+            if node.id == "cleanup" {
+                node.children = vec!["callee".into(), "receiver".into()];
+            } else {
+                node.kind = NodeKind::Identifier;
+            }
+        }
+        let coverage = coverage("supported", "supported");
+        let flow = flow_in("sample", &coverage, &f);
+        assert!(flow.results.is_empty());
+        assert_eq!(flow.dominators["ret"], "cleanup");
+        assert_eq!(flow.post_dominators["cleanup"], "ret");
+        let receiver = f.nodes.iter_mut().find(|n| n.id == "receiver").unwrap();
+        receiver.synthetic = false;
+        receiver.provenance.origin = super::super::model::Origin::Source;
+        receiver.provenance.construct = None;
+        let wrapped = flow_in("sample", &coverage, &f);
+        assert_eq!(wrapped.results.len(), 1);
+        assert_eq!(wrapped.results[0].source, "cleanup");
+
+        // A visible source child must not hide a broken sibling.
+        node(&mut f, "cleanup").children[0] = "absent".into();
+        assert!(flow_in("sample", &coverage, &f).results.is_empty());
+    }
+
+    fn return_with_cleanup() -> Function {
+        let mut f = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "callee", "normal"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        f.root = "ret".into();
+        node(&mut f, "expr").kind = NodeKind::Identifier;
+        node(&mut f, "ret").children.push("cleanup".into());
+        node(&mut f, "cleanup").children.push("callee".into());
+        node(&mut f, "callee").kind = NodeKind::Identifier;
+        for id in ["callee", "cleanup"] {
+            let child = node(&mut f, id);
+            child.synthetic = true;
+            child.provenance.origin = super::super::model::Origin::Desugaring;
+            child.provenance.construct = Some("scope".into());
+        }
+        f
+    }
+
+    #[test]
+    fn trailing_scope_calls_preserve_only_the_explicit_result_edge() {
+        let mut f = return_with_cleanup();
+        computed(&mut f, "int");
+        let edges = results(&f);
+        assert_eq!(edges.len(), 1);
+        let edge = &edges[0];
+        assert_eq!(edge.source, "expr");
+        assert_eq!(edge.target, "ret");
+        assert_eq!(edge.exit, EXIT);
+        assert_eq!(edge.ty.as_deref(), Some("int"));
+        assert!(edge.value.is_none() && edge.context.is_none());
+    }
+
+    #[test]
+    fn trailing_children_must_be_scope_calls_on_the_return_path() {
+        let altered: [fn(&mut Function); 5] = [
+            |f| node(f, "callee").synthetic = false,
+            |f| node(f, "cleanup").provenance.construct = None,
+            |f| node(f, "cleanup").kind = NodeKind::Block,
+            |f| node(f, "ret").children.reverse(),
+            |f| node(f, "cleanup").children.push("missing".into()),
+        ];
+        for change in altered {
+            let mut f = return_with_cleanup();
+            change(&mut f);
+            assert!(results(&f).is_empty());
+        }
+        let mut off_path = return_with_cleanup();
+        off_path.cfg = returning(NORMAL).cfg;
+        assert!(results(&off_path).is_empty());
+    }
+
+    #[test]
+    fn a_scope_call_must_run_on_every_path_to_the_return() {
+        let mut bypass = return_with_cleanup();
+        bypass.cfg = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "callee", "true"),
+            ("expr", "ret", "false"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ])
+        .cfg;
+        assert!(results(&bypass).is_empty());
+    }
+
+    #[test]
     fn a_result_edge_needs_no_constant_and_survives_saved_run_replay() {
         let mut f = returning(NORMAL);
         assert!(results(&f)[0].value.is_none());
