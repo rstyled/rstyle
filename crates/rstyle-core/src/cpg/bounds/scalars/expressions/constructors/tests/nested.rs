@@ -6,9 +6,8 @@ use crate::runtime_bounds::contracts::TuplePayloads;
 
 const NUMBER: &str = "type:u32";
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-    let parsed: Document = serde_json::from_value(doc).unwrap();
-    let contract = PureExpressions {
+pub(super) fn contract(enabled: bool) -> PureExpressions {
+    PureExpressions {
         local_bindings: true,
         ordered_patterns: true,
         tuple_patterns: true,
@@ -25,7 +24,12 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             occupied: "occupied".into(),
         }),
         ..profile()
-    };
+    }
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    let contract = contract(enabled);
     with_facts(&parsed, "top", |facts| {
         let want = expected.map(|v| ("top.block".to_owned(), ExactValue::Integer(v.to_string())));
         assert_eq!(result(facts, &contract), want);
@@ -95,7 +99,7 @@ fn fixture(present: bool) -> Value {
     doc
 }
 
-fn bindings(present: bool) -> Value {
+pub(super) fn bindings(present: bool) -> Value {
     let mut doc = fixture(present);
     let f = &mut doc["unit"]["functions"][1];
     let mut hit = node("hit", "operator", NUMBER, &["left", "right"]);

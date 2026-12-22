@@ -147,12 +147,11 @@ fn branch(present: bool, compare: &str, other: &str) -> Value {
     doc
 }
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-    let parsed: Document = serde_json::from_value(doc).unwrap();
+fn constructors(enabled: bool) -> PureExpressions {
     let mut base = profile();
     base.operators.extend(["and".to_owned(), "eq".to_owned()]);
     base.types.insert("example:bool".to_owned());
-    let contract = PureExpressions {
+    PureExpressions {
         local_bindings: true,
         ordered_patterns: true,
         constructors: enabled.then(|| SumConstructors {
@@ -162,7 +161,12 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             single_payload: ["example:optional".to_owned()].into(),
         }),
         ..base
-    };
+    }
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    let contract = constructors(enabled);
     with_facts(&parsed, "top", |facts| {
         let wanted = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &contract), wanted);
@@ -317,4 +321,53 @@ fn a_constructor_without_a_payload_cannot_match_its_own_payload_pattern() {
     let sum = types.iter_mut().find(|t| t["id"] == "sum").unwrap();
     sum["definition"] = json!("missing");
     check(doc, true, None);
+}
+
+fn with_evaluator(
+    doc: Value,
+    contract: PureExpressions,
+    test: impl FnOnce(&mut super::Evaluator<'_, '_, '_>),
+) {
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    with_facts(&parsed, "top", |facts| {
+        test(&mut super::Evaluator {
+            facts,
+            profile: &contract,
+            locals: Default::default(),
+            parameters: Default::default(),
+        });
+    });
+}
+
+#[test]
+fn a_variant_reference_alone_does_not_make_a_unit_pattern() {
+    with_evaluator(unit_match("make.a"), constructors(true), |eval| {
+        let pattern = eval.facts.body.node("first").unwrap();
+        assert_eq!(eval.unit_variant(pattern, pattern.kind), Some("a"));
+        let mut literal = pattern.clone();
+        literal.kind = super::NodeKind::PatternLiteral;
+        assert_eq!(eval.unit_variant(&literal, literal.kind), None);
+    });
+}
+
+#[test]
+fn a_payload_call_needs_one_argument_after_the_constructor() {
+    with_evaluator(branch(true, "1", "true"), constructors(true), |eval| {
+        let call = eval.facts.body.node("input").unwrap();
+        let sum = eval.facts.ty(call).unwrap();
+        let (constructor, argument) = eval.payload_argument(call, sum).unwrap();
+        assert_eq!(constructor.id, "make.a");
+        assert_eq!(argument.id, "argument");
+
+        let mut missing = call.clone();
+        missing.children.pop();
+        assert!(eval.payload_argument(&missing, sum).is_none());
+        let mut extra = call.clone();
+        extra.children.push("expected".into());
+        assert!(eval.payload_argument(&extra, sum).is_none());
+    });
+}
+
+pub(super) fn with_pair(test: impl FnOnce(&mut super::Evaluator<'_, '_, '_>)) {
+    with_evaluator(nested::bindings(true), nested::contract(true), test);
 }

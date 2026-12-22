@@ -173,3 +173,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(matched)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::with_pair;
+    use super::Scalar;
+
+    #[test]
+    fn an_incomplete_payload_cannot_publish_even_its_first_binding() {
+        with_pair(|eval| {
+            let pattern = eval.facts.body.node("pair.pattern").unwrap();
+            let input = eval.facts.body.node("payload").unwrap();
+            let values = [Scalar::Int(1), Scalar::Int(4)];
+            assert_eq!(eval.nested_fields(pattern, input, &values[..1]), None);
+            assert!(eval.locals.is_empty());
+            assert_eq!(eval.nested_fields(pattern, input, &values), Some(true));
+            assert!(matches!(eval.locals.get("a"), Some(Scalar::Int(1))));
+            assert!(matches!(eval.locals.get("b"), Some(Scalar::Int(4))));
+        });
+    }
+}

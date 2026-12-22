@@ -113,3 +113,20 @@ impl Evaluator<'_, '_, '_> {
         self.bind_sites(&[part], None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tests::with_tagged_sum;
+
+    #[test]
+    fn distinct_tags_need_their_declared_sum_owner() {
+        with_tagged_sum(|eval| {
+            let mut sum = eval.facts.type_of("group").unwrap().clone();
+            assert_eq!(eval.payload_tags(&sum), Some(()));
+            for owner in ["other", "unknown"] {
+                sum.definition = Some(owner.into());
+                assert_eq!(eval.payload_tags(&sum), None);
+            }
+        });
+    }
+}

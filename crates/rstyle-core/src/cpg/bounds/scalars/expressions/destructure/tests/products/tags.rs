@@ -43,7 +43,7 @@ fn patterns(body: &mut Value, first: &str) {
     ]);
 }
 
-fn example(first: &str, modifiers: Value) -> Value {
+pub(in super::super) fn example(first: &str, modifiers: Value) -> Value {
     let mut doc = comparison("product");
     let unit = &mut doc["unit"];
     definitions(unit);

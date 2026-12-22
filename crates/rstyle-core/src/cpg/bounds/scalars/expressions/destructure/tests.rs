@@ -12,10 +12,10 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     examine(doc, enabled, false, expected);
 }
 
-fn examine(doc: Value, enabled: bool, tags: bool, expected: Option<i32>) {
+fn fields(enabled: bool, tags: bool) -> PureExpressions {
     let mut base = profile();
     base.operators.insert("sub".into());
-    let contract = PureExpressions {
+    PureExpressions {
         local_bindings: true,
         ordered_patterns: true,
         tuple_patterns: true,
@@ -41,7 +41,24 @@ fn examine(doc: Value, enabled: bool, tags: bool, expected: Option<i32>) {
             single_payload: Default::default(),
         }),
         ..base
-    };
+    }
+}
+
+pub(super) fn with_tagged_sum(test: impl FnOnce(&super::Evaluator<'_, '_, '_>)) {
+    let doc = products::tags::example("build", json!([]));
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    with_facts(&parsed, "top", |facts| {
+        test(&super::Evaluator {
+            facts,
+            profile: &fields(true, true),
+            locals: Default::default(),
+            parameters: Default::default(),
+        });
+    });
+}
+
+fn examine(doc: Value, enabled: bool, tags: bool, expected: Option<i32>) {
+    let contract = fields(enabled, tags);
     let parsed: Document = serde_json::from_value(doc).unwrap();
     with_facts(&parsed, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
