@@ -54,6 +54,36 @@ impl Drop for Other { fn drop(&mut self) {} }
 pub fn mixed(_a: Mark, _b: Other) {}
 pub fn fake() -> Mark { Mark(1) }
 pub fn indirect(_a: Mark) { let _x = fake(); }
+use crate::Mark as Tag;
+const MAKER: fn(u16) -> Mark = Mark;
+fn factory(value: u16) -> Mark { Mark(value) }
+pub fn renamed(_a: Mark) {
+    { let _first = Mark(1); };
+    let _last = crate::Tag(2);
+}
+pub fn pointer(_a: Mark) {
+    { let _first = Mark(1); };
+    let _last = MAKER(2);
+}
+pub fn wrapped(_a: Mark) {
+    { let _first = Mark(1); };
+    let _last = { Mark }(2);
+}
+pub fn ordinary(_a: Mark) {
+    { let _first = Mark(1); };
+    let _last = factory(2);
+}
+pub fn imported(_a: Mark) {
+    { let _first = Mark(1); };
+    use crate::Mark as Local;
+    let _last = Local(2);
+}
+pub enum Choice { Number(u16) }
+impl Drop for Choice { fn drop(&mut self) {} }
+pub fn variant(_a: Choice) {}
+pub struct Packet<T>(pub T);
+impl<T> Drop for Packet<T> { fn drop(&mut self) {} }
+pub fn specialized(_a: Packet<u16>) {}
 "#;
 
 fn find<'a>(list: &'a Value, field: &str, id: &Value) -> &'a Value {
@@ -152,6 +182,34 @@ fn order<'a>(unit: &Value, body: &'a Value, returning: bool) -> Vec<&'a str> {
     ordered
 }
 
+fn constructor_paths(unit: &Value, documents: &[Value]) {
+    let renamed = function(documents, "renamed");
+    assert_eq!(order(unit, renamed, false), ["_first", "_last", "_a"]);
+    let nodes = &renamed["nodes"];
+    let root = find(nodes, "id", &renamed["root"]);
+    let first = find(nodes, "id", &root["children"][0]);
+    let block = find(nodes, "id", &first["children"][0]);
+    assert_eq!(block["kind"], "block");
+    let close = find(nodes, "id", &block["children"][1]);
+    let call = find(nodes, "id", &close["children"][0]);
+    assert_eq!(call["provenance"]["call_site"], block["span"]);
+    assert_eq!(owner(unit, renamed, call), "_first");
+
+    // Each rejected suffix follows a completed inner scope. Even that
+    // earlier owner must be left untouched if the whole plan cannot be proved.
+    for name in ["pointer", "wrapped", "ordinary", "imported"] {
+        let body = function(documents, name);
+        let root = body["root"].as_str().unwrap();
+        let scopes = &body["extensions"]["rust:node-observations"][root]["drop_scopes"];
+        let bindings = scopes["bindings"].as_object().unwrap();
+        assert_eq!(bindings.len(), 3, "{name}");
+        assert!(bindings.values().all(Value::is_number), "{name}");
+        let nodes = body["nodes"].as_array().unwrap();
+        let calls = nodes.iter().filter(|n| n["kind"] == "call");
+        assert_eq!(calls.count(), 2, "{name}");
+    }
+}
+
 fn excluded(documents: &[Value]) {
     let skipped = [
         "temporary",
@@ -173,6 +231,12 @@ fn excluded(documents: &[Value]) {
         "generic",
         "unsafe_body",
         "after_return",
+        "variant",
+        "specialized",
+        "pointer",
+        "wrapped",
+        "ordinary",
+        "imported",
         "unit_expr",
     ];
     for name in skipped {
@@ -210,6 +274,7 @@ fn scope_calls_match_each_live_receiver_and_normal_or_return_exit() {
         let deep = order(unit, function(&documents, "deep"), true);
         assert_eq!(deep, ["_z", "_y", "_x", "_a"]);
         shadowed(unit, function(&documents, "shadow"));
+        constructor_paths(unit, &documents);
         excluded(&documents);
     }
 }

@@ -34,6 +34,8 @@ fn outcomes(value: Value) -> Option<Vec<Outcome>> {
 fn declaration_and_read_must_describe_one_operation() {
     for (path, change) in [
         ("/unit/definitions/1/owner", json!("caller")),
+        ("/unit/definitions/1/compilation", Value::Null),
+        ("/unit/definitions/1/compilation", json!("foreign")),
         ("/unit/definitions/1/callable/owner_type", json!("signed")),
         (
             "/unit/definitions/1/callable/receiver",

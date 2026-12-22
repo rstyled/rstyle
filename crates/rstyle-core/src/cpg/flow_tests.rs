@@ -1045,6 +1045,42 @@ mod return_values {
     }
 
     #[test]
+    fn a_scope_call_before_the_operand_is_not_a_trailing_cleanup() {
+        let mut f = return_with_cleanup();
+        assert_eq!(results(&f).len(), 1);
+
+        // Both nodes still dominate the return. Only their order changed.
+        f.cfg = returning(&[
+            (ENTRY, "callee", "normal"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ])
+        .cfg;
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn a_detached_cycle_cannot_establish_a_source_free_cleanup() {
+        fn has_source(f: &Function) -> Result<bool, String> {
+            let body = crate::cpg::tree::Body::new(f)?;
+            body.has_source(body.node("cleanup")?)
+        }
+
+        let mut f = return_with_cleanup();
+        assert_eq!(has_source(&f), Ok(false));
+
+        // A stale pair of wrappers can point to each other while each still
+        // has just one parent. Reject the cycle instead of walking forever.
+        node(&mut f, "ret").children.truncate(1);
+        let wrapper = node(&mut f, "callee");
+        wrapper.kind = NodeKind::Block;
+        wrapper.children.push("cleanup".into());
+        assert!(has_source(&f).is_err());
+    }
+
+    #[test]
     fn a_scope_call_must_run_on_every_path_to_the_return() {
         let mut bypass = return_with_cleanup();
         bypass.cfg = returning(&[

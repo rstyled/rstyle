@@ -117,6 +117,19 @@ fn integer_width_substitution_stops_at_the_right_indirection() {
 }
 
 #[test]
+fn a_matched_pointer_cannot_certify_a_reader_with_a_second_request() {
+    let mut data = pointees("signed", "unsigned");
+    assert_eq!(outcome(data.clone()), Some(Outcome::Matched));
+
+    // Keep the same caller and first request, but add the sample's second read.
+    let reader = &mut data["unit"]["functions"][0];
+    *reader = sample()["unit"]["functions"][0].clone();
+    request(reader, "requested");
+    let doc = serde_json::from_value(data).unwrap();
+    assert!(inspect_with_profile(&doc, &profile()).is_none());
+}
+
+#[test]
 fn pointers_cannot_substitute_for_integer_values_in_either_direction() {
     for (a, b) in [("wide", "ptr"), ("ptr", "wide")] {
         let mut d = pair(a, b);
@@ -238,6 +251,29 @@ fn a_reference_in_a_product_must_preserve_mode_and_element_identity() {
     assert_eq!(outcome(d.clone()), Some(Outcome::Matched));
     d["unit"]["types"][14]["mode"] = json!("exclusive");
     assert_eq!(outcome(d), Some(Outcome::Incompatible));
+}
+
+#[test]
+fn matching_products_require_one_reference_and_no_conflicting_type_evidence() {
+    let pair = reference_pair("first", "first");
+    assert_eq!(outcome(pair.clone()), Some(Outcome::Matched));
+    for (field, value) in [
+        ("items", json!([])),
+        ("items", json!(["left", "right"])),
+        ("normalized", json!("second")),
+        ("target", json!("left")),
+        ("mode", json!("shared")),
+    ] {
+        let mut data = pair.clone();
+        let product = data["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|ty| ty["id"] == "first")
+            .unwrap();
+        product[field] = value;
+        assert_eq!(outcome(data), None, "{field}");
+    }
 }
 
 #[test]
