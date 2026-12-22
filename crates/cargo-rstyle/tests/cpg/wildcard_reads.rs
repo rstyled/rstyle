@@ -99,6 +99,10 @@ pub fn array(x: [u8; 2]) { let f = || { let [_, _] = x; }; f(); }
 pub fn array_rest(x: [u8; 2]) { let f = || { let [..] = x; }; f(); }
 pub fn slice_rest(x: &[u8]) { let f = || { let [..] = *x; }; f(); }
 pub fn element(x: [u8; 2]) { let f = || { let [y, _] = x; }; f(); }
+pub fn borrowed_element(x: &[u8; 2]) -> u8 {
+    let f = || { let [first, ..] = x; *first };
+    f()
+}
 pub fn length(x: &[u8]) { let f = || { if let [_, ..] = *x {} }; f(); }
 pub fn variant(x: Option<u8>) { let f = || { if let Some(_) = x {} }; f(); }
 pub fn empty_variant(x: Result<u8, core::convert::Infallible>) {
@@ -163,6 +167,9 @@ fn ignored_upvar_patterns_do_not_read_their_parameter() {
             assert_eq!(capture_count(body), 1, "{name}");
             assert_eq!(reads(body), [true, true], "{name}");
         }
+        let adjusted = function(&documents, "borrowed_element");
+        assert_eq!(capture_count(adjusted), 1);
+        assert_eq!(reads(adjusted), [true, true, true]);
         assert_eq!(reads(function(&documents, "dead_binding")), [true, true]);
     }
 }

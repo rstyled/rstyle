@@ -5,6 +5,7 @@ use super::{Value, captured_and_emitted, function, one_crate, parsed};
 
 const CASES: &str = r#"
 pub const fn metadata() -> usize { (&[1u8; 7] as *const [u8] as *const [u32]).len() }
+pub fn address(p: *const u32) -> usize { p.addr() }
 pub fn mutable(p: *mut [u32]) -> usize { p.len() }
 pub fn ordinary(s: &[u32]) -> usize { s.len() }
 pub fn different(p: *const [u32]) -> bool { p.is_empty() }
@@ -42,7 +43,8 @@ fn only_the_standard_const_slice_pointer_length_gets_the_metadata_key() {
         assert_eq!(definition["standard"], true);
         assert_eq!(definition["operation"], expected);
         assert_eq!(callee(&docs, "ordinary")["operation"], "rust:slice.len");
-        for other in ["mutable", "different", "local", "via_trait"] {
+        assert_eq!(callee(&docs, "address")["standard"], true);
+        for other in ["address", "mutable", "different", "local", "via_trait"] {
             assert_ne!(callee(&docs, other)["operation"], expected, "{other}");
         }
     }
