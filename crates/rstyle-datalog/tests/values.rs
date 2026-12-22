@@ -413,3 +413,62 @@ fn absent_operands_do_not_add_spurious_steps() {
     );
     assert_eq!(rows, json!([["f93aa5c9d.n5", "f93aa5c9d.n6", "deref"]]));
 }
+
+fn scope_node(node: &mut Node) {
+    node.synthetic = true;
+    node.provenance.origin = rstyle_core::cpg::model::Origin::Desugaring;
+    node.provenance.construct = Some("scope".into());
+}
+
+#[test]
+fn a_scope_call_only_supplies_a_value_when_it_wraps_an_operand() {
+    let query = "value_return($fn, Entry, Node)";
+    let bare = adapted(
+        "WithClosure",
+        |f| {
+            scope_node(node(f, "f43aa7fb8.n0"));
+            scope_node(node(f, "f43aa7fb8.n1"));
+        },
+        query,
+    );
+    assert_eq!(bare, json!([]));
+    let wrapped = adapted(
+        "WithClosure",
+        |f| scope_node(node(f, "f43aa7fb8.n1")),
+        query,
+    );
+    assert_eq!(wrapped, json!([["f43aa7fb8.n5.entry", "f43aa7fb8.n1"]]));
+}
+
+fn append_scope_call(f: &mut Function, sites: [&str; 3]) {
+    let [head, call, ret] = sites;
+    let mut callee = node(f, head).clone();
+    callee.id = "cleanup.callee".into();
+    scope_node(&mut callee);
+    let mut cleanup = node(f, call).clone();
+    cleanup.id = "cleanup".into();
+    cleanup.children = vec![callee.id.clone()];
+    scope_node(&mut cleanup);
+    node(f, ret).children.push(cleanup.id.clone());
+    f.nodes.extend([callee, cleanup]);
+}
+
+#[test]
+fn cleanup_on_a_bare_return_preserves_its_read_of_a_named_result() {
+    let rows = adapted(
+        "Named",
+        |f| append_scope_call(f, ["f8c2eba5c.n0", "f8c2eba5c.n1", "f8c2eba5c.n5"]),
+        "value_return($fn, Entry, Node)",
+    );
+    assert_eq!(rows, json!([["f8c2eba5c.entry", "f8c2eba5c.n5"]]));
+}
+
+#[test]
+fn trailing_scope_calls_do_not_replace_explicit_operands() {
+    let rows = adapted(
+        "WithClosure",
+        |f| append_scope_call(f, ["f43aa7fb8.n0", "f43aa7fb8.n1", "f43aa7fb8.n2"]),
+        "value_return($fn, Entry, Node)",
+    );
+    assert_eq!(rows, json!([["f43aa7fb8.n5.entry", "f43aa7fb8.n1"]]));
+}
