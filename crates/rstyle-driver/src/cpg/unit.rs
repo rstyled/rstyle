@@ -2,6 +2,7 @@
 //! interned as functions reference them.
 
 mod discriminants;
+mod function_pointers;
 
 use crate::ids;
 use rustc_hir::def::DefKind;
@@ -574,23 +575,30 @@ impl<'tcx> Unit<'tcx> {
 
     /// The type ID of `ty`, recording a structured type on first use.
     pub fn ty(&mut self, ty: Ty<'tcx>) -> String {
-        let spelling = ty.to_string();
-        let id = type_id(self.tcx, &spelling, ty);
-        if !self.types.contains_key(&id) {
-            self.types.insert(id.clone(), json!({}));
-            // One spelling reaches here with its lifetimes bound by a signature in one function
-            // and free or erased in another, and its record must not depend on which came
-            // first. No record reads a lifetime, only whether there are lifetime arguments.
-            let erased = ty::fold_regions(self.tcx, ty, |_, _| self.tcx.lifetimes.re_erased);
-            let mut record = self.type_record(erased);
-            record["id"] = json!(id);
-            record["spelling"] = json!(spelling);
-            if let Some(key) = super::sysroot::type_key(self.tcx, ty) {
-                record["key"] = json!(format!("rust:{key}"));
-            }
-            self.types.insert(id.clone(), record);
+        let id = type_id(self.tcx, &ty.to_string(), ty);
+        let class = function_pointers::key(self.tcx, ty);
+        if let Some(previous) = self.types.get_mut(&id) {
+            function_pointers::retain(previous, class);
+        } else {
+            self.record_type(&id, ty, class);
         }
         id
+    }
+
+    fn record_type(&mut self, id: &str, ty: Ty<'tcx>, class: Option<&str>) {
+        self.types.insert(id.to_owned(), json!({}));
+        // One spelling reaches here with its lifetimes bound by a signature in one function
+        // and free or erased in another, and its record must not depend on which came
+        // first. A function pointer's own quantified input survives this fold.
+        let erased = ty::fold_regions(self.tcx, ty, |_, _| self.tcx.lifetimes.re_erased);
+        let mut record = self.type_record(erased);
+        record["id"] = json!(id);
+        record["spelling"] = json!(ty.to_string());
+        let named = super::sysroot::type_key(self.tcx, ty).map(|key| format!("rust:{key}"));
+        if let Some(key) = named.or_else(|| class.map(str::to_owned)) {
+            record["key"] = json!(key);
+        }
+        self.types.insert(id.to_owned(), record);
     }
 
     /// IDs of the records `intern` makes for the items, in order.

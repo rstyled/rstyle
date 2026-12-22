@@ -222,6 +222,23 @@ modifiers = ["rust:fieldless-variants", "rust:unit-or-record-variant"]
 "rust:i16" = { kind = "integer", bits = 16, signed = true }
 "rust:u16" = { kind = "integer", bits = 16, signed = false }
 
+# `next_arg` accepts a pointer only when the pointed-to types are compatible, and
+# distinct function types are not. A function type whose input holds for every
+# lifetime differs from one whose input has a fixed lifetime, so each class agrees
+# with itself alone. The compiler erases a fixed lifetime in a body, never a
+# quantified one. No key authorizes a callback or a read from the stream.
+[pure_expressions.argument_reads.pointers.functions."rust:const_ptr_fn_shared_unit_free"]
+parameters = [{ kind = "reference", mode = "shared", target = { kind = "unit" } }]
+result = { kind = "unit" }
+readable_as = ["rust:const_ptr_fn_shared_unit_free"]
+erased_in_bodies = true
+
+[pure_expressions.argument_reads.pointers.functions."rust:const_ptr_fn_shared_unit_bound"]
+parameters = [{ kind = "reference", mode = "shared", target = { kind = "unit" } }]
+result = { kind = "unit" }
+readable_as = ["rust:const_ptr_fn_shared_unit_bound"]
+erased_in_bodies = false
+
 # A direct transmute preserves all bits. Only initialized unsigned words
 # of the same width are sources here. Restrict bool and char to valid encodings.
 [pure_expressions.reinterpretation]

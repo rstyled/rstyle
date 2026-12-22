@@ -173,7 +173,13 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
                 r.call, r.position, r.reader, r.read, r.outcome
             )
         });
-    exact.chain(checks).chain(reads)
+    let pair = record.argument_type_pair.iter().map(move |p| {
+        format!(
+            "{name}  {}  operand {} and request {} {}  type compatibility {:?}",
+            p.call, p.operand, p.body, p.request_site, p.compatibility
+        )
+    });
+    exact.chain(checks).chain(reads).chain(pair)
 }
 
 fn value_row(record: &Record) -> serde_json::Value {
@@ -186,6 +192,9 @@ fn value_row(record: &Record) -> serde_json::Value {
     }
     if let Some(reads) = &record.argument_reads {
         row["argument_reads"] = json!(reads);
+    }
+    if let Some(pair) = &record.argument_type_pair {
+        row["argument_type_pair"] = json!(pair);
     }
     row
 }

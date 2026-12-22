@@ -518,6 +518,7 @@ mod exceptions;
 mod extensions;
 mod facts;
 mod flow;
+mod function_pointer_keys;
 mod guards;
 mod ids;
 mod intervals;
