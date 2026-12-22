@@ -915,3 +915,22 @@ fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
     assert_ne!(caller_key(&before, basic), caller_key(&unsupported, basic));
     assert_eq!(caller_key(&before, basic), caller_key(&after, basic));
 }
+
+#[test]
+fn values_keys_keep_the_producer_revision_and_target_even_under_one_profile() {
+    let [before, _] = callee_edit();
+    let demand = Demand {
+        values: true,
+        ..Default::default()
+    };
+    let original = caller_key(&before, demand);
+    let mut revised = before.clone();
+    revised.producer.revision = Some("different".into());
+    assert_ne!(original, caller_key(&revised, demand));
+    let mut retargeted = before.clone();
+    retargeted.unit.as_mut().unwrap().target.triple = "another".into();
+    assert_ne!(original, caller_key(&retargeted, demand));
+    let mut toolchain = before;
+    toolchain.unit.as_mut().unwrap().toolchain.commit = Some("changed".into());
+    assert_ne!(original, caller_key(&toolchain, demand));
+}

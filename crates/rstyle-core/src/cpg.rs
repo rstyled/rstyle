@@ -8,6 +8,7 @@
 #[path = "../../../tests/frontends/captures.rs"]
 pub(crate) mod test_captures;
 
+pub mod argument_reads;
 pub mod bounds;
 mod comments;
 pub mod defects;

@@ -142,7 +142,7 @@ impl FunctionFacts {
         } = demand;
         let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
         if values {
-            asked.push_str(" values=true");
+            asked.push_str(" values=true argument-reads=1");
         }
         FunctionFacts {
             root: root.to_path_buf(),
@@ -760,26 +760,7 @@ impl<'a> Keys<'a> {
             unit.files.iter().map(Said::of).collect::<Vec<_>>(),
         );
         shared.write(&tables).expect("a unit's tables serialize");
-        // A callee can change a caller's exact values, bounds or exit paths.
-        // Fingerprint bodies once for the analyses which can cross a call boundary.
-        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
-        let profiles = contracts.profiles(&unit.language.name, &document.producer);
-        let values = demand.bounds || demand.values;
-        let pure = profiles.pure_expressions.filter(|_| values);
-        if pure.is_some_and(|p| p.named_constants) {
-            shared
-                .write(&unit.values)
-                .expect("declaration values serialize");
-        }
-        let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
-        if invokes
-            || (values && profiles.scalar.is_some())
-            || (demand.flow && profiles.flow.is_some())
-        {
-            shared
-                .write(&functions)
-                .expect("the unit's functions serialize");
-        }
+        shared.dependencies(document, unit, demand);
         Keys {
             shared: shared.0.finalize().into(),
             definitions,
@@ -936,6 +917,35 @@ impl<'a> Said<'a> {
 struct Hashing(Sha256);
 
 impl Hashing {
+    /// A callee can change a caller's exact values, bounds or exit paths.
+    /// Fingerprint bodies once for the analyses which can cross a call boundary.
+    fn dependencies(&mut self, document: &Document, unit: &Unit, demand: Demand) {
+        let functions = unit.functions.as_deref().unwrap_or_default();
+        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+        let profiles = contracts.profiles(&unit.language.name, &document.producer);
+        let values = demand.bounds || demand.values;
+        let pure = profiles.pure_expressions.filter(|_| values);
+        if pure.is_some_and(|p| p.named_constants) {
+            self.write(&unit.values)
+                .expect("declaration values serialize");
+        }
+        let arguments = pure
+            .filter(|_| demand.values)
+            .and_then(|p| p.argument_reads.as_ref());
+        if let Some(contract) = arguments {
+            self.write(contract).expect("argument profiles serialize");
+        }
+        let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
+        if invokes
+            || arguments.is_some()
+            || (values && profiles.scalar.is_some())
+            || (demand.flow && profiles.flow.is_some())
+        {
+            self.write(&functions)
+                .expect("the unit's functions serialize");
+        }
+    }
+
     fn for_scope(scope: &str, document: &Document) -> Self {
         let mut shared = Self::default();
         shared.0.update(scope.as_bytes());

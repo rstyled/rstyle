@@ -4,6 +4,7 @@
 //! type runs, is its author's but wasn't written as a function: it has facts and a graph,
 //! and no rule reads them.
 
+use super::argument_reads::Query;
 use super::defects::{self, Examined};
 use super::flow::Derived;
 use super::model::{
@@ -108,6 +109,9 @@ pub struct Record {
     /// Value-domain checks at recognized operations, conditional on their evaluation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub representations: BTreeMap<String, super::bounds::Representation>,
+    /// Ordered argument checks for a single direct invocation. No execution is implied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_reads: Option<Box<[super::argument_reads::Read]>>,
     pub flow: Option<Derived>,
     /// With flow: where the error it returns can come from, when it returns one.
     pub failures: Option<Vec<super::failures::Failure>>,
@@ -265,6 +269,10 @@ pub(super) fn read_some(
     let functions = unit.functions.as_deref().unwrap_or_default();
     let places: Vec<usize> = (0..functions.len()).filter(|at| wanted(*at)).collect();
     let mut bounds = bounds_of(document, demand, (wanted, places.len()))?;
+    let mut arguments = demand
+        .values
+        .then(|| Query::new(document, &tables))
+        .flatten();
 
     let records = places
         .iter()
@@ -274,13 +282,10 @@ pub(super) fn read_some(
             let definition = tables.definition(&function.definition)?;
             let identity = definition.stable_identity.clone();
             let facts = measured.remove(&identity);
-            let compilation = definition
-                .compilation
-                .clone()
-                .unwrap_or_else(|| unit.id.clone());
+            let compilation = definition.compilation.as_ref().unwrap_or(&unit.id);
             record(
                 function,
-                (identity, compilation),
+                (identity, compilation.clone()),
                 (
                     facts,
                     bounds,
@@ -290,6 +295,7 @@ pub(super) fn read_some(
                 (&tables, &sources),
             )
             .map(|record| Record {
+                argument_reads: arguments.as_mut().and_then(|query| query.inspect(function)),
                 test: sources.marks(located(function)).test,
                 syntax_gap: super::flow::syntax_gap(&document.coverage, function),
                 ..with_requested_facts(record, (unit, function), demand, (&tables, &sources))
@@ -493,6 +499,7 @@ fn record(
         defects,
         exact_values: None,
         representations: BTreeMap::new(),
+        argument_reads: None,
         test: false,
         syntax_gap: None,
         wording: tables.wording(),

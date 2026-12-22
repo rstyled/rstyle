@@ -6,6 +6,7 @@
 //! The same files declare each operation's iteration and extent roles, so a frontend
 //! recognizes traversals by key instead of carrying its own method tables.
 mod allocation;
+mod argument_reads;
 mod call_roles;
 mod communication_roles;
 mod extension;
@@ -20,6 +21,8 @@ mod scalar_rules;
 mod state;
 
 pub use allocation::{Allocation, Storage};
+pub use argument_reads::ArgumentReads;
+pub(crate) use argument_reads::ArgumentScalar;
 pub use call_roles::{CallRoles, CallRule};
 pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
@@ -281,6 +284,8 @@ pub struct PureExpressions {
     pub local_bindings: bool,
     /// Separately opt in to flow evidence for direct by-value locals.
     pub local_initialization: Option<LocalInitialization>,
+    /// Optional conditional reads of a directly passed scalar argument tail.
+    pub argument_reads: Option<ArgumentReads>,
     /// Immutable locals retain all primitive fields of a disjoint record.
     #[serde(default)]
     pub record_locals: bool,
@@ -671,6 +676,11 @@ impl Contracts {
         {
             local.validate(profile)?;
         }
+        if let Some(profile) = pure
+            && let Some(reads) = &profile.argument_reads
+        {
+            reads.validate(profile, ns)?;
+        }
         declare_profile(&mut self.pure_expressions, role, pure)
     }
 
@@ -896,13 +906,16 @@ mod tests {
                 .find(|text| text.contains(&format!("[{role}]")))
                 .unwrap();
             let mut data: toml::Table = toml::from_str(profiles).unwrap();
+            // Move qualified keys together with the profile into the test namespace.
+            let prefix = format!("{}:", data["namespace"].as_str().unwrap());
             let profile = file(
                 &toml::to_string(&toml::Table::from_iter([(
                     role.to_owned(),
                     data.remove(role).unwrap(),
                 )]))
                 .unwrap(),
-            );
+            )
+            .replace(&prefix, "t:");
             assert!(!Contracts::parse_all(&[&profile]).unwrap().is_empty());
             let error = Contracts::parse_all(&[&profile, &profile]).unwrap_err();
             assert_eq!(error, format!("Duplicate {role} semantics for t"));
