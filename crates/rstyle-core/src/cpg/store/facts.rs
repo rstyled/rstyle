@@ -140,7 +140,7 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     } = demand;
     let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
     if values {
-        asked.push_str(" values=true argument-reads=1 interval-membership=1");
+        asked.push_str(" values=true argument-reads=1 argument-type-pair=1 interval-membership=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }

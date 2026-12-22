@@ -1,5 +1,7 @@
 use super::{Contracts, Outcome, PROFILE, Value, inspect_with_profile, json, outcomes, sample};
 
+mod pairs;
+
 fn profile() -> String {
     PROFILE.replacen(
         r#""sample:float"]"#,

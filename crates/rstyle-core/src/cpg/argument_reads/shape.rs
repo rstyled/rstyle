@@ -9,6 +9,8 @@ use crate::cpg::tree::{Body, Tables};
 use std::collections::BTreeMap;
 use std::slice;
 
+mod pairs;
+
 // The reviewed grammar admits one fixed parameter and up to two extras or reads.
 const LIMIT: usize = 2;
 
@@ -18,6 +20,19 @@ pub(super) struct Frame<'q, 'a> {
     pub callee: &'a str,
     pub extras: Vec<Argument<'a>>,
     pub requests: &'q [(&'a Node, Domain<'a>)],
+}
+
+struct Invocation<'s, 'a> {
+    definition: &'a Definition,
+    callee: &'a Function,
+    call: &'a Node,
+    arguments: &'s [&'a Node],
+}
+
+struct Method<'a> {
+    definition: &'a str,
+    library: &'a str,
+    may_call_back: bool,
 }
 
 struct Site<'t, 'a> {
@@ -134,7 +149,7 @@ fn wraps(parent: &Node, child: &Node, kind: NodeKind) -> bool {
         && parent.adjustments.is_none()
 }
 
-fn dynamic<'a>(body: &Body<'a>, n: &Node) -> Option<&'a Symbol> {
+fn dynamic<'a>(body: &Body<'a>, n: &Node) -> Option<(&'a Parameter, &'a Symbol)> {
     let [p] = body.function.signature.parameters.as_slice() else {
         return None;
     };
@@ -151,7 +166,7 @@ fn dynamic<'a>(body: &Body<'a>, n: &Node) -> Option<&'a Symbol> {
         && access.node == n.id
         && access.symbol == s.id
         && access.mode == AccessMode::Read)
-        .then_some(s)
+        .then_some((p, s))
 }
 
 /// Every caller binding must account for exactly one operand use.
@@ -182,9 +197,9 @@ impl<'a> Site<'_, 'a> {
             let domain = self.contract.domain(self.tables, ty)?;
             let integer = match (node.kind, domain) {
                 (NodeKind::Identifier, _) => {
-                    let symbol = dynamic(body, node)?;
+                    let binding = dynamic(body, node)?;
                     self.contract
-                        .parameter_type(self.tables, &f.signature, symbol)?;
+                        .parameter_type(self.tables, &f.signature, binding)?;
                     variables += 1;
                     None
                 }
@@ -259,46 +274,34 @@ impl<'a> Site<'_, 'a> {
         let symbol = self.stream_binding(def, body)?;
         let order = ordered(body, self.contract)?;
         let (root, steps) = order.split_last()?;
-        let (requests, remainder) = steps.as_chunks::<5>();
-        let count = root.children.len();
-        if root.kind != NodeKind::Block
-            || root.ty.as_ref()? != &f.signature.result
-            || root.adjustments.is_some()
-            || !(1..=LIMIT).contains(&count)
-            || !remainder.is_empty()
-            || requests.len() != count
-            || f.places.len() != count
-            || f.accesses.len() != count
-            || f.refs.len() != 2 * count
-        {
-            return None;
-        }
-        let mut reads = Vec::with_capacity(count);
+        let requests = request_steps(f, root, steps)?;
+        let mut reads = Vec::with_capacity(requests.len());
         let mut operation = None;
         for (i, step) in requests.iter().enumerate() {
             let (recv, call) = discarded_read(step, &root.children[i])?;
             exclusive(body, i, recv, symbol)?;
             let method = self.method(body, recv, call)?;
-            if operation.replace(method).is_some_and(|id| id != method) {
+            if operation.replace(method).is_some_and(|old| old != method) {
                 return None;
             }
             let requested = self.contract.domain(self.tables, call.ty.as_deref()?)?;
             reads.push((call, requested));
         }
-        let library = self
-            .tables
-            .definition(operation?)
-            .ok()?
-            .compilation
-            .as_deref()?;
+        let (_, library) = operation?;
         Some(Requests { library, reads })
     }
 
-    fn method(&self, body: &Body<'_>, recv: &Node, call: &Node) -> Option<&'a str> {
+    fn method(&self, body: &Body<'_>, recv: &Node, call: &Node) -> Option<(&'a str, &'a str)> {
+        let method = self.resolved_method(body, recv, call)?;
+        (!method.may_call_back).then_some((method.definition, method.library))
+    }
+
+    fn resolved_method(&self, body: &Body<'_>, recv: &Node, call: &Node) -> Option<Method<'a>> {
         let method = body.reference(&call.id)?;
         let id = target(method, TargetKind::Definition, Some(Dispatch::Method))?;
         let def = self.tables.definition(id).ok()?;
-        self.contract
+        let library = self
+            .contract
             .declaration(self.tables, def, recv.ty.as_deref()?)?;
         let sig = method.signature.as_ref()?;
         let [Some(loan)] = sig.parameters.as_slice() else {
@@ -323,12 +326,37 @@ impl<'a> Site<'_, 'a> {
             && def.scope == Scope::Library
             && def.kind == DefinitionKind::Method
             && def.operation.as_ref()? == &self.contract.operation
-            && !callbacks.value
             && callbacks.runs.is_none()
             && sig.result == call.ty
             && method.instance_arguments.as_deref()? == slice::from_ref(call.ty.as_ref()?))
-        .then_some(def.id.as_str())
+        .then_some(Method {
+            definition: def.id.as_str(),
+            library,
+            may_call_back: callbacks.value,
+        })
     }
+}
+
+fn request_steps<'s, 'a>(
+    f: &Function,
+    root: &Node,
+    steps: &'s [&'a Node],
+) -> Option<&'s [[&'a Node; 5]]> {
+    let (requests, remainder) = steps.as_chunks::<5>();
+    let count = root.children.len();
+    if root.kind != NodeKind::Block
+        || root.ty.as_ref()? != &f.signature.result
+        || root.adjustments.is_some()
+        || !(1..=LIMIT).contains(&count)
+        || !remainder.is_empty()
+        || requests.len() != count
+        || f.places.len() != count
+        || f.accesses.len() != count
+        || f.refs.len() != 2 * count
+    {
+        return None;
+    }
+    Some(requests)
 }
 
 fn discarded_read<'a>(step: &[&'a Node; 5], child: &str) -> Option<(&'a Node, &'a Node)> {
@@ -405,6 +433,32 @@ impl<'a> Site<'_, 'a> {
         .then_some(local)
     }
 
+    fn invocation<'s>(&self, body: &Body<'a>, path: &'s [&'a Node]) -> Option<Invocation<'s, 'a>> {
+        let f = body.function;
+        let [name, args @ .., call, block, root] = path else {
+            return None;
+        };
+        let local = self.owner(f)?;
+        let def = self.destination(body, name, call)?;
+        let callee = self.tables.function(&def.id)?;
+        if !wraps(root, block, NodeKind::Block)
+            || !wraps(block, call, NodeKind::Block)
+            || root.ty.as_ref()? != &f.signature.result
+            || block.ty != call.ty
+            || root.ty != block.ty
+            || local.compilation.as_ref()? != def.compilation.as_ref()?
+            || f.id == callee.id
+        {
+            return None;
+        }
+        Some(Invocation {
+            definition: def,
+            callee,
+            call,
+            arguments: args,
+        })
+    }
+
     fn destination(&self, body: &Body<'_>, name: &Node, call: &Node) -> Option<&'a Definition> {
         let reference = body.reference(&call.id)?;
         let definition = target(reference, TargetKind::Definition, Some(Dispatch::Static))?;
@@ -466,23 +520,14 @@ impl<'a> Query<'_, 'a> {
         }
         let body = Body::new(f).ok()?;
         let path = ordered(&body, self.contract)?;
-        let [name, args @ .., call, block, root] = path.as_slice() else {
-            return None;
-        };
-        let local = site.owner(f)?;
-        let def = site.destination(&body, name, call)?;
-        let callee = tables.function(&def.id)?;
+        let invocation = site.invocation(&body, &path)?;
+        let Invocation {
+            definition: def,
+            callee,
+            call,
+            arguments: args,
+        } = invocation;
         let signature = def.callable.as_ref()?;
-        if !wraps(root, block, NodeKind::Block)
-            || !wraps(block, call, NodeKind::Block)
-            || root.ty.as_ref()? != &f.signature.result
-            || block.ty != call.ty
-            || root.ty != block.ty
-            || local.compilation.as_ref()? != def.compilation.as_ref()?
-            || f.id == callee.id
-        {
-            return None;
-        }
         let arguments = site.arguments(&body, call, args)?;
         if !bounded(callee) {
             return None;

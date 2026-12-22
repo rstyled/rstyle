@@ -23,7 +23,7 @@ mod state;
 
 pub use allocation::{Allocation, Storage};
 pub use argument_reads::ArgumentReads;
-pub(crate) use argument_reads::ArgumentScalar;
+pub(crate) use argument_reads::{ArgumentScalar, FunctionPointer, UnnamedType};
 pub use call_roles::{CallRoles, CallRule};
 pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use intervals::IntervalMembership;

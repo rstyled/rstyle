@@ -20,6 +20,10 @@ pub(super) fn primitive(t: &Type) -> bool {
 
 /// Shared negative evidence for primitive domains and closed pointer parts.
 pub(super) fn independent(t: &Type) -> bool {
+    no_components(t) && t.parameters.is_none() && t.result.is_none()
+}
+
+pub(super) fn no_components(t: &Type) -> bool {
     t.region.is_none()
         && t.fields.is_none()
         && t.variants.is_none()
@@ -28,8 +32,6 @@ pub(super) fn independent(t: &Type) -> bool {
         && t.key_type.is_none()
         && t.value_type.is_none()
         && t.environment.is_none()
-        && t.parameters.is_none()
-        && t.result.is_none()
         && t.length.is_none()
         && t.fixed.is_none()
         && t.bounds.is_none()
@@ -52,12 +54,14 @@ impl Contract {
 
     /// The declared and instantiated receivers may erase different regions.
     /// Compare their record definitions and keys, never printed type names.
-    pub(super) fn declaration(
+    /// Keep the defining library for subsequent argument checks.
+    pub(super) fn declaration<'a>(
         &self,
         tables: &Tables<'_>,
-        method: &Definition,
+        method: &'a Definition,
         receiver: &str,
-    ) -> Option<()> {
+    ) -> Option<&'a str> {
+        let library = method.compilation.as_deref()?;
         let stream = self.stream(tables, tables.ty(receiver).ok()?)?;
         let owner = tables.named_definition(method.owner.as_deref())?;
         let shape = method.callable.as_ref()?;
@@ -70,7 +74,7 @@ impl Contract {
             && method.modifiers == self.method_declaration
             && owner.scope == Scope::Library
             && owner.compilation == stream.compilation
-            && method.compilation == stream.compilation
+            && stream.compilation.as_deref() == Some(library)
             && method.implements.is_none()
             && shape.modifiers == self.method
             && !method.iteration
@@ -84,7 +88,7 @@ impl Contract {
             && result.kind == TypeKind::Parameter
             && result.index == Some(self.result_index)
             && result.normalized.is_none())
-        .then_some(())
+        .then_some(library)
     }
 }
 

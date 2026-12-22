@@ -5,6 +5,10 @@ use crate::cpg::model::TypeKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod functions;
+
+pub(crate) use functions::{FunctionPointer, UnnamedType};
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgumentReads {
@@ -36,6 +40,9 @@ pub(crate) struct ArgumentPointers {
     pub identity: String,
     pub modifiers: Vec<String>,
     pub narrow: BTreeMap<String, ArgumentScalar>,
+    /// Function pointers by key, for comparing types only.
+    #[serde(default)]
+    pub functions: BTreeMap<String, FunctionPointer>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -132,7 +139,7 @@ impl ArgumentReads {
         {
             return Err("Missing signed or unsigned byte pointee".into());
         }
-        Ok(())
+        self.validate_functions(pointers, profile, namespace)
     }
 
     fn validate_scalars(&self, profile: &PureExpressions, namespace: &str) -> Result<(), String> {

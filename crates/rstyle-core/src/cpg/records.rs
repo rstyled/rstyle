@@ -112,6 +112,9 @@ pub struct Record {
     /// Ordered argument checks for a single direct invocation. No execution is implied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_reads: Option<Box<[super::argument_reads::Read]>>,
+    /// A static relation between two type occurrences in a single direct call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_type_pair: Option<Box<super::argument_reads::TypePair>>,
     pub flow: Option<Derived>,
     /// With flow: where the error it returns can come from, when it returns one.
     pub failures: Option<Vec<super::failures::Failure>>,
@@ -269,10 +272,7 @@ pub(super) fn read_some(
     let functions = unit.functions.as_deref().unwrap_or_default();
     let places: Vec<usize> = (0..functions.len()).filter(|at| wanted(*at)).collect();
     let mut bounds = bounds_of(document, demand, (wanted, places.len()))?;
-    let mut arguments = demand
-        .values
-        .then(|| Query::new(document, &tables))
-        .flatten();
+    let mut arguments = arguments_of(document, demand, &tables);
 
     let records = places
         .iter()
@@ -296,6 +296,9 @@ pub(super) fn read_some(
             )
             .map(|record| Record {
                 argument_reads: arguments.as_mut().and_then(|query| query.inspect(function)),
+                argument_type_pair: arguments
+                    .as_ref()
+                    .and_then(|query| query.type_pair(&function.definition)),
                 test: sources.marks(located(function)).test,
                 syntax_gap: super::flow::syntax_gap(&document.coverage, function),
                 ..with_requested_facts(record, (unit, function), demand, (&tables, &sources))
@@ -433,6 +436,18 @@ fn defects_of(
     })
 }
 
+/// What the profile lets a call's arguments be asked, when the values are wanted.
+fn arguments_of<'t, 'a>(
+    document: &Document,
+    demand: Demand,
+    tables: &'t Tables<'a>,
+) -> Option<Query<'t, 'a>> {
+    demand
+        .values
+        .then(|| Query::new(document, tables))
+        .flatten()
+}
+
 fn flow_of(
     document: &Document,
     function: &Function,
@@ -500,6 +515,7 @@ fn record(
         exact_values: None,
         representations: BTreeMap::new(),
         argument_reads: None,
+        argument_type_pair: None,
         test: false,
         syntax_gap: None,
         wording: tables.wording(),

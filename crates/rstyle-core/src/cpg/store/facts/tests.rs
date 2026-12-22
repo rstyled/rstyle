@@ -1034,6 +1034,22 @@ fn a_document_without_functions_has_no_missing_values() {
 }
 
 #[test]
+fn removing_an_optional_type_key_changes_the_values_cache_key() {
+    let mut doc: Document =
+        serde_json::from_str(include_str!("../../argument_reads/sample.json")).unwrap();
+    let key = |doc: &Document| {
+        let unit = doc.unit.as_ref().unwrap();
+        let caller = &unit.functions.as_ref().unwrap()[1];
+        let keys = Keys::new(doc, unit, "scope", values_only());
+        keys.key(caller).unwrap()
+    };
+    let before = key(&doc);
+    let ty = &mut doc.unit.as_mut().unwrap().types[2];
+    assert_eq!(ty.key.take().as_deref(), Some("sample:signed"));
+    assert_ne!(before, key(&doc));
+}
+
+#[test]
 fn a_run_that_kept_no_document_does_not_answer_for_values() {
     let store = tempfile::tempdir().unwrap();
     let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
@@ -1075,13 +1091,22 @@ fn a_changed_interval_or_argument_rule_changes_only_the_keys_of_values_queries()
 
 #[test]
 fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
+    for old in ["", " interval-membership=1"] {
+        upgraded_once(old);
+    }
+}
+
+/// A run with one of the earlier query sets, then two runs with the current one.
+fn upgraded_once(queries: &str) {
     let store = tempfile::tempdir().unwrap();
     let doc = document(&example());
     let wanted = values_only();
     let digest = "sha256:a";
     let mut earlier = FunctionFacts::new(store.path(), "build", wanted, false);
-    let old = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
-    earlier.scope = sha256(format!("{FACTS_SCHEMA}\nbuild\n{old}").as_bytes());
+    let asked = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    let text = format!("{FACTS_SCHEMA}\nbuild\n{asked}{queries}");
+    earlier.scope = sha256(text.as_bytes());
+    assert_ne!(earlier.scope, analysis_scope("build", wanted));
     let original = earlier.records(&doc, Some(digest)).unwrap();
     assert!(!original.is_empty());
     let legacy = earlier.finish().unwrap();
@@ -1107,5 +1132,6 @@ fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
     for (read, expected) in rows.iter().zip(&fresh) {
         assert_eq!(read.function, expected.function);
         assert_eq!(read.exact_values, expected.exact_values);
+        assert_eq!(read.argument_type_pair, expected.argument_type_pair);
     }
 }

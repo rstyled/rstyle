@@ -2,7 +2,7 @@
 //! Function types are outside it, including ones whose printed names agree.
 
 use super::{Argument, Contract, NodeKind, Requests, Scalar, Tables, TypeKind, evidence};
-use crate::cpg::model::{Scope, Signature, Symbol, Type};
+use crate::cpg::model::{Parameter, Scope, Signature, Symbol, Type};
 
 #[derive(Clone, Copy)]
 pub(super) enum Domain<'a> {
@@ -91,7 +91,7 @@ impl Requests<'_> {
     }
 }
 
-fn structural(t: &Type) -> bool {
+pub(super) fn structural(t: &Type) -> bool {
     !t.id.is_empty()
         && t.normalized.is_none()
         && t.bits.is_none()
@@ -100,7 +100,7 @@ fn structural(t: &Type) -> bool {
         && evidence::independent(t)
 }
 
-fn anonymous(t: &Type) -> bool {
+pub(super) fn anonymous(t: &Type) -> bool {
     structural(t)
         && t.key.is_none()
         && t.definition.is_none()
@@ -216,11 +216,8 @@ impl Contract {
         &self,
         tables: &Tables<'_>,
         sig: &Signature,
-        symbol: &Symbol,
+        (p, symbol): (&Parameter, &Symbol),
     ) -> Option<()> {
-        let [p] = sig.parameters.as_slice() else {
-            return None;
-        };
         let actual = symbol.ty.as_deref()?;
         if p.ty == actual {
             return sig.lifetimes.is_empty().then_some(());

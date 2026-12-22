@@ -1,4 +1,5 @@
 //! Preconditions for an ordered argument read, conditional on execution.
+//! Static type pairs are reported separately, without a read, effect or cursor position.
 //! No memory, reachability, calling-convention or value facts are inferred.
 
 use super::model::{Document, DocumentKind, Function, Layout, Node, NodeKind, Status, TypeKind};
@@ -89,6 +90,29 @@ pub struct Read {
     pub outcome: Outcome,
 }
 
+/// Comparison of one operand and one requested type, irrespective of execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compatibility {
+    Compatible,
+    Incompatible,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct TypePair {
+    pub caller: String,
+    pub call: String,
+    pub callee: String,
+    pub body: String,
+    pub operand: String,
+    pub actual: String,
+    pub request_site: String,
+    pub requested: String,
+    /// Definition of the resolved operation at the request site.
+    pub operation: String,
+    pub compatibility: Compatibility,
+}
+
 struct Argument<'a> {
     node: &'a Node,
     domain: Domain<'a>,
@@ -169,6 +193,7 @@ pub(super) struct Query<'t, 'a> {
     tables: &'t Tables<'a>,
     contract: &'t Contract,
     readers: BTreeMap<&'a str, Option<Requests<'a>>>,
+    function_types: bool,
 }
 
 impl<'t, 'a> Query<'t, 'a> {
@@ -198,6 +223,7 @@ impl<'t, 'a> Query<'t, 'a> {
             tables,
             contract,
             readers: BTreeMap::new(),
+            function_types: contract.has_consistent_classes(&unit.types),
         })
     }
 
