@@ -3,7 +3,7 @@ use super::{PureExpressions, Record, document, evaluate, projected_profile};
 use crate::runtime_bounds::contracts::FieldPatterns;
 use serde_json::{Value, json};
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+fn roles(enabled: bool) -> PureExpressions {
     let mut profile = PureExpressions {
         ordered_patterns: true,
         field_patterns: Some(FieldPatterns {
@@ -21,7 +21,11 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     profile.projected_writes.as_mut().unwrap().shared_field_read =
         enabled.then(|| "example:load".into());
     profile.operators.insert("sub".to_owned());
-    evaluate(doc, profile, expected);
+    profile
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    evaluate(doc, roles(enabled), expected);
 }
 
 fn binding(id: &str, ty: &str, mode: &str) -> Value {
@@ -262,4 +266,68 @@ fn only_an_inert_declaration_can_precede_the_local() {
     check(doc.clone(), true, Some(5));
     doc["unit"]["functions"][1]["nodes"][14]["type"] = json!("scalar");
     check(doc, true, None);
+}
+
+#[test]
+fn only_simple_operand_and_statement_shapes_support_a_shared_load() {
+    for (path, bad) in [
+        ("/nodes/0/children", json!(["decl", "result"])),
+        ("/cfg/exits", json!([])),
+        ("/accesses/2/node", json!("unrecorded")),
+        ("/nodes/6/type", json!("shared")),
+        ("/nodes/8/children", json!([])),
+        ("/nodes/8/type", json!("type:unit")),
+        ("/nodes/11/children", json!([])),
+    ] {
+        reject(path, bad);
+    }
+    let mut profile = roles(true);
+    profile.ordered_patterns = false;
+    evaluate(fixture(3), profile, None);
+}
+
+#[test]
+fn a_nested_binding_cannot_certify_a_whole_disjoint_field() {
+    let mut doc = fixture(3);
+    let f = &mut doc["unit"]["functions"][1];
+    let nodes = f["nodes"].as_array_mut().unwrap();
+    nodes[3]["children"] = json!(["nested"]);
+    nodes.push(node("nested", "pattern_wildcard", Some("shared"), &[]));
+    let edges = f["cfg"]["edges"].as_array_mut().unwrap();
+    let into = edges
+        .iter_mut()
+        .find(|edge| edge["target"] == "borrow")
+        .unwrap();
+    into["target"] = json!("nested");
+    edges.push(json!({"id":"extra","source":"nested","target":"borrow","kind":"normal"}));
+    check(doc, true, None);
+}
+
+#[test]
+fn the_shared_load_proof_requires_exactly_two_symbols_even_without_dispatch() {
+    use crate::cpg::bounds::scalars::expressions::Evaluator;
+    use crate::cpg::bounds::scalars::test_support::with_facts;
+    use crate::cpg::model::Document;
+
+    let mut doc: Document = serde_json::from_value(fixture(3)).unwrap();
+    let profile = roles(true);
+    let possible = |doc: &Document, expected: bool| {
+        with_facts(doc, "top", |facts| {
+            let evaluator = Evaluator {
+                facts,
+                profile: &profile,
+                locals: Default::default(),
+                parameters: Default::default(),
+            };
+            let root = facts.body.root().unwrap();
+            assert_eq!(
+                evaluator.borrowed_field_result(root, 32).is_some(),
+                expected
+            );
+        });
+    };
+    possible(&doc, true);
+    let unit = doc.unit.as_mut().unwrap();
+    unit.functions.as_mut().unwrap()[1].symbols.pop().unwrap();
+    possible(&doc, false);
 }

@@ -230,3 +230,40 @@ fn effects_require_a_matching_linear_path_and_exact_direct_storage() {
         }
     }
 }
+
+#[test]
+fn a_discarded_prefix_has_one_runtime_block_and_no_hidden_members() {
+    for (path, bad) in [
+        ("/nodes/11/children", json!([])),
+        ("/nodes/6/kind", json!("block")),
+        ("/nodes/11/kind", json!("tuple")),
+    ] {
+        reject(Repeat(0), path, bad);
+    }
+    reject(Tuple, "/nodes/14/type", json!("type:unit"));
+    let mut doc = fixture(Repeat(0), 1);
+    doc["unit"]["functions"][1]["nodes"][12]["members"] = json!(["other"]);
+    check(doc, true, None);
+    let mut doc = fixture(Tuple, 1);
+    doc["unit"]["types"][1]["modifiers"] = json!(["opaque"]);
+    check(doc, true, None);
+}
+
+#[test]
+fn conflicting_place_ids_and_excess_reference_evidence_invalidate_the_path() {
+    let mut doc = fixture(Repeat(0), 1);
+    let places = doc["unit"]["functions"][1]["places"]
+        .as_array_mut()
+        .unwrap();
+    let mut extra = place("result");
+    extra["id"] = places[0]["id"].clone();
+    places.push(extra);
+    check(doc, true, None);
+
+    let mut doc = fixture(Tuple, 1);
+    let refs = doc["unit"]["functions"][1]["refs"].as_array_mut().unwrap();
+    refs.extend((refs.len()..=super::super::LIMIT).map(|i| local_reference(&format!("other{i}"))));
+    check(doc, true, None);
+}
+
+mod operands;

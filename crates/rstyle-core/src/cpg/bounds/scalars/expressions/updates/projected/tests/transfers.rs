@@ -207,3 +207,5 @@ fn only_the_observed_assignment_can_supply_a_transfer_map() {
     f["symbols"][1]["declared"] = f["nodes"][2]["span"].clone();
     verify(doc, true, false, None);
 }
+
+mod evidence;

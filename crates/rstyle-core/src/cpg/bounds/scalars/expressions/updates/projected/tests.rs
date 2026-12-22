@@ -136,3 +136,5 @@ fn every_initializer_and_runtime_step_needs_evidence() {
     product["length"] = json!(3);
     check(doc, true, None);
 }
+
+mod guards;

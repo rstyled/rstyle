@@ -119,9 +119,8 @@ fn graph_facts(f: &mut Value) {
     evidence(f);
 }
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-    let parsed: Document = serde_json::from_value(doc).unwrap();
-    let roles = PureExpressions {
+fn roles(enabled: bool) -> PureExpressions {
+    PureExpressions {
         local_bindings: true,
         mutable_locals: true,
         exclusive_alias: enabled.then(|| ExclusiveAlias {
@@ -131,7 +130,12 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
             dereference: "indirect".into(),
         }),
         ..profile()
-    };
+    }
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    let roles = roles(enabled);
     with_facts(&parsed, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &roles), want);
@@ -226,5 +230,68 @@ fn unknown_work_and_incomplete_paths_are_not_exact() {
         ("/cfg/exits/0/kind", json!("exception")),
     ] {
         reject(path, bad);
+    }
+}
+
+#[test]
+fn a_whole_local_loan_needs_one_owner_and_an_exact_borrow_site() {
+    for (path, bad) in [
+        ("/cfg/exits", json!([])),
+        ("/nodes/1/type", json!("handle")),
+        ("/nodes/2/kind", json!("block")),
+        ("/nodes/5/type", json!("scalar")),
+        ("/nodes/6/binding_mode", json!("shared")),
+        ("/accesses/3/node", json!("absent")),
+        ("/accesses/3/node", json!("replacement")),
+        ("/places/0/access", json!("write")),
+        ("/places/1/access", json!("read")),
+    ] {
+        reject(path, bad);
+    }
+    let mut projection = fixture(2);
+    projection["unit"]["functions"][1]["nodes"][8]["member_index"] = json!(0);
+    check(projection, true, None);
+    let mut missing = fixture(2);
+    missing["unit"]["functions"][1]["places"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    check(missing, true, None);
+}
+
+fn loan_possible(edit: impl FnOnce(&mut Value)) -> bool {
+    use crate::cpg::bounds::scalars::expressions::Evaluator;
+
+    let mut doc = fixture(2);
+    edit(&mut doc["unit"]["functions"][1]["symbols"]);
+    let parsed: Document = serde_json::from_value(doc).unwrap();
+    let mut available = false;
+    with_facts(&parsed, "top", |facts| {
+        let evaluator = Evaluator {
+            facts,
+            profile: &roles(true),
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        let root = facts.body.root().unwrap();
+        available = evaluator.alias_result(root, 32).is_some();
+    });
+    available
+}
+
+#[test]
+fn the_loan_analysis_itself_rejects_missing_and_ambiguous_ownership() {
+    // Exercise the proof independently of the quicker dispatcher guard.
+    assert!(loan_possible(|_| {}));
+    assert!(!loan_possible(|symbols| {
+        symbols.as_array_mut().unwrap().pop().unwrap();
+    }));
+    for mutable in [true, false] {
+        assert!(!loan_possible(|symbols| {
+            for symbol in symbols.as_array_mut().unwrap() {
+                symbol["mutable"] = json!(mutable);
+            }
+        }));
     }
 }
