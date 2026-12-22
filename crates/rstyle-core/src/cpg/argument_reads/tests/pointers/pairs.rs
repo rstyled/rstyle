@@ -3,6 +3,7 @@ use crate::cpg::argument_reads::{Compatibility, Document, Query, Tables, TypePai
 
 mod calls;
 mod other;
+mod strays;
 
 const FREE: &str = "sample:fixed-input";
 const BOUND: &str = "sample:universal-input";

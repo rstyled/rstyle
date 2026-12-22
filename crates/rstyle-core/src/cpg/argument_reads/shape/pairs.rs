@@ -37,7 +37,7 @@ impl Contract {
                 }
             }
         }
-        !seen.is_empty()
+        true
     }
 }
 
@@ -139,11 +139,8 @@ impl<'t, 'a> Site<'t, 'a> {
         else {
             return None;
         };
-        let [_, first, second] = invocation.call.children.as_slice() else {
-            return None;
-        };
-        if first != &prefix.id
-            || second != &operand.id
+        let inputs = invocation.call.children.iter().skip(1);
+        if !inputs.eq([&prefix.id, &operand.id])
             || prefix.ty.as_ref()? != fixed
             || operand.kind != NodeKind::Identifier
             || operand.adjustments.is_some()
@@ -161,8 +158,9 @@ impl<'t, 'a> Site<'t, 'a> {
         let class = self.function_class(used)?;
         let same = declared.id == used.id;
         let erased = class.rule.erased_in_bodies && declared.target == used.target;
-        (self.function_class(declared)?.key == class.key && (same || erased))
-            .then_some((operand, class))
+        // One target has one key, so either way the declared class is this one.
+        self.function_class(declared)?;
+        (same || erased).then_some((operand, class))
     }
 
     fn requested_type(
