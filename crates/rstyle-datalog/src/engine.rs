@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,12 @@ use crate::emit_flow::FLOW_SCHEMA;
 use crate::stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 
 const MAX_QUERY_NESTING: usize = 64;
+
+/// Per-candidate work limit for selective CFG path validation.
+pub const DEFAULT_PATH_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+
+/// Maximum incomparable guard sets retained per origin or effect by default.
+pub const DEFAULT_SUMMARY_ALTERNATIVES: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
 /// Serializable value bound to a query variable.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -51,10 +58,15 @@ pub struct QueryTable {
 pub struct RunReport {
     pub tables: Vec<QueryTable>,
     pub total_eval_ms: f64,
+    /// Owners that exceeded the alternative budget before any user projection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub widened_functions: Vec<String>,
 }
 
 /// Loaded CPG fact store with pre-parsed stdlib and shared datafox planning cache.
 pub struct CpgEngine {
+    path_budget: NonZeroUsize,
+    summary_alternatives: NonZeroUsize,
     layers: EmitLayers,
     storage: InMemoryStorage,
     counts: BTreeMap<String, usize>,
@@ -70,6 +82,21 @@ pub struct CpgEngine {
 }
 
 impl CpgEngine {
+    /// Bound work per path candidate. Exhaustion yields unknown/path_budget for that pair.
+    #[must_use]
+    pub fn with_path_budget(mut self, budget: NonZeroUsize) -> Self {
+        self.path_budget = budget;
+        self
+    }
+
+    /// Set the per-fact guard budget for all queries on this engine, including strict queries.
+    /// Defaults to [`DEFAULT_SUMMARY_ALTERNATIVES`]. Larger limits can increase time and memory use.
+    #[must_use]
+    pub fn with_summary_alternatives(mut self, limit: NonZeroUsize) -> Self {
+        self.summary_alternatives = limit;
+        self
+    }
+
     /// Builds a query engine from already-parsed CPG documents, emitting all fact layers.
     pub fn from_documents(documents: &[Document]) -> Result<Self, String> {
         Self::from_documents_with_layers(documents, EmitLayers::all())
@@ -99,6 +126,8 @@ impl CpgEngine {
             .map(ToOwned::to_owned)
             .collect();
         Ok(Self {
+            path_budget: DEFAULT_PATH_BUDGET,
+            summary_alternatives: DEFAULT_SUMMARY_ALTERNATIVES,
             layers,
             storage,
             counts: emitted.counts,
@@ -266,9 +295,28 @@ impl CpgEngine {
     /// Runs a Datalog program (optional facts/rules ending with `.`, followed by one or
     /// more `;`-separated queries without a trailing `.`).
     pub fn run(&self, input: &str) -> Result<RunReport, String> {
+        self.run_program(input, false).map(|(report, _)| report)
+    }
+
+    /// Refuse queries depending on a function that exceeded the summary budget.
+    pub fn run_strict(&self, input: &str) -> Result<RunReport, String> {
+        let (report, errors) = self.run_strict_batch(input)?;
+        if errors.is_empty() {
+            Ok(report)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    /// Retain independent tables in source order alongside numbered strict errors.
+    pub fn run_strict_batch(&self, input: &str) -> Result<(RunReport, Vec<String>), String> {
+        self.run_program(input, true)
+    }
+
+    fn run_program(&self, input: &str, strict: bool) -> Result<(RunReport, Vec<String>), String> {
         let started = Instant::now();
         check_query_depth(input)?;
-        let program = datafox::parse_program(input.trim())
+        let mut program = datafox::parse_program(input.trim())
             .map_err(|e| format!("Datalog parse error: {e}"))?;
 
         if program.queries.is_empty() {
@@ -278,39 +326,85 @@ impl CpgEngine {
             );
         }
 
-        if !self.layers.contains(program_layers(&program)) {
+        let layers = program_layers(&program);
+        if !self.layers.contains(layers) {
             return Err(
                 "query requires facts this engine did not load: include it when loading the engine"
                     .into(),
             );
         }
-        let needed_stdlib = self.referenced_stdlib_relations(&program);
-        let stdlib_derived = if needed_stdlib.is_empty() {
+        if layers.has(EmitLayers::PATH_TESTS) {
+            crate::paths::prepare(&mut program)?;
+        }
+        let stdlib_derived = self.evaluate_stdlib(&program, layers);
+        let below = Layered::new(&self.storage, &stdlib_derived);
+        let source;
+        let mut summaries = if layers.has(EmitLayers::CASES) {
+            source = program.clone();
+            crate::summaries::derive(&below, &source, self.summary_alternatives)?
+        } else {
+            crate::summaries::Analysis::default()
+        };
+        program.facts.append(&mut summaries.facts);
+        let (program, errors) = if strict {
+            summaries.reject_widened(program, self.summary_alternatives)
+        } else {
+            (program, Vec::new())
+        };
+        let tables = self.query_tables(program, &below, &summaries)?;
+        let report = RunReport {
+            tables,
+            total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
+            widened_functions: summaries.widened_functions,
+        };
+        Ok((report, errors))
+    }
+
+    fn query_tables(
+        &self,
+        mut program: Program,
+        below: &impl FactStore,
+        summaries: &crate::summaries::Analysis<'_>,
+    ) -> Result<Vec<QueryTable>, String> {
+        if self.layers.has(EmitLayers::PATH_TESTS) {
+            let validation = crate::paths::Validation {
+                budget: self.path_budget,
+                cases: &summaries.cases,
+                frames: &summaries.frames,
+            };
+            crate::paths::materialize(&self.env, &mut program, below, validation)?;
+        }
+        let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
+            Derived::default()
+        } else {
+            datafox::evaluate_in(&self.env, &program, below, None)
+                .map_err(|e| format!("rule evaluation error: {e}"))?
+        };
+        let store = Layered::new(below, &user_derived);
+
+        program
+            .queries
+            .iter()
+            .map(|query| eval_one_query(&self.env, &store, query))
+            .collect()
+    }
+
+    fn evaluate_stdlib(&self, program: &Program, layers: EmitLayers) -> Derived {
+        let mut needed_stdlib = self.referenced_stdlib_relations(program);
+        if layers.has(EmitLayers::CASES) {
+            needed_stdlib.extend([
+                "summary_origin".into(),
+                "summary_closure".into(),
+                "value_field_source".into(),
+            ]);
+        }
+        if needed_stdlib.is_empty() {
             Derived::default()
         } else {
             let wanted: Vec<&str> = needed_stdlib.iter().map(String::as_str).collect();
             datafox::evaluate_in(&self.env, &self.stdlib, &self.storage, Some(&wanted))
                 .expect("built-in stdlib evaluates")
-        };
-
-        let below = Layered::new(&self.storage, &stdlib_derived);
-        let user_derived = if program.facts.is_empty() && program.rules.is_empty() {
-            Derived::default()
-        } else {
-            datafox::evaluate_in(&self.env, &program, &below, None)
-                .map_err(|e| format!("rule evaluation error: {e}"))?
-        };
-        let store = Layered::new(&below, &user_derived);
-
-        let mut tables = Vec::with_capacity(program.queries.len());
-        for query in &program.queries {
-            tables.push(eval_one_query(&self.env, &store, query)?);
         }
-
-        Ok(RunReport {
-            tables,
-            total_eval_ms: started.elapsed().as_secs_f64() * 1000.0,
-        })
     }
 
     fn referenced_stdlib_relations(&self, program: &Program) -> BTreeSet<String> {
@@ -587,6 +681,7 @@ fn collect_dir_cpgs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstyle_core::cpg::transport::{self, Encoding};
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> PathBuf {
@@ -618,24 +713,30 @@ mod tests {
         assert!(missing && wrote && invalid);
     }
 
-    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("rstyle-datalog-dir-{}", std::process::id()));
-        let (nested, empty) = (root.join("sub"), root.join("empty"));
+    fn fresh_dir(label: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("rstyle-datalog-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let _ = (fs::create_dir_all(&nested), fs::create_dir_all(&empty));
-        let _ = fs::copy(fixture("callables-go.cpg.json"), nested.join("a.cpg.json"));
-        let raw: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(fixture("example.cpg.json")).unwrap())
-                .unwrap();
-        let _ = rstyle_core::cpg::transport::write_json_unsealed(
-            &nested.join("b.cpg.json.zst"),
-            rstyle_core::cpg::transport::Encoding::Zstd,
-            &raw,
-        );
-        let _ = fs::write(nested.join("ignore.txt"), "x");
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink("..", nested.join("up"));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn stage_dir_fixture() -> (PathBuf, PathBuf) {
+        let root = fresh_dir("dir");
+        let (nested, empty) = (root.join("sub"), root.join("empty"));
+        fs::create_dir(&nested).unwrap();
+        fs::create_dir(&empty).unwrap();
+        stage_mixed_files(&nested);
         (root, empty)
+    }
+
+    fn stage_mixed_files(dir: &Path) {
+        fs::copy(fixture("callables-go.cpg.json"), dir.join("a.cpg.json")).unwrap();
+        let raw: serde_json::Value = transport::read_json(&fixture("example.cpg.json")).unwrap();
+        transport::write_json_unsealed(&dir.join("b.cpg.json.zst"), Encoding::Zstd, &raw).unwrap();
+        fs::write(dir.join("ignore.txt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("..", dir.join("up")).unwrap();
     }
 
     #[test]
@@ -737,16 +838,9 @@ mod tests {
     fn taint_store(label: &str, demand: rstyle_core::cpg::records::Demand) -> (PathBuf, String) {
         use rstyle_core::cpg::store::facts::FunctionFacts;
 
-        let path = fixture("taint-go.cpg.json");
-        let value: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let value = transport::read_json(&fixture("taint-go.cpg.json")).unwrap();
         let document = rstyle_core::cpg::layout::bundle(vec![value]).unwrap();
-        let store = std::env::temp_dir().join(format!(
-            "rstyle-datalog-store-{label}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&store);
-        fs::create_dir_all(&store).unwrap();
+        let store = fresh_dir(&format!("store-{label}"));
         let facts = FunctionFacts::new(&store, "test-build", demand, false);
         facts.records(&document, Some("sha256:taint-go")).unwrap();
         let manifest = facts.finish().unwrap().manifest;
@@ -766,6 +860,7 @@ mod tests {
             crate::IGNORED_RESULT_DL,
             "pdg_node(F, N, K, _, _, _)",
             "flow_ctrl_dep(F, A, B, C)",
+            "dominates(F, A, B)",
         ] {
             let error =
                 CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[query])
@@ -775,11 +870,57 @@ mod tests {
         }
         let lean_schema =
             CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &[]).unwrap();
-        assert!(lean_schema.run(crate::TAINT_FLOW_DL).is_err());
+        let error = lean_schema.run(crate::TAINT_FLOW_DL).unwrap_err();
+        assert!(
+            error.contains("requires facts this engine did not load"),
+            "{error}"
+        );
         let basic =
             CpgEngine::from_store_manifest_for_queries(&store, &lean_manifest, &functions).unwrap();
         fs::remove_dir_all(store).unwrap();
-        assert_eq!(rows(&basic, functions[0]), rows(&direct_fns, functions[0]));
+        let cached = rows(&basic, functions[0]);
+        assert!(!cached.is_empty());
+        assert_eq!(cached, rows(&direct_fns, functions[0]));
+    }
+
+    #[test]
+    fn flow_only_packs_keep_order_but_refuse_document_joins() {
+        let demand = rstyle_core::cpg::records::Demand {
+            flow: true,
+            ..Default::default()
+        };
+        let (store, manifest) = taint_store("order", demand);
+        let load = |query| CpgEngine::from_store_manifest_for_queries(&store, &manifest, &[query]);
+        let path = fixture("taint-go.cpg.json");
+        for query in [
+            "dominates(F, A, B)",
+            "post_dominates(F, A, B)",
+            "must_precede(F, A, B)",
+        ] {
+            let cached = load(query).unwrap();
+            let direct = CpgEngine::from_paths_for_query(&[&path], query).unwrap();
+            let result = cached.run(query).unwrap();
+            assert!(!result.tables[0].rows.is_empty());
+            assert_eq!(
+                result.tables[0].rows,
+                direct.run(query).unwrap().tables[0].rows
+            );
+        }
+        for query in [
+            "branch_condition(F, B, P)",
+            "operand(F, A, I, B)",
+            "call_node(F, I, N)",
+            "function_summary(F, E, P, K, D, C)",
+            "summary_guard(F, E, S, T, B)",
+            "value_at(F, K, O, N)",
+            "value_pass(F, C, P, K, O, M)",
+            "closure_entry(F, C, E)",
+            "flow_member(F, E, N)",
+        ] {
+            let error = load(query).err().unwrap();
+            assert!(error.contains("pass the run's manifest"), "{error}");
+        }
+        fs::remove_dir_all(store).unwrap();
     }
 
     #[test]

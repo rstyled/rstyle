@@ -95,7 +95,7 @@ pub(super) fn of(reading: &Reading<'_>) -> Result<Arguments, String> {
         .iter()
         .filter(|node| compared(reading, node))
     {
-        let Some(callee) = declared_callee(reading, node)? else {
+        let Some(callee) = declared_callee(&reading.body, reading.tables, node)? else {
             continue;
         };
         found.callees.insert(callee.stable_identity.clone());

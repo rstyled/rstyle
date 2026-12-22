@@ -65,12 +65,77 @@ call_under_branch(Fn, BranchLine, Callee, CallLine) :-
 pub const STDLIB_RSFACT_DL: &str = stdlib_rsfact!();
 
 /// Full standard derived Datalog rules over `compat.cpg` documents (extends [`STDLIB_RSFACT_DL`]
-/// with `callback_edge` and intra-procedural CFG reachability/loops).
+/// with callbacks, control-flow reachability, loops and execution order).
 pub const STDLIB_FULL_DL: &str = concat!(
     stdlib_rsfact!(),
     r#"
 % Resolved higher-order callback edges (document-level).
 calls_direct(Caller, Callee) :- callback_edge(Caller, _, Callee, _).
+
+% Strict transitive closures. The core stores each tree as node -> parent.
+% The public relations put the dominator or earlier operation first.
+dominates(Fn, A, B) :- flow_idom(Fn, A, B).
+dominates(Fn, A, C) :- flow_idom(Fn, A, B), dominates(Fn, B, C).
+
+post_dominates(Fn, A, B) :- flow_ipdom(Fn, A, B).
+post_dominates(Fn, A, C) :- flow_ipdom(Fn, A, B), post_dominates(Fn, B, C).
+
+must_precede(Fn, A, B) :- flow_execution(Fn, A, B).
+must_precede(Fn, A, C) :- flow_execution(Fn, A, B), must_precede(Fn, B, C).
+
+% Generic provenance is separate from the text and sanitizer policy of flow_hop.
+value_at(F, K, O, N) :- value_seed(F, K, O, N).
+value_at(F, "component", Slot, Slot) :- value_component(F, _, _, Slot).
+value_at(F, K, O, N) :- value_step(F, Prev, N, _), value_at(F, K, O, Prev).
+
+% Only join stores to loads of the same member on a common base object.
+object_field(F, K, O, M, N) :-
+    value_field(F, N, Base, M), M != "", value_at(F, K, O, Base).
+% A projected input is a distinct value. Its base alone is not its origin.
+value_at(F, "field", N, N) :-
+    value_initial(F, N), object_field(F, BK, _, _, N), BK != "record".
+value_field_source(F, Init, N) :-
+    value_initial(F, N), object_field(F, "record", Record, M, N),
+    value_member(F, Record, M, Init).
+value_field_source(F, W, N) :-
+    value_field_flow(F, W, N), object_field(F, BK, B, M, W),
+    object_field(F, BK, B, M, N).
+value_at(F, K, O, N) :- value_field_source(F, W, N), value_at(F, K, O, W).
+
+value_pass(F, Call, Pos, K, O, Mode) :-
+    value_argument(F, Call, Pos, A), value_mode(F, A, Mode), value_at(F, K, O, A).
+value_result(F, Entry, K, O) :-
+    value_return(F, Entry, R), value_at(F, K, O, R).
+value_bind(F, Call, Pos, Callee, Sym, A) :-
+    value_call(F, Call, Callee), Callee != "", value_argument(F, Call, Pos, A),
+    value_param(Callee, Pos, Sym, _).
+
+% Reapply a returned formal only to the actual at the matching call. A closure
+% returning a captured value cannot make its enclosing function forward it.
+value_forward(F, Pos) :-
+    value_entry(F, E), value_result(F, E, "param", Sym), value_param(F, Pos, Sym, _).
+value_at(F, K, O, Call) :-
+    value_bind(F, Call, Pos, Callee, _, A), value_forward(Callee, Pos), value_at(F, K, O, A).
+
+% A direct invocation evaluates to the closure result. A callback result
+% need not be the result of the library function that invokes it.
+value_at(F, K, O, Call) :-
+    closure_invoke(F, Call, Closure, "direct"), closure_entry(F, Closure, Entry),
+    value_result(F, Entry, K, O).
+
+value_at(F, K, O, Call) :-
+    value_callee(F, Call, Head), value_at(F, "closure", Closure, Head),
+    closure_entry(F, Closure, Entry), value_result(F, Entry, K, O).
+
+% Formal roots and known invocations for conditional summaries. In particular,
+% returning a closure value does not execute its body.
+summary_origin(F, N, P) :-
+    value_seed(F, "param", Sym, N), value_param(F, P, Sym, _).
+summary_closure(F, Call, Entry, Mode) :-
+    closure_invoke(F, Call, Closure, Mode), closure_entry(F, Closure, Entry).
+summary_closure(F, Call, Entry, "direct") :-
+    value_callee(F, Call, Head), value_at(F, "closure", Closure, Head),
+    closure_entry(F, Closure, Entry).
 
 % Intra-procedural CFG reachability.
 cfg_reaches(Fn, A, B) :-
@@ -111,6 +176,14 @@ pub const CROSS_FN_STDLIB: &[&str] = &[
     "reaches_ext",
     "reaches_effect",
     "reaches_mutation",
+    "value_at",
+    "value_pass",
+    "value_result",
+    "value_bind",
+    "value_forward",
+    "object_field",
+    "value_field_source",
+    "summary_closure",
 ];
 
 /// Declarative statistical `ignored_result` rule (defaults: `min_calls = 5`, `min_used_percent = 90`).

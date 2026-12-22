@@ -23,7 +23,9 @@
 //! kept it, and a run looks its keys up in those.
 //!
 //! Each run also keeps a facts manifest, an object naming every map entry it read or wrote and
-//! every pack those name, so a store elsewhere can take this run's facts and nothing older.
+//! every pack those name, so a store elsewhere can take this run's facts and nothing older. It
+//! names the build that derived them too, so a store whose build is another can pass them over
+//! without fetching a pack none of its keys would find.
 //!
 //! A document read from stored bytes is also kept whole: an entry under the sha256 of those bytes
 //! names its unit, its language and its pack. A run that reads the same bytes again takes every
@@ -70,6 +72,8 @@ pub struct FunctionFacts {
     objects: Objects,
     /// The sha256 of the schema, the build and the demand, which every key starts from.
     scope: String,
+    /// The build that derives and reads these facts, which the run's facts manifest names.
+    build: String,
     demand: Demand,
     verify: bool,
     /// Where each unit's kept frames lie, read once a run.
@@ -144,6 +148,7 @@ impl FunctionFacts {
             root: root.to_path_buf(),
             objects: Objects::new(&root.join("objects")),
             scope: sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes()),
+            build: build.to_owned(),
             demand,
             verify,
             units: Mutex::default(),
@@ -418,7 +423,8 @@ impl FunctionFacts {
             units.insert(self.entry_key(&unit), entry);
         }
         let documents = std::mem::take(&mut *self.documents.lock().expect("no panic"));
-        let manifest = self.objects.put(&manifest(units, documents, self.demand))?;
+        let manifest = manifest(units, documents, (self.demand, &self.build));
+        let manifest = self.objects.put(&manifest)?;
         let Counts { reused, derived } = self.counts();
         Ok(Kept {
             reused,
@@ -429,11 +435,12 @@ impl FunctionFacts {
 }
 
 /// A run's facts manifest: each map entry it read or wrote, by map and key, and each pack they
-/// name, so a store that copies these holds this run's facts.
+/// name, so a store that copies these holds this run's facts; and the demand and build they were
+/// derived for, without which none of their keys is found.
 fn manifest(
     units: serde_json::Map<String, Value>,
     documents: BTreeMap<String, Value>,
-    demand: Demand,
+    (demand, build): (Demand, &str),
 ) -> Vec<u8> {
     let packs = units
         .values()
@@ -443,6 +450,7 @@ fn manifest(
     let manifest = json!({
         "schema": FACTS_MANIFEST_SCHEMA,
         "demand": demand,
+        "build": build,
         "maps": {MAP: units, DOCUMENTS: documents},
         "objects": objects,
     });

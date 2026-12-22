@@ -201,7 +201,7 @@ fn cli_batches_multiple_queries_in_one_load() {
     .unwrap();
     let dl_str = dl.to_string_lossy().into_owned();
 
-    let (ok, stdout, _) = run_cli(&[
+    let (ok, stdout, stderr) = run_cli(&[
         "--rule",
         "taint_flow",
         "-f",
@@ -214,7 +214,7 @@ fn cli_batches_multiple_queries_in_one_load() {
         &f,
     ]);
     let _ = std::fs::remove_file(&dl);
-    assert!(ok, "batch failed: {stdout}");
+    assert!(ok, "batch failed: {stderr}");
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let arr = parsed.as_array().expect("multi-source JSON array");
     assert_eq!(arr.len(), 4);
@@ -222,58 +222,73 @@ fn cli_batches_multiple_queries_in_one_load() {
     assert_eq!(arr[1]["rule"], dl_str);
     assert_eq!(arr[2]["rule"], "query#1");
     assert_eq!(arr[3]["rule"], "query#2");
+    for entry in arr {
+        let tables = entry["report"]["tables"].as_array().unwrap();
+        assert_eq!(tables.len(), 1);
+        let rows = tables[0]["rows"].as_array().unwrap();
+        assert!(!rows.is_empty(), "no rows for {}", entry["rule"]);
+    }
 }
 
 #[test]
 fn cli_filters_only_file_before_limit() {
     let f = fixture_str("taint-go.cpg.json");
-    let (ok_match, out_match, _) = run_cli(&[
-        "--rule",
-        "taint_flow",
-        "--only-file",
-        "sub/a.go",
-        "--limit",
-        "10",
-        "--json",
-        &f,
-    ]);
-    let (ok_file_col, out_file_col, _) = run_cli(&[
-        "-q",
-        "fn_def(_, Name, File, _, _, _, _, _)",
-        "--only-file",
-        "a.go",
-        "--limit",
-        "10",
-        "--json",
-        &f,
-    ]);
-    let (ok_miss, out_miss, _) = run_cli(&[
-        "--rule",
-        "taint_flow",
-        "--only-file",
-        "./",
-        "--only-file",
-        "does-not-exist.go",
-        "--limit",
-        "10",
-        "--json",
-        &f,
-    ]);
-    let (ok_unscoped, out_unscoped, _) = run_cli(&[
-        "-q",
-        "unit(U, L, _, _)",
-        "--only-file",
-        "does-not-exist.go",
-        "--json",
-        &f,
-    ]);
-    assert!(ok_match && ok_file_col && ok_miss && ok_unscoped);
-    let matched: serde_json::Value = serde_json::from_str(&out_match).unwrap();
-    let file_col: serde_json::Value = serde_json::from_str(&out_file_col).unwrap();
-    let missed: serde_json::Value = serde_json::from_str(&out_miss).unwrap();
-    let unscoped: serde_json::Value = serde_json::from_str(&out_unscoped).unwrap();
-    assert!(!matched["tables"][0]["rows"].as_array().unwrap().is_empty());
-    assert!(!file_col["tables"][0]["rows"].as_array().unwrap().is_empty());
-    assert!(missed["tables"][0]["rows"].as_array().unwrap().is_empty());
-    assert!(!unscoped["tables"][0]["rows"].as_array().unwrap().is_empty());
+    let functions = "fn_def(_, Name, File, _, _, _, _, _)";
+    let cases: &[(&[&str], bool)] = &[
+        (
+            &[
+                "--rule",
+                "taint_flow",
+                "--only-file",
+                "sub/a.go",
+                "--limit",
+                "10",
+            ],
+            true,
+        ),
+        (
+            &["-q", functions, "--only-file", "a.go", "--limit", "10"],
+            true,
+        ),
+        (
+            &[
+                "--rule",
+                "taint_flow",
+                "--only-file",
+                "./",
+                "--only-file",
+                "does-not-exist.go",
+                "--limit",
+                "10",
+            ],
+            false,
+        ),
+        (
+            &["-q", "unit(U, L, _, _)", "--only-file", "does-not-exist.go"],
+            true,
+        ),
+    ];
+    for &(args, expect_rows) in cases {
+        let (ok, stdout, stderr) = run_cli(&[args, &["--json", &f]].concat());
+        assert!(ok, "{args:?}: {stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let rows = report["tables"][0]["rows"].as_array().unwrap();
+        assert_eq!(!rows.is_empty(), expect_rows, "{args:?}");
+    }
+}
+
+#[test]
+fn path_budget_only_limits_symbolic_search() {
+    let file = fixture_str("example.cpg.json");
+    let source = r#"
+        path_candidate(F,E,E,T) :- flow_member(F,E,E), cfg_edge(F,E,T,"normal",_).
+        path_feasibility(F,E,_,T,"feasible","witness")
+    "#;
+    let (ok, out, _) = run_cli(&["--path-budget", "1", "--json", "-q", source, &file]);
+    assert!(ok);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = json["tables"][0]["rows"].as_array().unwrap();
+    assert!(rows.len() > 1);
+    let (ok, _, err) = run_cli(&["--path-budget", "0", "-q", source, &file]);
+    assert!(!ok && err.contains("--path-budget"));
 }

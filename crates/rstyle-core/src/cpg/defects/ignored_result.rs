@@ -10,7 +10,7 @@ use super::super::model::{
     Definition, DefinitionKind, Dispatch, Node, NodeKind, Origin, RefStatus, TargetKind, Type,
     TypeKind,
 };
-use super::super::tree::{self, Tables};
+use super::super::tree::{self, Body, Tables};
 use super::Reading;
 use crate::config::IgnoredResultConfig;
 use std::collections::BTreeSet;
@@ -55,7 +55,7 @@ fn call_that_counts(reading: &Reading<'_>, node: &Node) -> Result<Option<ResultU
     let (Some(dropped), Some(span)) = (dropped(reading, node), node.span.as_ref()) else {
         return Ok(None);
     };
-    let Some(callee) = declared_callee(reading, node)? else {
+    let Some(callee) = declared_callee(&reading.body, reading.tables, node)? else {
         return Ok(None);
     };
     if !gives_a_result(reading, node)? {
@@ -90,10 +90,11 @@ fn dropped(reading: &Reading<'_>, node: &Node) -> Option<bool> {
 /// The function or method a call names, whichever implementation it reaches: what's expected of
 /// a callee is expected of everything that implements it. A call of a value names nothing.
 pub(super) fn declared_callee<'r>(
-    reading: &Reading<'r>,
+    body: &Body<'r>,
+    tables: &Tables<'r>,
     node: &Node,
 ) -> Result<Option<&'r Definition>, String> {
-    let Some(reference) = reading.body.reference(&node.id) else {
+    let Some(reference) = body.reference(&node.id) else {
         return Ok(None);
     };
     let declared = match reference.status {
@@ -115,7 +116,7 @@ pub(super) fn declared_callee<'r>(
         return Ok(None);
     };
 
-    let definition = reading.tables.definition(declared)?;
+    let definition = tables.definition(declared)?;
     Ok(matches!(
         definition.kind,
         DefinitionKind::Function | DefinitionKind::Method

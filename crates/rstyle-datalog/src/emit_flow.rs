@@ -175,12 +175,7 @@ pub(crate) fn emit_document_flow(
             .collect();
         emit_unit_writes(emitter, unit, &flows_by_fn, (defs, lines));
     }
-    if layers.has(
-        EmitLayers::FLOW_DATA
-            | EmitLayers::FLOW_CTRL
-            | EmitLayers::RESULTS
-            | EmitLayers::VALUE_FLOWS,
-    ) {
+    if layers.has(EmitLayers::RECORD_FLOW) {
         for record in records {
             emit_record(emitter, record, layers);
         }
@@ -188,7 +183,7 @@ pub(crate) fn emit_document_flow(
 }
 
 pub(crate) fn emit_record(emitter: &mut Emitter, record: &Record, layers: EmitLayers) {
-    if layers.has(EmitLayers::FLOW_DATA | EmitLayers::FLOW_CTRL)
+    if layers.has(EmitLayers::DERIVED_FLOW)
         && let Some(flow) = &record.flow
     {
         emit_derived_flow(emitter, &record.identity, flow, layers);
@@ -207,14 +202,45 @@ pub(crate) fn emit_record(emitter: &mut Emitter, record: &Record, layers: EmitLa
 }
 
 fn emit_derived_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived, layers: EmitLayers) {
+    emit_body_flow(emitter, fn_id, flow, layers);
+    for closure in flow.closures.values() {
+        emit_derived_flow(emitter, fn_id, closure, layers);
+    }
+}
+
+fn emit_body_flow(emitter: &mut Emitter, fn_id: &str, flow: &Derived, layers: EmitLayers) {
     if layers.has(EmitLayers::FLOW_DATA) {
         emit_derived_flow_data(emitter, fn_id, flow);
     }
     if layers.has(EmitLayers::FLOW_CTRL) {
         emit_derived_flow_ctrl(emitter, fn_id, flow);
     }
-    for closure in flow.closures.values() {
-        emit_derived_flow(emitter, fn_id, closure, layers);
+    if layers.has(EmitLayers::FLOW_ORDER) {
+        emit_flow_order(emitter, fn_id, flow);
+    }
+}
+
+fn emit_flow_order(emitter: &mut Emitter, fn_id: &str, flow: &Derived) {
+    for (relation, parents) in [
+        (Rel::FlowIdom, &flow.dominators),
+        (Rel::FlowIpdom, &flow.post_dominators),
+    ] {
+        for (node, parent) in parents {
+            emitter.row(
+                relation,
+                &[Arg::Str(fn_id), Arg::Str(parent), Arg::Str(node)],
+            );
+        }
+    }
+    for edge in &flow.execution {
+        emitter.row(
+            Rel::FlowExecution,
+            &[
+                Arg::Str(fn_id),
+                Arg::Str(&edge.source),
+                Arg::Str(&edge.target),
+            ],
+        );
     }
 }
 

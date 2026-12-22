@@ -1,15 +1,30 @@
 //! Prototype Datalog query engine over Rstyle `compat.cpg` documents.
 
 pub mod emit;
+mod emit_calls;
+mod emit_cfg;
+mod emit_closures;
 pub mod emit_flow;
+mod emit_syntax;
+mod emit_value_fields;
+mod emit_value_sites;
+mod emit_values;
 mod emit_writes;
 pub mod engine;
+mod path_tests;
+mod paths;
 pub mod rules;
 pub mod stdlib;
+mod summaries;
+mod summary_effects;
+mod summary_guards;
+mod summary_inputs;
 
 pub use emit::{BASE_SCHEMA, EmitLayers, EmittedFacts, emit_documents, emit_documents_with_layers};
 pub use emit_flow::FLOW_SCHEMA;
-pub use engine::{Cell, CpgEngine, QueryTable, RunReport};
+pub use engine::{
+    Cell, CpgEngine, DEFAULT_PATH_BUDGET, DEFAULT_SUMMARY_ALTERNATIVES, QueryTable, RunReport,
+};
 pub use rules::{DEAD_STORE_DL, IGNORED_RESULT_DL, TAINT_FLOW_DL, builtin_rule};
 pub use stdlib::{STDLIB_DL, STDLIB_SCHEMA};
 

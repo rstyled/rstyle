@@ -1079,7 +1079,18 @@ fn type_id(tcx: TyCtxt<'_>, spelling: &str, ty: Ty<'_>) -> String {
         .filter_map(|arg| arg.as_type())
         .filter_map(|ty| match ty.kind() {
             ty::Param(param) => Some(format!("{}={}", param.name, param.index)),
-            ty::Closure(def_id, _) | ty::Coroutine(def_id, _) | ty::CoroutineClosure(def_id, _) => {
+            ty::Closure(def_id, args) => {
+                let mut identity = ids::def_id_str(tcx, *def_id);
+                // A closure is spelled by its span even when a parent const argument
+                // changes its signature. Keep positions so swapped arguments stay distinct.
+                for (index, arg) in args.as_closure().parent_args().iter().enumerate() {
+                    if let Some(value) = arg.as_const() {
+                        identity.push_str(&format!(":const{index}={value}"));
+                    }
+                }
+                Some(identity)
+            }
+            ty::Coroutine(def_id, _) | ty::CoroutineClosure(def_id, _) => {
                 Some(ids::def_id_str(tcx, *def_id))
             }
             // A type declared inside a body, as derive macros declare `__Field`, is spelled

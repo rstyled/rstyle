@@ -307,7 +307,7 @@ mod tests {
             .collect();
         let lines = LineTable::new(unit);
         let tables = UnitTables::new(unit, &defs, &lines);
-        let missing_ty = tables.type_does_more("missing-type-id", 2);
+        assert!(tables.type_does_more("missing-type-id", 2));
 
         let mut emitter = Emitter::new();
         emit_unit_writes(&mut emitter, unit, &HashMap::new(), (&defs, &lines));
@@ -318,7 +318,7 @@ mod tests {
             symbol: "sym".into(),
             mode: AccessMode::Write,
         });
-        let mut flow: Derived = serde_json::from_value(serde_json::json!({
+        let flow: Derived = serde_json::from_value(serde_json::json!({
             "standing": "known",
             "dominators": { "missing-node": "missing-node" },
             "post_dominators": {},
@@ -328,9 +328,16 @@ mod tests {
         }))
         .unwrap();
         emit_function_writes(&mut emitter, "demo::f", (&func, &flow), &tables);
+        assert_eq!(emitter.finish(1, 1).total_facts, 0);
+        assert!(!stores_a_value(
+            &func.nodes[0],
+            &HashMap::new(),
+            &HashMap::new()
+        ));
+    }
 
-        flow.dominators.clear();
-        let root_not_store = !stores_a_value(&func.nodes[0], &HashMap::new(), &HashMap::new());
+    #[test]
+    fn desugared_declarations_do_not_store_values() {
         let desugared_decl: Node = serde_json::from_value(serde_json::json!({
             "id": "decl", "kind": "local_declaration", "original_kind": "stmt_let",
             "children": ["pat", "init"], "provenance": { "origin": "desugaring" }
@@ -348,8 +355,7 @@ mod tests {
         .unwrap();
         let nodes_map = HashMap::from([("decl", &desugared_decl), ("pat", &pat), ("init", &init)]);
         let parents_map = HashMap::from([("pat", &desugared_decl)]);
-        let desugared_not_store = !stores_a_value(&pat, &parents_map, &nodes_map);
-        assert!(missing_ty && root_not_store && desugared_not_store);
+        assert!(!stores_a_value(&pat, &parents_map, &nodes_map));
     }
 
     /// `stored` from `testdata/comprehensions.py`, its generator rebinding the parameter as it
