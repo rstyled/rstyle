@@ -23,6 +23,19 @@ pub struct ArgumentReads {
     pub(crate) stream: String,
     pub(crate) operation: String,
     pub(crate) scalars: BTreeMap<String, ArgumentScalar>,
+    pub(crate) pointers: Option<ArgumentPointers>,
+}
+
+/// The narrow integers here can occur solely as pointees. The opaque
+/// declaration can substitute for one of the two byte pointees.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArgumentPointers {
+    pub raw: String,
+    pub opaque: String,
+    pub identity: String,
+    pub modifiers: Vec<String>,
+    pub narrow: BTreeMap<String, ArgumentScalar>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -74,7 +87,52 @@ impl ArgumentReads {
                 return Err("Ambiguous argument stream modifiers".into());
             }
         }
-        self.validate_scalars(profile, namespace)
+        self.validate_scalars(profile, namespace)?;
+        self.validate_pointers(profile, namespace)
+    }
+
+    fn validate_pointers(&self, profile: &PureExpressions, namespace: &str) -> Result<(), String> {
+        let Some(pointers) = &self.pointers else {
+            return Ok(());
+        };
+        let mut seen = BTreeSet::new();
+        if pointers.raw.trim().is_empty()
+            || matches!(pointers.raw.as_str(), "shared" | "exclusive")
+            || !qualified(namespace, &pointers.opaque)
+            || pointers.opaque == self.stream
+            || pointers.opaque == self.operation
+            || profile.types.contains(&pointers.opaque)
+            || pointers.identity.trim().is_empty()
+            || !pointers
+                .modifiers
+                .iter()
+                .all(|m| !m.trim().is_empty() && seen.insert(m))
+        {
+            return Err("Invalid argument pointer role".into());
+        }
+        let mut widths = BTreeSet::new();
+        for (key, scalar) in &pointers.narrow {
+            if !qualified(namespace, key)
+                || !profile.types.contains(key)
+                || self.scalars.contains_key(key)
+                || key == &self.stream
+                || key == &self.operation
+                || scalar.kind != TypeKind::Integer
+                || !matches!(scalar.bits, 8 | 16)
+                || scalar.signed.is_none()
+                || scalar.pointer_sized
+                || !widths.insert((scalar.bits, scalar.signed))
+            {
+                return Err(format!("Invalid argument pointee {key}"));
+            }
+        }
+        if ![Some(false), Some(true)]
+            .into_iter()
+            .all(|sign| widths.contains(&(8, sign)))
+        {
+            return Err("Missing signed or unsigned byte pointee".into());
+        }
+        Ok(())
     }
 
     fn validate_scalars(&self, profile: &PureExpressions, namespace: &str) -> Result<(), String> {

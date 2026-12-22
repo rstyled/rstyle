@@ -1,6 +1,9 @@
-use super::{Argument, Document, Outcome, Query, Read, Scalar, Tables, TypeKind};
+use super::{Argument, Document, Domain, Outcome, Query, Read, Scalar, Tables, TypeKind};
 use crate::runtime_bounds::contracts::Contracts;
 use serde_json::{Value, json};
+
+mod direct;
+mod pointers;
 
 const PROFILE: &str = include_str!("sample.toml");
 
@@ -9,8 +12,12 @@ fn sample() -> Value {
 }
 
 fn inspect(doc: &Document) -> Option<Box<[Read]>> {
+    inspect_with_profile(doc, PROFILE)
+}
+
+fn inspect_with_profile(doc: &Document, profile: &str) -> Option<Box<[Read]>> {
     let unit = doc.unit.as_ref()?;
-    let contracts = Contracts::parse_all(&[PROFILE]).ok()?;
+    let contracts = Contracts::parse_all(&[profile]).ok()?;
     contracts
         .profiles(&unit.language.name, &doc.producer)
         .pure_expressions?;
@@ -295,20 +302,26 @@ fn same_width_is_distinct_from_representability_and_category() {
     let unsigned = profile.scalars["sample:unsigned"];
     let arg = |n| Argument {
         node,
-        scalar: unsigned,
+        domain: Domain::Scalar(unsigned),
         integer: Some(n),
     };
-    assert_eq!(arg(2_147_483_647).compare(signed), Outcome::Matched);
-    assert_eq!(arg(2_147_483_648).compare(signed), Outcome::Unrepresentable);
+    assert_eq!(
+        arg(2_147_483_647).compare(Domain::Scalar(signed)),
+        Outcome::Matched
+    );
+    assert_eq!(
+        arg(2_147_483_648).compare(Domain::Scalar(signed)),
+        Outcome::Unrepresentable
+    );
     let wide = profile.scalars["sample:wide"];
-    assert_eq!(arg(1).compare(wide), Outcome::Incompatible);
+    assert_eq!(arg(1).compare(Domain::Scalar(wide)), Outcome::Incompatible);
     let large = Argument {
         node,
-        scalar: wide,
+        domain: Domain::Scalar(wide),
         integer: Some(1_i128 << 63),
     };
     assert_eq!(
-        large.compare(profile.scalars["sample:float"]),
+        large.compare(Domain::Scalar(profile.scalars["sample:float"])),
         Outcome::Incompatible
     );
     let target = Scalar {
@@ -316,7 +329,10 @@ fn same_width_is_distinct_from_representability_and_category() {
         signed: Some(true),
         ..wide
     };
-    assert_eq!(large.compare(target), Outcome::Unrepresentable);
+    assert_eq!(
+        large.compare(Domain::Scalar(target)),
+        Outcome::Unrepresentable
+    );
 }
 
 #[test]

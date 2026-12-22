@@ -14,8 +14,13 @@ pub(super) fn primitive(t: &Type) -> bool {
         && t.target.is_none()
         && t.arguments.is_none()
         && t.mode.is_none()
-        && t.region.is_none()
         && t.items.is_none()
+        && independent(t)
+}
+
+/// Shared negative evidence for primitive domains and closed pointer parts.
+pub(super) fn independent(t: &Type) -> bool {
+    t.region.is_none()
         && t.fields.is_none()
         && t.variants.is_none()
         && t.index.is_none()

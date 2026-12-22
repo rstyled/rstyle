@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod evidence;
+mod pointers;
+use pointers::Domain;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -56,14 +58,7 @@ impl Contract {
 
     fn scalar(&self, tables: &Tables<'_>, ty: &str) -> Option<Scalar> {
         let t = tables.ty(ty).ok()?;
-        let s = *self.scalars.get(t.key.as_ref()?)?;
-        (!ty.is_empty()
-            && s.kind == t.kind
-            && Some(s.bits) == t.bits
-            && s.signed == t.signed
-            && s.pointer_sized == t.pointer_sized.unwrap_or(false)
-            && evidence::primitive(t))
-        .then_some(s)
+        self.scalars.get(t.key.as_ref()?)?.checked(t)
     }
 }
 
@@ -96,11 +91,21 @@ pub struct Read {
 
 struct Argument<'a> {
     node: &'a Node,
-    scalar: Scalar,
+    domain: Domain<'a>,
     integer: Option<i128>,
 }
 
 impl Scalar {
+    fn checked(self, t: &super::model::Type) -> Option<Self> {
+        (!t.id.is_empty()
+            && self.kind == t.kind
+            && Some(self.bits) == t.bits
+            && self.signed == t.signed
+            && self.pointer_sized == t.pointer_sized.unwrap_or(false)
+            && evidence::primitive(t))
+        .then_some(self)
+    }
+
     fn contains(self, value: i128) -> bool {
         let limit = 1_i128 << (self.bits - u32::from(self.signed == Some(true)));
         let minimum = if self.signed == Some(true) { -limit } else { 0 };
@@ -109,8 +114,12 @@ impl Scalar {
 }
 
 impl Argument<'_> {
-    fn compare(&self, requested: Scalar) -> Outcome {
-        let actual = self.scalar;
+    fn compare(&self, requested: Domain<'_>) -> Outcome {
+        let (actual, requested) = match (self.domain, requested) {
+            (Domain::Scalar(a), Domain::Scalar(b)) => (a, b),
+            (Domain::Pointer(a), Domain::Pointer(b)) if a.compatible(b) => return Outcome::Matched,
+            _ => return Outcome::Incompatible,
+        };
         if actual.kind != requested.kind || actual.bits != requested.bits {
             return Outcome::Incompatible;
         }
@@ -150,7 +159,10 @@ fn literal(node: &Node, ty: Scalar, negative: bool) -> Option<Option<i128>> {
     (ty.contains(n) && (!negative || ty.signed == Some(true))).then_some(Some(n))
 }
 
-type Requests<'a> = Vec<(&'a Node, Scalar)>;
+struct Requests<'a> {
+    library: &'a str,
+    reads: Vec<(&'a Node, Domain<'a>)>,
+}
 
 /// Only the validated request sequence is shared. A caller always starts at position zero.
 pub(super) struct Query<'t, 'a> {

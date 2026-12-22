@@ -1,6 +1,6 @@
 //! Match the entire source tree and CFG of both bodies, including every stream use.
 
-use super::{Argument, Contract, Query, Requests, evidence, literal};
+use super::{Argument, Contract, Domain, Query, Requests, evidence, literal};
 use crate::cpg::model::{
     AccessMode, Definition, DefinitionKind, Dispatch, Function, Node, NodeKind, Parameter,
     PlaceMode, Ref, RefStatus, Scope, Symbol, TargetKind, TypeKind,
@@ -17,7 +17,7 @@ pub(super) struct Frame<'q, 'a> {
     pub call: &'a str,
     pub callee: &'a str,
     pub extras: Vec<Argument<'a>>,
-    pub requests: &'q Requests<'a>,
+    pub requests: &'q [(&'a Node, Domain<'a>)],
 }
 
 struct Site<'t, 'a> {
@@ -42,7 +42,7 @@ fn bounded(f: &Function) -> bool {
         && sig.generics.is_empty()
         && sig.constants.is_empty()
         && sig.outlives.is_empty()
-        && sig.lifetimes.is_empty()
+        && sig.lifetimes.len() <= 1
 }
 
 fn ordered<'a>(body: &Body<'a>, contract: &Contract) -> Option<Vec<&'a Node>> {
@@ -113,7 +113,7 @@ fn target(reference: &Ref, kind: TargetKind, dispatch: Option<Dispatch>) -> Opti
     .then_some(target.id.as_deref()?)
 }
 
-fn binding<'a>(body: &Body<'a>, p: &Parameter) -> Option<&'a Symbol> {
+fn binding<'a>(body: &Body<'a>, p: &Parameter, ty: &str) -> Option<&'a Symbol> {
     let s = body.symbol(&p.symbol).ok()?;
     (!s.id.is_empty()
         && !s.scope.is_empty()
@@ -123,7 +123,7 @@ fn binding<'a>(body: &Body<'a>, p: &Parameter) -> Option<&'a Symbol> {
         && p.provenance.is_none()
         && s.node.is_none()
         && s.kind == "parameter"
-        && s.ty.as_ref()? == &p.ty
+        && s.ty.as_deref()? == ty
         && p.bindings.as_deref()? == slice::from_ref(&s.id))
     .then_some(s)
 }
@@ -134,14 +134,14 @@ fn wraps(parent: &Node, child: &Node, kind: NodeKind) -> bool {
         && parent.adjustments.is_none()
 }
 
-fn dynamic(body: &Body<'_>, n: &Node) -> Option<()> {
+fn dynamic<'a>(body: &Body<'a>, n: &Node) -> Option<&'a Symbol> {
     let [p] = body.function.signature.parameters.as_slice() else {
         return None;
     };
     let [access] = body.function.accesses.as_slice() else {
         return None;
     };
-    let s = binding(body, p)?;
+    let s = binding(body, p, n.ty.as_deref()?)?;
     let token = target(body.reference(&n.id)?, TargetKind::Symbol, None)?;
     (!s.mutable
         && p.position == 0
@@ -151,7 +151,18 @@ fn dynamic(body: &Body<'_>, n: &Node) -> Option<()> {
         && access.node == n.id
         && access.symbol == s.id
         && access.mode == AccessMode::Read)
-        .then_some(())
+        .then_some(s)
+}
+
+/// Every caller binding must account for exactly one operand use.
+fn caller_bindings(f: &Function, variables: usize) -> bool {
+    variables <= 1
+        && f.signature.lifetimes.len() <= variables
+        && f.accesses.len() == variables
+        && f.refs.len() == 2 + variables
+        && f.signature.parameters.len() == variables
+        && f.symbols.len() == variables
+        && f.places.is_empty()
 }
 
 impl<'a> Site<'_, 'a> {
@@ -167,21 +178,26 @@ impl<'a> Site<'_, 'a> {
         let mut variables = 0;
         for id in call.children.get(1..)? {
             let node = body.node(id).ok()?;
-            let scalar = self.contract.scalar(self.tables, node.ty.as_deref()?)?;
-            let integer = match node.kind {
-                NodeKind::Identifier => {
-                    dynamic(body, node)?;
+            let ty = node.ty.as_deref()?;
+            let domain = self.contract.domain(self.tables, ty)?;
+            let integer = match (node.kind, domain) {
+                (NodeKind::Identifier, _) => {
+                    let symbol = dynamic(body, node)?;
+                    self.contract
+                        .parameter_type(self.tables, &f.signature, symbol)?;
                     variables += 1;
                     None
                 }
-                NodeKind::Operator if node.operator.as_deref()? == "neg" => {
+                (NodeKind::Operator, Domain::Scalar(scalar))
+                    if node.operator.as_deref()? == "neg" =>
+                {
                     let child = sequence.next()?;
                     if child.ty != node.ty || !wraps(node, child, NodeKind::Operator) {
                         return None;
                     }
                     literal(child, scalar, true)?
                 }
-                NodeKind::Literal => literal(node, scalar, false)?,
+                (NodeKind::Literal, Domain::Scalar(scalar)) => literal(node, scalar, false)?,
                 _ => return None,
             };
             if sequence.next()?.id != node.id || node.adjustments.is_some() {
@@ -189,18 +205,11 @@ impl<'a> Site<'_, 'a> {
             }
             args.push(Argument {
                 node,
-                scalar,
+                domain,
                 integer,
             });
         }
-        (sequence.next().is_none()
-            && variables <= 1
-            && f.accesses.len() == variables
-            && f.refs.len() == 2 + variables
-            && f.signature.parameters.len() == variables
-            && f.symbols.len() == variables
-            && f.places.is_empty())
-        .then_some(args)
+        (sequence.next().is_none() && caller_bindings(f, variables)).then_some(args)
     }
 
     fn stream_binding(&self, def: &Definition, body: &Body<'a>) -> Option<&'a Symbol> {
@@ -208,9 +217,10 @@ impl<'a> Site<'_, 'a> {
         let sig = &f.signature;
         let shape = def.callable.as_ref()?;
         let (tail, prefix) = sig.parameters.split_last()?;
-        let symbol = binding(body, tail)?;
+        let symbol = binding(body, tail, &tail.ty)?;
         let result = self.tables.ty(&sig.result).ok()?;
-        if def.modifiers != self.contract.declaration
+        if !sig.lifetimes.is_empty()
+            || def.modifiers != self.contract.declaration
             || shape.generics != 0
             || shape.receiver.is_some()
             || sig.receiver.is_some()
@@ -232,7 +242,7 @@ impl<'a> Site<'_, 'a> {
             return None;
         }
         for p in prefix {
-            let fixed = binding(body, p)?;
+            let fixed = binding(body, p, &p.ty)?;
             if fixed.id == symbol.id
                 || fixed.mutable
                 || fixed.scope != symbol.scope
@@ -272,10 +282,16 @@ impl<'a> Site<'_, 'a> {
             if operation.replace(method).is_some_and(|id| id != method) {
                 return None;
             }
-            let requested = self.contract.scalar(self.tables, call.ty.as_deref()?)?;
+            let requested = self.contract.domain(self.tables, call.ty.as_deref()?)?;
             reads.push((call, requested));
         }
-        Some(reads)
+        let library = self
+            .tables
+            .definition(operation?)
+            .ok()?
+            .compilation
+            .as_deref()?;
+        Some(Requests { library, reads })
     }
 
     fn method(&self, body: &Body<'_>, recv: &Node, call: &Node) -> Option<&'a str> {
@@ -422,6 +438,7 @@ impl<'a> Site<'_, 'a> {
 fn extras<'a>(
     mut arguments: Vec<Argument<'a>>,
     parameters: &[String],
+    requests: &Requests<'_>,
 ) -> Option<Vec<Argument<'a>>> {
     let fixed = arguments.get(..parameters.len())?;
     if !fixed
@@ -432,6 +449,7 @@ fn extras<'a>(
     {
         return None;
     }
+    requests.validate_pointers(fixed, arguments.get(parameters.len()..)?)?;
     Some(arguments.split_off(parameters.len()))
 }
 
@@ -466,7 +484,6 @@ impl<'a> Query<'_, 'a> {
             return None;
         }
         let arguments = site.arguments(&body, call, args)?;
-        let extras = extras(arguments, &signature.parameters)?;
         if !bounded(callee) {
             return None;
         }
@@ -479,8 +496,8 @@ impl<'a> Query<'_, 'a> {
             reader: &callee.id,
             call: &call.id,
             callee: &def.id,
-            extras,
-            requests: reads,
+            extras: extras(arguments, &signature.parameters, reads)?,
+            requests: &reads.reads,
         })
     }
 }
