@@ -1,6 +1,7 @@
 //! Direct, synchronous cleanup on completion of a fully recognized source body.
 //! Each owner must have the same closed local record type. The compiler resolves
 //! its one user destructor, and its only field needs no further drop glue.
+//! A flat pattern may split a tuple or record of such owners into bindings.
 
 mod emit;
 mod evidence;
@@ -9,9 +10,10 @@ mod plan;
 use super::Builder;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
-use rustc_hir::{self as hir, HirId};
+use rustc_hir::{self as hir, HirId, PatKind};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use serde_json::Value;
+use std::collections::HashSet;
 
 struct Method<'tcx> {
     owner: Ty<'tcx>,
@@ -23,7 +25,8 @@ struct Method<'tcx> {
 }
 
 /// The acquisition is a parameter or a binding initialized by the actual
-/// constructor. The only operation on its value is an implicit cleanup.
+/// constructor, directly or as one part of a destructured value. The only
+/// operation on the bound value is an implicit cleanup.
 struct Release {
     binding: HirId,
     site: HirId,
@@ -73,23 +76,55 @@ fn method<'tcx>(tcx: TyCtxt<'tcx>, owner: Ty<'tcx>) -> Option<Method<'tcx>> {
     })
 }
 
+/// The number of parts, if every part is an owner and the whole has no
+/// destructor. Once each part is moved out, the whole has nothing to release.
+fn parts<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, owner: Ty<'tcx>) -> Option<usize> {
+    match *whole.kind() {
+        ty::Tuple(items) => {
+            (!items.is_empty() && items.iter().all(|item| item == owner)).then_some(items.len())
+        }
+        ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
+            if adt.destructor(tcx).is_some() || adt.async_destructor(tcx).is_some() {
+                return None;
+            }
+            let fields = &adt.non_enum_variant().fields.raw;
+            let owned = fields
+                .iter()
+                .all(|field| field.ty(tcx, args).skip_norm_wip() == owner);
+            (!fields.is_empty() && owned).then_some(fields.len())
+        }
+        _ => None,
+    }
+}
+
 impl<'tcx> Builder<'_, 'tcx> {
-    fn direct_owners(&self) -> Option<Method<'tcx>> {
+    /// Each destructured parameter also has one unnamed symbol for its whole value.
+    fn split_parameters(&self, body: &hir::Body<'tcx>) -> HashSet<String> {
+        let params = body.params.iter().enumerate();
+        params
+            .filter(|(_, param)| !matches!(param.pat.kind, PatKind::Binding(..)))
+            .map(|(position, _)| format!("s{}.param{position}", self.prefix))
+            .collect()
+    }
+
+    fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Method<'tcx>> {
         if self.bound.iter().any(|id| id.owner.def_id != self.owner) {
             return None;
         }
         let first = *self.bound.iter().next()?;
         let owner = self.typeck.node_type_opt(first)?;
-        if self.bound.len() != self.symbols.len()
+        let split = self.split_parameters(body);
+        if self.bound.len() + split.len() != self.symbols.len()
             || !self
                 .bound
                 .iter()
                 .all(|&id| self.typeck.node_type_opt(id) == Some(owner))
             || !self.symbols.iter().all(|s| {
                 s["mutable"] == false
-                    && s["type"]
-                        .as_str()
-                        .is_some_and(|t| self.unit.has_workspace_destructor(t))
+                    && (s["id"].as_str().is_some_and(|id| split.contains(id))
+                        || s["type"]
+                            .as_str()
+                            .is_some_and(|t| self.unit.has_workspace_destructor(t)))
             })
         {
             return None;
@@ -120,7 +155,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         if places.is_empty()
             && nested.is_empty()
             && self.cleanup_source(body.value.hir_id)
-            && let Some(method) = self.direct_owners()
+            && let Some(method) = self.direct_owners(body)
             && let Some(releases) = plan::releases(self, body, &method)
         {
             emit::append(self, method, releases);

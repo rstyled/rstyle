@@ -1,6 +1,8 @@
 //! Ordinary capture and emission must agree on direct owner cleanup.
 use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
 
+mod patterns;
+
 const CASES: &str = r#"
 pub struct Mark(pub u16);
 impl Drop for Mark { fn drop(&mut self) {} }
