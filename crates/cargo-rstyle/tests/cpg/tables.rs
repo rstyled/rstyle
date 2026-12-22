@@ -250,3 +250,40 @@ fn saved_initialization_requires_the_same_storage_and_coverage() {
         .status = Status::Unknown;
     check(&doc, 0);
 }
+
+const ARGUMENTS: &str = r#"
+unsafe extern "C" fn number(_first: i32, mut tail: ...) {
+    let _ = unsafe { tail.next_arg::<i32>() };
+}
+unsafe extern "C" fn callback(_first: i32, mut tail: ...) {
+    let _ = unsafe { tail.next_arg::<*const fn(&'static ())>() };
+}
+pub unsafe fn read() { unsafe { number(3i32, 7i32) } }
+pub unsafe fn compared(p: *const fn(&'static ())) { unsafe { callback(3i32, p) } }
+"#;
+
+/// A store keeps whole records, so a fact that a run did not ask for must stay out of them.
+#[test]
+fn a_run_without_values_reports_no_fact_about_arguments() {
+    use rstyle_core::cpg::records::{Demand, records};
+
+    for value in emitted(ARGUMENTS) {
+        let supported = value["unit"]["target"]["triple"] == "aarch64-unknown-linux-gnu";
+        let document = serde_json::from_value(value).unwrap();
+        let found = |values| {
+            let demand = Demand {
+                graphs: true,
+                bounds: true,
+                values,
+                flow: true,
+                defects: true,
+            };
+            let rows = records(&document, demand).unwrap();
+            let reads = rows.iter().filter(|r| r.argument_reads.is_some());
+            let pairs = rows.iter().filter(|r| r.argument_type_pair.is_some());
+            [reads.count(), pairs.count()]
+        };
+        assert_eq!(found(true), [usize::from(supported); 2]);
+        assert_eq!(found(false), [0; 2]);
+    }
+}
