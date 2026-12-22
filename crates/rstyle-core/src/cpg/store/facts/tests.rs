@@ -934,3 +934,80 @@ fn values_keys_keep_the_producer_revision_and_target_even_under_one_profile() {
     toolchain.unit.as_mut().unwrap().toolchain.commit = Some("changed".into());
     assert_ne!(original, caller_key(&toolchain, demand));
 }
+
+fn values_only() -> Demand {
+    Demand {
+        values: true,
+        ..Default::default()
+    }
+}
+
+fn refused_values(store: &Path, name: &str) {
+    let err = records_and_demand_in_manifest(store, name, Some(values_only())).unwrap_err();
+    assert!(err.contains("does not guarantee"), "{err}");
+}
+
+#[test]
+fn an_unrequested_or_missing_values_demand_cannot_supply_an_analysis() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", ALL, false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let name = facts.finish().unwrap().manifest;
+    refused_values(store.path(), &name);
+    let objects = Objects::new(&store.path().join("objects"));
+    let mut legacy: Value = serde_json::from_slice(&objects.get(&name).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("demand");
+    let old = objects.put(legacy.to_string().as_bytes()).unwrap();
+    refused_values(store.path(), &old);
+    assert!(records_in_manifest(store.path(), &old).is_ok());
+}
+
+#[test]
+fn each_values_pack_must_belong_to_its_own_unit_under_the_current_schema() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    let read = facts.records(&document(&example()), Some("sha256:a"));
+    assert!(!read.unwrap().is_empty());
+    let name = facts.finish().unwrap().manifest;
+    let objects = Objects::new(&store.path().join("objects"));
+    let kept: Value = serde_json::from_slice(&objects.get(&name).unwrap()).unwrap();
+    for (map, field) in [
+        (DOCUMENTS, "unit"),
+        (DOCUMENTS, "schema"),
+        (MAP, "unit"),
+        (MAP, "schema"),
+    ] {
+        let mut edited = kept.clone();
+        let entries = edited["maps"][map].as_object_mut().unwrap();
+        entries.values_mut().next().unwrap()[field] = json!("another");
+        let name = objects.put(edited.to_string().as_bytes()).unwrap();
+        refused_values(store.path(), &name);
+        assert!(records_in_manifest(store.path(), &name).is_ok());
+    }
+}
+
+#[test]
+fn a_document_without_functions_has_no_missing_values() {
+    let store = tempfile::tempdir().unwrap();
+    let mut empty = example();
+    empty["unit"]["functions"] = json!([]);
+    empty["unit"]["id"] = json!("unit:empty");
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    for (doc, digest) in [(empty, "sha256:a"), (example(), "sha256:b")] {
+        facts.records(&document(&doc), Some(digest)).unwrap();
+        let name = facts.finish().unwrap().manifest;
+        let (rows, _, demand) =
+            records_and_demand_in_manifest(store.path(), &name, Some(values_only())).unwrap();
+        assert_eq!(rows.is_empty(), digest == "sha256:a");
+        assert!(demand.values);
+    }
+}
+
+#[test]
+fn a_run_that_kept_no_document_does_not_answer_for_values() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    refused_values(store.path(), &facts.finish().unwrap().manifest);
+}
