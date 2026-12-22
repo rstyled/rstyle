@@ -72,6 +72,33 @@ declaration = "explicit_value"
 "rust:i128" = { kind = "integer", bits = 128, signed = true }
 "rust:u128" = { kind = "integer", bits = 128, signed = false }
 
+# Only direct calls to a local definition with a linear, exclusive cursor.
+# This reports conditional read preconditions. Calls stay opaque to ordinary values.
+[pure_expressions.argument_reads]
+language_version = "2024"
+compiler = "rustc"
+target = "aarch64-unknown-linux-gnu"
+pointer_width = 64
+modifiers = ["unsafe", "variadic", "rust:foreign-abi"]
+declaration = ["unsafe", "variadic"]
+caller = ["unsafe"]
+method = ["unsafe", "const"]
+method_declaration = ["unsafe"]
+blocks = ["unsafe"]
+stream_modifiers = ["rust:needs-drop", "rust:lifetime-arguments"]
+result_index = 1
+stream = "rust:va_list"
+operation = "rust:va_list.next_arg"
+
+[pure_expressions.argument_reads.scalars]
+"rust:i32"   = { kind = "integer", bits = 32, signed = true }
+"rust:u32"   = { kind = "integer", bits = 32, signed = false }
+"rust:i64"   = { kind = "integer", bits = 64, signed = true }
+"rust:u64"   = { kind = "integer", bits = 64, signed = false }
+"rust:isize" = { kind = "integer", bits = 64, signed = true,  pointer_sized = true }
+"rust:usize" = { kind = "integer", bits = 64, signed = false, pointer_sized = true }
+"rust:f64"   = { kind = "float", bits = 64 }
+
 # A direct transmute preserves all bits. Only initialized unsigned words
 # of the same width are sources here. Restrict bool and char to valid encodings.
 [pure_expressions.reinterpretation]
