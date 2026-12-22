@@ -41,6 +41,10 @@ pub struct CommentSyntax {
     /// doc comments.
     #[serde(default)]
     above_signature: Vec<String>,
+    /// What opens and closes a string the frontend may give no literal for, the longest first. A
+    /// backslash in one keeps the character after it from closing it.
+    #[serde(default)]
+    strings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,7 +91,7 @@ impl CommentSyntax {
     }
 
     /// The end and category of a comment at the start of `rest`, `at` into `source`.
-    fn comment_at(&self, source: &str, at: usize) -> Option<(usize, CommentKind)> {
+    pub fn comment_at(&self, source: &str, at: usize) -> Option<(usize, CommentKind)> {
         let rest = &source[at..];
         let (opening, end) = match self
             .block
@@ -111,6 +115,22 @@ impl CommentSyntax {
         };
         let comment = &source[at..end];
         Some((end, self.kind(comment, &comment[opening.len()..])))
+    }
+
+    /// The end of a string at the start of `source[at..]`, when this language's can be read here.
+    pub fn string_at(&self, source: &str, at: usize) -> Option<usize> {
+        let quote = self
+            .strings
+            .iter()
+            .find(|quote| source[at..].starts_with(quote.as_str()))?;
+        let mut end = at + quote.len();
+        while !source[end..].starts_with(quote.as_str()) {
+            let mut rest = source[end..].chars();
+            let next = rest.next()?;
+            let escaped = if next == '\\' { rest.next() } else { None };
+            end += next.len_utf8() + escaped.map_or(0, char::len_utf8);
+        }
+        Some(end + quote.len())
     }
 
     fn kind(&self, comment: &str, text: &str) -> CommentKind {
