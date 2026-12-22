@@ -133,14 +133,15 @@ impl Evaluator<'_, '_, '_> {
                     .or_else(|| self.constructor_condition(node, parts, depth))?
             }
             (NodeKind::Call, [_, ..]) => self.call_value(node, depth)?,
-            (NodeKind::Cast, [id]) => self.cast_value(node, child(id)?, kind, depth)?,
+            (NodeKind::Cast, [_]) => self.cast_value(node, kind, depth)?,
             (NodeKind::Operator, _) => self.operation(node, kind, depth)?,
             _ => return None,
         };
         fits(&value, kind).then_some(value)
     }
 
-    fn cast_value(&self, node: &Node, arg: &Node, kind: Kind, depth: usize) -> Option<Scalar> {
+    fn cast_value(&self, node: &Node, kind: Kind, depth: usize) -> Option<Scalar> {
+        let arg = self.facts.body.node(node.children.first()?).ok()?;
         if self.facts.ty(arg)?.kind == TypeKind::Sum {
             return self.tag_operand(node);
         }

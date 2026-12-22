@@ -41,13 +41,10 @@ impl Evaluator<'_, '_, '_> {
                 {
                     return None;
                 }
-                self.selected(base, items.iter(), field, depth)
+                self.selected(base.children.iter().zip(items), field, depth)
             }
-            (NodeKind::IndexAccess, NodeKind::Array, [_, index])
-                if roles.contains("array_index") =>
-            {
-                let index = self.facts.body.node(index).ok()?;
-                self.array_element(node, base, index, depth)
+            (NodeKind::IndexAccess, NodeKind::Array, [_, _]) if roles.contains("array_index") => {
+                self.array_element(node, base, depth)
             }
             _ => None,
         }
@@ -83,13 +80,8 @@ impl Evaluator<'_, '_, '_> {
         }
     }
 
-    fn array_element(
-        &self,
-        node: &Node,
-        base: &Node,
-        index: &Node,
-        depth: usize,
-    ) -> Option<Scalar> {
+    fn array_element(&self, node: &Node, base: &Node, depth: usize) -> Option<Scalar> {
+        let index = self.facts.body.node(node.children.get(1)?).ok()?;
         let ty = self.facts.ty(base)?;
         let element = ty.element.as_ref()?;
         let length = ty.length?;
@@ -116,19 +108,22 @@ impl Evaluator<'_, '_, '_> {
         } else {
             return None;
         };
-        self.selected(base, std::iter::repeat(element), position, depth)
+        self.selected(
+            base.children.iter().zip(std::iter::repeat(element)),
+            position,
+            depth,
+        )
     }
 
     fn selected<'a>(
         &self,
-        base: &Node,
-        types: impl Iterator<Item = &'a String>,
+        elements: impl Iterator<Item = (&'a String, &'a String)>,
         position: usize,
         depth: usize,
     ) -> Option<Scalar> {
         let depth = depth.checked_sub(1)?;
         let mut selected = None;
-        for (i, (id, expected)) in base.children.iter().zip(types).enumerate() {
+        for (i, (id, expected)) in elements.enumerate() {
             let child = self.facts.body.node(id).ok()?;
             if child.ty.as_ref()? != expected {
                 return None;

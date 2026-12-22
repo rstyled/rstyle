@@ -39,7 +39,12 @@ impl Evaluator<'_, '_, '_> {
                 }
                 let lhs = self.unsigned_value(left, depth)?;
                 if matches!(op, "shl" | "shr") {
-                    return self.shift_wide(op, lhs, right, depth);
+                    let count = self.shift_count(right, depth)?;
+                    return if op == "shl" {
+                        lhs.checked_shl(count)
+                    } else {
+                        lhs.checked_shr(count)
+                    };
                 }
                 if right.ty != node.ty {
                     return None;
@@ -50,18 +55,14 @@ impl Evaluator<'_, '_, '_> {
         }
     }
 
-    fn shift_wide(&self, op: &str, lhs: u128, right: &Node, depth: usize) -> Option<u128> {
+    fn shift_count(&self, right: &Node, depth: usize) -> Option<u32> {
         let Kind::Int(_) = self.kind(right)? else {
             return None;
         };
         let Scalar::Int(n) = self.value(right, depth)? else {
             return None;
         };
-        match op {
-            "shl" => lhs.checked_shl(n.try_into().ok()?),
-            "shr" => lhs.checked_shr(n.try_into().ok()?),
-            _ => None,
-        }
+        n.try_into().ok()
     }
 }
 

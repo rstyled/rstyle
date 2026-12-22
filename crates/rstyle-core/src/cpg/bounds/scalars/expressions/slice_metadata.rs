@@ -39,7 +39,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
         let fixed = self.metadata_input(borrow, NodeKind::Reference, &roles.borrow)?;
         self.unsized_borrow(borrow, fixed, inner)?;
-        let length = self.repeated_count(fixed, source, roles, depth)?;
+        let length = self.repeated_count(fixed, source, depth)?;
         Some(Scalar::Int(i128::from(length)))
     }
 
@@ -87,13 +87,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(())
     }
 
-    fn repeated_count(
-        &self,
-        fixed: &Node,
-        source: &Type,
-        roles: &SliceMetadata,
-        depth: usize,
-    ) -> Option<u64> {
+    fn repeated_count(&self, fixed: &Node, source: &Type, depth: usize) -> Option<u64> {
+        let roles = self.profile.slice_metadata.as_ref()?;
         let initial = self.metadata_input(fixed, NodeKind::Array, &roles.repeat)?;
         let sequence = self.facts.ty(fixed)?;
         if sequence.kind != TypeKind::Sequence

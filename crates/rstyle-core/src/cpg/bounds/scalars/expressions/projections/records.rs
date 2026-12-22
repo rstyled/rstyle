@@ -34,7 +34,7 @@ impl Evaluator<'_, '_, '_> {
         }
         let types = initializer_types(fields, names)?;
         let position = names.iter().position(|name| name == &field.name)?;
-        self.selected(base, types.into_iter(), position, depth)
+        self.selected(base.children.iter().zip(types), position, depth)
     }
 }
 

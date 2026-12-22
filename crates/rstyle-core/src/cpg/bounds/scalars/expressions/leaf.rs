@@ -7,6 +7,12 @@ use crate::cpg::tree::Body;
 use crate::runtime_bounds::contracts::LeafCalls;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Default)]
+struct OperandOrder<'a> {
+    order: Vec<&'a str>,
+    seen: BTreeSet<&'a str>,
+}
+
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn leaf(&self, call: &Node, depth: usize) -> Option<Scalar> {
         let roles = self.profile.leaf_calls.as_ref()?;
@@ -120,11 +126,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     fn single_path(&self, expression: &'a Node, transfer: Option<&'a Node>) -> bool {
         let function = self.facts.body.function;
-        let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        if !self.operand_order(expression, &mut order, &mut seen, 32) {
+        let mut operands = OperandOrder::default();
+        if !self.operand_order(expression, &mut operands, 32) {
             return false;
         }
+        let mut order = operands.order;
         if let Some(jump) = transfer {
             order.push(&jump.id);
         }
@@ -133,14 +139,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && returns_normally(function, &order, transfer.is_some())
     }
 
-    fn operand_order(
-        &self,
-        node: &'a Node,
-        order: &mut Vec<&'a str>,
-        seen: &mut BTreeSet<&'a str>,
-        depth: usize,
-    ) -> bool {
-        if depth == 0 || !seen.insert(&node.id) {
+    fn operand_order(&self, node: &'a Node, operands: &mut OperandOrder<'a>, depth: usize) -> bool {
+        if depth == 0 || !operands.seen.insert(&node.id) {
             return false;
         }
         match (node.kind, node.children.len()) {
@@ -153,11 +153,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             let Ok(child) = self.facts.body.node(id) else {
                 return false;
             };
-            if !self.operand_order(child, order, seen, depth - 1) {
+            if !self.operand_order(child, operands, depth - 1) {
                 return false;
             }
         }
-        order.push(&node.id);
+        operands.order.push(&node.id);
         true
     }
 
