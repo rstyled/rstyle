@@ -202,3 +202,51 @@ fn saved_results_follow_callee_edits_and_declaration_values() {
     check(&doc, "10", false);
     check(&doc, "10", true);
 }
+
+#[test]
+fn saved_initialization_requires_the_same_storage_and_coverage() {
+    use rstyle_core::cpg::model::{Document, Status};
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::cpg::store::facts::FunctionFacts;
+
+    let source = "pub fn probe(b: bool) -> u8 { let n: u8; if b { n = 7; } else { n = 9; } n }\n";
+    let mut documents = emitted(source);
+    assert_eq!(documents.len(), 1);
+    let mut doc: Document = serde_json::from_value(documents.pop().unwrap()).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let check = |doc: &Document, expected: usize| {
+        let demand = Demand {
+            flow: true,
+            ..Demand::default()
+        };
+        for hits in [0, 1] {
+            let facts = FunctionFacts::new(store.path(), "test-build", demand, false);
+            let rows = facts.records(doc, None).unwrap();
+            assert_eq!(rows.len(), 1);
+            let flow = rows[0].flow.as_ref().unwrap();
+            assert_eq!(flow.local_initialization.len(), expected);
+            if let Some(read) = flow.local_initialization.values().next() {
+                assert!(read.entry.may_be_uninitialized);
+                assert_eq!(read.entry, read.after_binding);
+                assert!(!read.before_read.may_be_uninitialized);
+                assert_eq!(read.before_read.writes.len(), 2);
+            }
+            assert_eq!(facts.finish().unwrap().reused, hits);
+        }
+    };
+    check(&doc, 1);
+    // Change one storage fact without touching the source or any flow edge.
+    let bodies = doc.unit.as_mut().unwrap().functions.as_mut().unwrap();
+    let place = &mut bodies[0].places[0];
+    assert_eq!(place.escapes, Some(false));
+    place.escapes = Some(true);
+    check(&doc, 0);
+
+    doc.unit.as_mut().unwrap().functions.as_mut().unwrap()[0].places[0].escapes = Some(false);
+    doc.coverage
+        .capabilities
+        .get_mut("evaluation-order")
+        .unwrap()
+        .status = Status::Unknown;
+    check(&doc, 0);
+}
