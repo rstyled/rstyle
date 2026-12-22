@@ -161,7 +161,19 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
             fact.argument, fact.status
         )
     });
-    exact.chain(checks)
+    let reads = record
+        .argument_reads
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(move |r| {
+            let operand = r.operand.as_deref().unwrap_or("-");
+            format!(
+                "{name}  {}  conditional argument {} ({operand})  {} {}  {:?}",
+                r.call, r.position, r.reader, r.read, r.outcome
+            )
+        });
+    exact.chain(checks).chain(reads)
 }
 
 fn value_row(record: &Record) -> serde_json::Value {
@@ -171,6 +183,9 @@ fn value_row(record: &Record) -> serde_json::Value {
     });
     if !record.representations.is_empty() {
         row["representations"] = json!(record.representations);
+    }
+    if let Some(reads) = &record.argument_reads {
+        row["argument_reads"] = json!(reads);
     }
     row
 }

@@ -92,3 +92,76 @@ fn representations_distinguish_invalid_and_unknown_inputs_without_running_them()
         assert!(other.get("representations").is_none());
     }
 }
+
+const TAILS: &str = r#"
+unsafe extern "C" fn take(_prefix: i32, mut tail: ...) {
+    let _ = unsafe { tail.next_arg::<u32>() };
+    let _ = unsafe { tail.next_arg::<i32>() };
+}
+pub unsafe fn short() { unsafe { take(3i32, 0i32) } }
+pub unsafe fn negative() { unsafe { take(3i32, -1i32, 7i32) } }
+"#;
+
+#[test]
+fn conditional_reads_belong_to_the_call_site_and_stop_at_the_first_failure() {
+    let dir = one_crate(TAILS);
+    let manifest = dir.path().join("Cargo.toml");
+    let source = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(manifest, source.replace("2021", "2024")).unwrap();
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for paths in [captured, emitted] {
+        let docs = parsed(&paths);
+        let output: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let rows = output["functions"].as_array().unwrap();
+        let text = value_report(&paths, "text");
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|s| s.contains("conditional argument"))
+            .collect();
+        let reports: Vec<_> = rows
+            .iter()
+            .filter(|r| r.get("argument_reads").is_some())
+            .collect();
+        if docs[0]["unit"]["target"]["triple"] != "aarch64-unknown-linux-gnu" {
+            assert!(reports.is_empty());
+            assert!(lines.is_empty());
+            continue;
+        }
+        assert_eq!(reports.len(), 2);
+        assert_eq!(lines.len(), 3);
+        check_calls(&docs, &reports, &lines);
+    }
+}
+
+fn check_calls(docs: &[Value], reports: &[&Value], lines: &[&str]) {
+    let reader = function(docs, "take");
+    for (name, expected) in [
+        ("short", &["Matched", "Exhausted"][..]),
+        ("negative", &["Unrepresentable"][..]),
+    ] {
+        let caller = function(docs, name);
+        let row = reports
+            .iter()
+            .find(|r| r["function"] == caller["id"])
+            .unwrap();
+        assert_eq!(row["known"], serde_json::json!({}));
+        let reads = row["argument_reads"].as_array().unwrap();
+        assert_eq!(reads.len(), expected.len());
+        for (position, (read, outcome)) in reads.iter().zip(expected).enumerate() {
+            assert_eq!(read["position"], position);
+            assert_eq!(read["caller"], caller["id"]);
+            assert_eq!(read["reader"], reader["id"]);
+            assert_eq!(read["callee"], reader["definition"]);
+            assert_eq!(read["outcome"], outcome.to_ascii_lowercase());
+            assert_eq!(read["operand"].is_null(), *outcome == "Exhausted");
+            let call = read["call"].as_str().unwrap();
+            let operand = read["operand"].as_str().unwrap_or("-");
+            let body = reader["id"].as_str().unwrap();
+            let site = read["read"].as_str().unwrap();
+            let line = format!(
+                "{name}  {call}  conditional argument {position} ({operand})  {body} {site}  {outcome}"
+            );
+            assert!(lines.contains(&line.as_str()), "{lines:?}");
+        }
+    }
+}
