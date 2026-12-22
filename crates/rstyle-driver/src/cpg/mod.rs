@@ -249,7 +249,7 @@ fn document(
         ("layout", "bundled".into()),
         ("document", "unit".into()),
         ("producer", producer),
-        ("coverage", unit::coverage()),
+        ("coverage", unit::coverage(&functions)),
         ("unit", unit_record(tcx, unit, functions, name)),
     ])
 }
@@ -360,9 +360,9 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
     let implements = implemented(builder.unit, id);
     let definition = builder.unit.definition(id.to_def_id());
     let written = places::nested_places(tcx, id, &mut builder);
-    let (cfg, accesses) = control_flow(&builder, &root, (&places, &written));
-
     builder.record_drop_scopes(&root);
+    builder.add_scope_calls(body, (&places, &written));
+    let (cfg, accesses) = control_flow(&builder, &root, (&places, &written));
     let id_text = format!("fn:{}", crate::ids::def_id_str(tcx, id.to_def_id()));
     let mut function = object([
         ("id", id_text.into()),

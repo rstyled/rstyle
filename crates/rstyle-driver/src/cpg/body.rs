@@ -6,6 +6,7 @@
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
 //! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
 
+mod cleanup;
 mod drop_scopes;
 mod ignored_patterns;
 mod resource_writes;

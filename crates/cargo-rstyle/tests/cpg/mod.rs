@@ -529,6 +529,7 @@ mod ranges;
 mod resource_writes;
 #[cfg(unix)]
 mod runner;
+mod scope_calls;
 mod slice_metadata;
 mod stdin;
 mod store;

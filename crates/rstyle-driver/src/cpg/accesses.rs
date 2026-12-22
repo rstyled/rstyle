@@ -53,6 +53,7 @@ impl<'a> Accesses<'a> {
     /// A value use reads its symbol. An alternative of an or-pattern writes
     /// the symbol its first alternative declares.
     fn references(&mut self, records: &Records<'a>, patterns: &HashSet<&'a str>) {
+        let borrowed = scope_borrows(records.nodes);
         for reference in records.refs {
             if reference["target"]["kind"] != "symbol" {
                 continue;
@@ -61,9 +62,12 @@ impl<'a> Accesses<'a> {
             if node.is_some_and(|id| records.unread.contains(id)) {
                 continue;
             }
-            let mode = match node.is_some_and(|node| patterns.contains(node)) {
-                true => Mode::Write,
-                false => Mode::Read,
+            let mode = if node.is_some_and(|id| patterns.contains(id)) {
+                Mode::Write
+            } else if node.is_some_and(|id| borrowed.contains(id)) {
+                Mode::ReadWrite
+            } else {
+                Mode::Read
             };
             self.note(node, reference["target"]["id"].as_str(), mode);
         }
@@ -97,6 +101,17 @@ impl<'a> Accesses<'a> {
             self.note(node, place["root"]["symbol"].as_str(), mode);
         }
     }
+}
+
+/// Compiler-inserted borrows have no corresponding source place. An implicit
+/// exclusive receiver keeps the last definition visible at this use.
+fn scope_borrows(nodes: &[Value]) -> HashSet<&str> {
+    nodes
+        .iter()
+        .filter(|node| node["synthetic"] == true && node["original_kind"] == "scope_owner")
+        .filter(|node| node["adjustments"][0]["mode"] == "exclusive")
+        .filter_map(|node| node["id"].as_str())
+        .collect()
 }
 
 /// The nodes that are patterns, and the targets of compound assignments.

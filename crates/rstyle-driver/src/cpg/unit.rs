@@ -1178,7 +1178,18 @@ fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str>
 }
 
 /// Coverage this producer declares; every partial layer says what it leaves out.
-pub fn coverage() -> Value {
+pub fn coverage(functions: &[Value]) -> Value {
+    let calls = functions
+        .iter()
+        .filter(|f| f["extensions"]["rust:node-observations"].is_object())
+        .filter_map(|f| f["nodes"].as_array())
+        .flatten()
+        .any(|n| n["original_kind"] == "scope_call");
+    let implicit = if calls {
+        "Selected direct destructors on normal paths only. General implicit calls are unsupported"
+    } else {
+        "Destructors and implicit conversions are not emitted"
+    };
     let declare =
         |status: &str, description: &str| json!({"status": status, "description": description});
     json!({
@@ -1191,7 +1202,7 @@ pub fn coverage() -> Value {
             "integer-semantics": declare("approximated", "Integer widths and signedness are recorded where types are"),
             "mutability": declare("supported", "Binding mutability from HIR binding modes"),
             "aliasing": declare("approximated", "Places come from rustc's expression-use visitor for writes and exclusive borrows only"),
-            "implicit-calls": declare("unsupported", "Destructors and implicit conversions are not emitted"),
+            "implicit-calls": declare("unsupported", implicit),
             "constant-values": declare("unsupported", "Constant values are not emitted"),
             "evaluation-order": declare("supported", "Operands, assignments and branches in the order the language specifies"),
             "exceptional-flow": declare("unsupported", "A panic ends its path; unwinding is not a transfer"),
