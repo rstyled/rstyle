@@ -162,6 +162,22 @@ mod tests {
     }
 
     #[test]
+    fn wide_shifts_preserve_direction_and_never_mask_the_count() {
+        for (op, count, expected) in [
+            ("shl", 127, Some(127)),
+            ("shr", 127, Some(1)),
+            ("shl", 128, None),
+            ("shr", 128, None),
+            ("shl", 1_u128 << 32, None),
+            ("shr", 1_u128 << 32, None),
+        ] {
+            let mut doc = boundary(count);
+            doc["unit"]["functions"][1]["nodes"][1]["operator"] = json!(op);
+            check(doc, true, expected);
+        }
+    }
+
+    #[test]
     fn the_two_sides_of_the_overflow_boundary_round_differently() {
         let last = u128::MAX - (1u128 << 103);
         assert_eq!(super::rounded(last, 32), Some(f64::from(f32::MAX)));

@@ -10,8 +10,7 @@ use crate::runtime_bounds::contracts::{PureExpressions, StructuredControl};
 use examples::{block, counted, nested, pretest};
 use serde_json::{Value, json};
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-    let doc: Document = serde_json::from_value(doc).unwrap();
+fn control_profile(enabled: bool) -> PureExpressions {
     let mut roles = PureExpressions {
         local_bindings: true,
         mutable_locals: true,
@@ -29,6 +28,12 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
     };
     roles.types.insert("example:bool".to_owned());
     roles.operators.extend(["lt".to_owned(), "eq".to_owned()]);
+    roles
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let doc: Document = serde_json::from_value(doc).unwrap();
+    let roles = control_profile(enabled);
     with_facts(&doc, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &roles), want);
@@ -77,6 +82,26 @@ fn the_destination_is_lexical_and_can_cross_an_inner_loop() {
     let mut bad = nested(true);
     node(&mut bad, "inner")["label"] = json!("label");
     check(bad, true, None);
+}
+
+#[test]
+fn sibling_branches_share_the_plan_but_have_independent_depth_limits() {
+    let doc: Document = serde_json::from_value(nested(true)).unwrap();
+    let roles = control_profile(true);
+    with_facts(&doc, "top", |facts| {
+        let eval = super::Evaluator {
+            facts,
+            profile: &roles,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        let root = facts.body.root().unwrap();
+        // The shorter fallback is lowered first. The path through the inner
+        // loop and its labeled break still needs all nine levels.
+        let exact = eval.controlled_result(root, 9);
+        assert!(matches!(exact, Some(super::Scalar::Int(3))));
+        assert!(eval.controlled_result(root, 8).is_none());
+    });
 }
 
 #[test]
