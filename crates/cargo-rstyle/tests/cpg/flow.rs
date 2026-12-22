@@ -59,6 +59,13 @@ pub fn retry(left: u32, right: u32) -> u32 {
     }
 }
 
+pub fn guarded_empty(value: core::convert::Infallible, first: bool, second: bool) -> u8 {
+    match value {
+        _ if first => 1,
+        _ if second => 2,
+    }
+}
+
 pub fn refutable(left: u32, right: u32) -> u32 {
     match (left, right) {
         (x, 1) | (0, x) if x == 2 => x,
@@ -589,6 +596,17 @@ fn a_failed_guard_retries_the_other_binding_before_the_default() {
             .iter()
             .all(|e| e["source"] != *wrapper && e["target"] != *wrapper)
     );
+}
+
+#[test]
+fn a_guarded_last_arm_is_not_a_default_even_for_an_empty_type() {
+    // By-value Infallible is exhaustive without any unguarded arm.
+    let observed = function("guarded_empty");
+    let nodes = observed.record["nodes"].as_array().unwrap();
+    let guards = nodes.iter().filter(|node| node["kind"] == "match_guard");
+    assert_eq!(guards.count(), 2);
+    assert!(observed.edges_with("default").is_empty());
+    assert_eq!(function("refutable").edges_with("default").len(), 1);
 }
 
 #[test]

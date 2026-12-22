@@ -92,12 +92,35 @@ impl std::ops::Deref for Custom {
     type Target = [u8];
     fn deref(&self) -> &[u8] { &self.0 }
 }
+pub fn specialize(x: (for<'a> fn(&'a u8) -> bool,)) -> fn(&'static u8) -> bool {
+    let f = || {
+        let (call,): (fn(&'static u8) -> bool,) = x;
+        call
+    };
+    f()
+}
 pub fn tuple_skip(x: (u8,)) { let f = || { let (..) = x; }; f(); }
 pub fn struct_skip(x: S) { let f = || { let S(..) = x; }; f(); }
 pub fn single(x: E) { let f = || { let E::A(_) = x; }; f(); }
 pub fn array(x: [u8; 2]) { let f = || { let [_, _] = x; }; f(); }
 pub fn array_rest(x: [u8; 2]) { let f = || { let [..] = x; }; f(); }
 pub fn slice_rest(x: &[u8]) { let f = || { let [..] = *x; }; f(); }
+pub fn whole_array(x: [u8; 2]) -> [u8; 2] {
+    let f = || { let [all @ ..] = x; all };
+    f()
+}
+const SEED: (u8,) = (5,);
+pub fn named_constant() { let f = || { let (..) = SEED; }; f(); }
+pub fn shadowed(x: (u8,), input: (u8,)) -> (u8,) {
+    let (..) = input;
+    let f = || {
+        let (..) = x;
+        let x = input;
+        let (..) = x;
+        x
+    };
+    f()
+}
 pub fn element(x: [u8; 2]) { let f = || { let [y, _] = x; }; f(); }
 pub fn borrowed_element(x: &[u8; 2]) -> u8 {
     let f = || { let [first, ..] = x; *first };
@@ -115,10 +138,14 @@ pub fn argument_used(x: (u8,)) { let f = || { let (..) = std::hint::black_box(x)
 pub fn dead_binding(x: u8) { let f = || { return; let y = x; }; f(); }
 "#;
 
-fn capture_count(body: &Value) -> usize {
+fn captures(body: &Value) -> &[Value] {
     let nodes = body["nodes"].as_array().unwrap();
     let closure = nodes.iter().find(|node| node["kind"] == "closure").unwrap();
-    closure["captures"].as_array().unwrap().len()
+    closure["captures"].as_array().unwrap()
+}
+
+fn capture_count(body: &Value) -> usize {
+    captures(body).len()
 }
 
 fn assert_ignored_parameter(body: &Value) {
@@ -128,11 +155,37 @@ fn assert_ignored_parameter(body: &Value) {
     assert!(accesses.iter().all(|access| &access["symbol"] != symbol));
 }
 
+fn assert_pattern_roots(documents: &[Value]) {
+    let array = function(documents, "whole_array");
+    assert_eq!(capture_count(array), 1);
+    assert_eq!(reads(array), [true, true, true]);
+
+    let constant = function(documents, "named_constant");
+    assert_eq!(capture_count(constant), 0);
+    assert!(constant["refs"].as_array().unwrap().iter().any(|item| {
+        item["status"] == "resolved"
+            && item["target"]["kind"] == "definition"
+            && item["target"]["id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with("::SEED"))
+    }));
+
+    // The outer x is ignored. Its namesake inside the closure comes from input.
+    let shadow = function(documents, "shadowed");
+    assert_ignored_parameter(shadow);
+    assert_eq!(capture_count(shadow), 1);
+    assert_eq!(
+        captures(shadow)[0]["symbol"],
+        shadow["signature"]["parameters"][1]["symbol"]
+    );
+}
+
 #[test]
 fn ignored_upvar_patterns_do_not_read_their_parameter() {
     let dir = one_crate(PATTERNS);
     let (_, captured, emitted) = captured_and_emitted(dir.path());
     for documents in [parsed(&captured), parsed(&emitted)] {
+        assert_pattern_roots(&documents);
         let ignored = [
             "tuple_skip",
             "struct_skip",
@@ -167,6 +220,11 @@ fn ignored_upvar_patterns_do_not_read_their_parameter() {
             assert_eq!(capture_count(body), 1, "{name}");
             assert_eq!(reads(body), [true, true], "{name}");
         }
+        // Substituting 'static for a bound lifetime changes the tuple type
+        // without inserting a borrow. The extracted callback is still read.
+        let specialized = function(&documents, "specialize");
+        assert_eq!(capture_count(specialized), 1);
+        assert_eq!(reads(specialized), [true, true, true]);
         let adjusted = function(&documents, "borrowed_element");
         assert_eq!(capture_count(adjusted), 1);
         assert_eq!(reads(adjusted), [true, true, true]);

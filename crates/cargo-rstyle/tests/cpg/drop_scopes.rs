@@ -13,6 +13,17 @@ pub fn choose(_m: Marker, flag: bool) -> u8 {
 }
 pub fn temporary() { Marker; }
 pub fn nested() { let _f = || { let _x = Marker; }; }
+pub fn visible(_owner: Marker, input: Option<u8>) {
+    let Some(_) = input else { return; };
+}
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn labelled(_owner: Marker, input: Option<u8>) {
+    unsafe {
+        core::arch::asm!("/* {} */", label {
+            let Some(_) = input else { return; };
+        });
+    }
+}
 pub fn inlined(_m: Marker) { let _k = const { 1u8 }; }
 pub fn ordinary(_n: u8) { let _y = _n; }
 pub fn library(_s: String) {}
@@ -103,11 +114,36 @@ fn condition_scopes_follow_the_source_edition_and_keep_the_arm_guard() {
     }
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn check_label_scopes(documents: &[Value]) {
+    let missing = |body: &Value| {
+        observation(body)["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["role"] == "node" && s["syntax"] == "block" && s["node"].is_null())
+            .count()
+    };
+    assert_eq!(missing(function(documents, "visible")), 0);
+    let body = function(documents, "labelled");
+    let nodes = body["nodes"].as_array().unwrap();
+    let site = nodes
+        .iter()
+        .find(|node| node["reason"] == "Inline assembly is not modeled")
+        .unwrap();
+    assert!(site["children"].as_array().unwrap().is_empty());
+    // The unsupported label and its let-else block have lexical scopes,
+    // but neither block may borrow the assembly expression's node.
+    assert_eq!(missing(body), 2);
+}
+
 #[test]
 fn drop_scopes_preserve_arguments_bindings_and_closures() {
     let dir = one_crate(CASES);
     let (_, captured, emitted) = captured_and_emitted(dir.path());
     for documents in [parsed(&captured), parsed(&emitted)] {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        check_label_scopes(&documents);
         assert_bindings(function(&documents, "local"));
         assert_nested(function(&documents, "nested"));
         assert_anchors(function(&documents, "inlined"));
