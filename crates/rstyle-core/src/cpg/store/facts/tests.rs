@@ -965,6 +965,34 @@ fn an_unrequested_or_missing_values_demand_cannot_supply_an_analysis() {
 }
 
 #[test]
+fn the_original_values_scope_cannot_claim_new_comparisons() {
+    let store = tempfile::tempdir().unwrap();
+    let wanted = values_only();
+    let facts = FunctionFacts::new(store.path(), "build", wanted, false);
+    let doc = document(&example());
+    facts.records(&doc, Some("sha256:a")).unwrap();
+    let current = facts.finish().unwrap().manifest;
+    let (_, packs, demand) =
+        records_and_demand_in_manifest(store.path(), &current, Some(wanted)).unwrap();
+    assert_eq!((packs, demand), (1, wanted));
+
+    let objects = Objects::new(&store.path().join("objects"));
+    let mut old: Value = serde_json::from_slice(&objects.get(&current).unwrap()).unwrap();
+    let units = old["maps"][MAP].as_object_mut().unwrap();
+    let unit = &doc.unit.as_ref().unwrap().id;
+    let group = units.remove(&facts.entry_key(unit)).unwrap();
+    let earlier = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    let scope = sha256(format!("{FACTS_SCHEMA}\nbuild\n{earlier}").as_bytes());
+    units.insert(scoped_key(&scope, unit), group);
+    let name = objects.put(old.to_string().as_bytes()).unwrap();
+    refused_values(store.path(), &name);
+    let (historical, _, demand) =
+        records_and_demand_in_manifest(store.path(), &name, None).unwrap();
+    assert!(!historical.is_empty());
+    assert!(!demand.values);
+}
+
+#[test]
 fn each_values_pack_must_belong_to_its_own_unit_under_the_current_schema() {
     let store = tempfile::tempdir().unwrap();
     let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
@@ -1010,4 +1038,41 @@ fn a_run_that_kept_no_document_does_not_answer_for_values() {
     let store = tempfile::tempdir().unwrap();
     let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
     refused_values(store.path(), &facts.finish().unwrap().manifest);
+}
+
+#[test]
+fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
+    let store = tempfile::tempdir().unwrap();
+    let doc = document(&example());
+    let wanted = values_only();
+    let digest = "sha256:a";
+    let mut earlier = FunctionFacts::new(store.path(), "build", wanted, false);
+    let old = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    earlier.scope = sha256(format!("{FACTS_SCHEMA}\nbuild\n{old}").as_bytes());
+    let original = earlier.records(&doc, Some(digest)).unwrap();
+    assert!(!original.is_empty());
+    let legacy = earlier.finish().unwrap();
+    refused_values(store.path(), &legacy.manifest);
+
+    let current = FunctionFacts::new(store.path(), "build", wanted, false);
+    assert!(current.kept_document(digest).is_none());
+    let fresh = current.records(&doc, Some(digest)).unwrap();
+    assert_eq!(texts(&fresh), texts(&original));
+    let upgraded = current.finish().unwrap();
+    assert_eq!(upgraded.reused, 0);
+    assert_eq!(upgraded.derived, fresh.len());
+
+    let warm = FunctionFacts::new(store.path(), "build", wanted, false);
+    let entries = warm.kept_document(digest).unwrap();
+    assert_eq!(texts(&entries.records), texts(&fresh));
+    let kept = warm.finish().unwrap();
+    assert_eq!(kept.reused, fresh.len());
+    let (rows, _, demand) =
+        records_and_demand_in_manifest(store.path(), &kept.manifest, Some(wanted)).unwrap();
+    assert_eq!(demand, wanted);
+    assert_eq!(rows.len(), fresh.len());
+    for (read, expected) in rows.iter().zip(&fresh) {
+        assert_eq!(read.function, expected.function);
+        assert_eq!(read.exact_values, expected.exact_values);
+    }
 }

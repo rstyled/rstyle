@@ -5,6 +5,7 @@
 mod bytes;
 mod constructors;
 mod destructure;
+mod intervals;
 mod layout;
 mod leaf;
 mod locals;
@@ -155,7 +156,9 @@ impl Evaluator<'_, '_, '_> {
     fn call_value(&self, node: &Node, depth: usize) -> Option<Scalar> {
         let intrinsic = match node.children.as_slice() {
             [_] => self.call(node, depth),
-            [_, _] => self.layout_query(node),
+            [receiver, argument] => self
+                .layout_query(node)
+                .or_else(|| self.membership(node, receiver, argument)),
             _ => None,
         };
         intrinsic.or_else(|| self.leaf(node, depth))

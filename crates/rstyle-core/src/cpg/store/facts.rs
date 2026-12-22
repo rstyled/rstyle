@@ -36,6 +36,7 @@
 use super::super::model::{Definition, Document, File, Function, Unit, spans_reached};
 use super::super::records::{self, Demand, Measured, Record};
 use super::{Objects, sha256};
+use crate::runtime_bounds::contracts::Profiles;
 use crate::wording::Wording;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -139,7 +140,7 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     } = demand;
     let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
     if values {
-        asked.push_str(" values=true argument-reads=1");
+        asked.push_str(" values=true argument-reads=1 interval-membership=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -960,27 +961,30 @@ impl<'a> Said<'a> {
 struct Hashing(Sha256);
 
 impl Hashing {
-    /// A callee can change a caller's exact values, bounds or exit paths.
-    /// Fingerprint bodies once for the analyses which can cross a call boundary.
     fn dependencies(&mut self, document: &Document, unit: &Unit, demand: Demand) {
-        let functions = unit.functions.as_deref().unwrap_or_default();
         let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
         let profiles = contracts.profiles(&unit.language.name, &document.producer);
+        self.analyses(unit, &profiles, demand);
+    }
+
+    /// A callee can change a caller's exact values, bounds or exit paths.
+    /// Fingerprint bodies once for the analyses which can cross a call boundary.
+    fn analyses(&mut self, unit: &Unit, profiles: &Profiles<'_>, demand: Demand) {
+        let functions = unit.functions.as_deref().unwrap_or_default();
         let values = demand.bounds || demand.values;
         let pure = profiles.pure_expressions.filter(|_| values);
         if pure.is_some_and(|p| p.named_constants) {
             self.write(&unit.values)
                 .expect("declaration values serialize");
         }
-        let arguments = pure
-            .filter(|_| demand.values)
-            .and_then(|p| p.argument_reads.as_ref());
-        if let Some(contract) = arguments {
-            self.write(contract).expect("argument profiles serialize");
+        let queries = pure.filter(|_| demand.values);
+        if let Some(rules) = queries {
+            self.write(&(&rules.interval_membership, &rules.argument_reads))
+                .expect("value rules serialize");
         }
         let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
         if invokes
-            || arguments.is_some()
+            || queries.is_some_and(|p| p.argument_reads.is_some())
             || (values && profiles.scalar.is_some())
             || (demand.flow && profiles.flow.is_some())
         {

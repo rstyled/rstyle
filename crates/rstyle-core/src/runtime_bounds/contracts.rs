@@ -10,6 +10,7 @@ mod argument_reads;
 mod call_roles;
 mod communication_roles;
 mod extension;
+pub(crate) mod intervals;
 mod invocation;
 mod iteration;
 mod iteration_roles;
@@ -25,6 +26,7 @@ pub use argument_reads::ArgumentReads;
 pub(crate) use argument_reads::ArgumentScalar;
 pub use call_roles::{CallRoles, CallRule};
 pub use communication_roles::{CommunicationRoles, CommunicationRule};
+pub use intervals::IntervalMembership;
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
 pub use iteration_roles::{IterationRoles, IterationRule, MemberRelation};
 pub use local_initialization::LocalInitialization;
@@ -268,6 +270,8 @@ pub struct PureExpressions {
     /// Methods returning the bit representation of a binary float as an unsigned integer.
     #[serde(default)]
     pub float_bits: std::collections::BTreeSet<String>,
+    /// Membership of a closed integer in a fresh, completely specified interval.
+    pub interval_membership: Option<IntervalMembership>,
     pub byte_reads: Option<ByteReads>,
     pub slice_metadata: Option<SliceMetadata>,
     pub layout: Option<LayoutQueries>,
@@ -680,6 +684,11 @@ impl Contracts {
             && let Some(reads) = &profile.argument_reads
         {
             reads.validate(profile, ns)?;
+        }
+        if let Some(profile) = pure
+            && let Some(intervals) = &profile.interval_membership
+        {
+            intervals.validate(profile, ns)?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }
