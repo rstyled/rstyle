@@ -6,7 +6,9 @@ mod links;
 mod sites;
 
 use super::super::direct_writes;
-use super::{AccessMode, BTreeSet, Cursor, Evaluator, LIMIT, Node, NodeKind, Scalar, TypeKind};
+use super::{
+    AccessMode, BTreeSet, Cursor, Evaluator, LIMIT, Node, NodeKind, Scalar, TypeKind, Walk,
+};
 use crate::cpg::model::Symbol;
 
 struct Frame<'a> {
@@ -15,6 +17,12 @@ struct Frame<'a> {
     statement: &'a Node,
     assignment: &'a Node,
     tail: &'a Node,
+}
+
+/// Direct assignment binds a single destination from the pre-write values.
+struct Snapshot<'a> {
+    destination: &'a Symbol,
+    values: Vec<Scalar>,
 }
 
 struct Plan<'a> {
@@ -55,7 +63,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             || Some(writes),
         )?;
         let plan = self.transfer_plan(frame.assignment, &mut cursor, hidden)?;
-        let result = self.execute_transfers(&frame, &plan, &mut cursor, depth)?;
+        let result = self.execute_transfers(
+            &frame,
+            &plan,
+            &mut Walk {
+                cursor: &mut cursor,
+                depth,
+            },
+        )?;
         for block in frame.blocks.iter().rev() {
             cursor.visit(block, None)?;
         }
@@ -93,9 +108,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return Some(Frame {
                 blocks,
                 declarations: declarations.to_vec(),
-                statement: *statement,
+                statement,
                 assignment,
-                tail: *tail,
+                tail,
             });
         }
         None
@@ -126,25 +141,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
         if frame.tail.kind == NodeKind::IndexAccess {
-            return self.sequence_transfers(frame, plan, cursor, depth);
+            return self.sequence_transfers(frame, plan, walk);
         }
-        self.direct_transfers(frame, plan, cursor, depth)
+        self.direct_transfers(frame, plan, walk)
     }
 
     fn direct_transfers(
         &self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
-        let (destination, snapshot) = self.transfer_snapshot(frame, plan, cursor, depth)?;
-        let value = self.assigned_slot(plan, destination, &snapshot, cursor)?;
-        plan.finish_direct(frame, cursor)?;
+        let snapshot = self.transfer_snapshot(frame, plan, walk)?;
+        let value = self.assigned_slot(plan, &snapshot, walk.cursor)?;
+        plan.finish_direct(frame, walk.cursor)?;
         Some(value)
     }
 
@@ -152,23 +165,25 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
-    ) -> Option<(&'a Symbol, Vec<Scalar>)> {
+        walk: &mut Walk<'_, 'a>,
+    ) -> Option<Snapshot<'a>> {
         let destination = self.destination(frame)?;
         let binding = self.facts.body.node(destination.node.as_deref()?).ok()?;
         // A declaration access does not give an uninitialized local a value.
-        cursor.visit(*frame.declarations.first()?, None)?;
-        cursor.visit(binding, Some(AccessMode::Write))?;
-        let snapshot = self.initial_slots(plan.right, cursor, depth)?;
-        Some((destination, snapshot))
+        walk.cursor
+            .visit(frame.declarations.first().copied()?, None)?;
+        walk.cursor.visit(binding, Some(AccessMode::Write))?;
+        let values = self.initial_slots(plan.right, walk.cursor, walk.depth)?;
+        Some(Snapshot {
+            destination,
+            values,
+        })
     }
 
     fn assigned_slot(
         &self,
         plan: &Plan<'a>,
-        destination: &'a Symbol,
-        snapshot: &[Scalar],
+        snapshot: &Snapshot<'a>,
         cursor: &mut Cursor<'a>,
     ) -> Option<Scalar> {
         let mut value = None;
@@ -177,12 +192,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 cursor.visit(target, None)?;
                 continue;
             };
-            self.direct_reference(target, destination)?;
+            self.direct_reference(target, snapshot.destination)?;
             if value.is_some() || !cursor.writes.remove(target.id.as_str()) {
                 return None;
             }
             cursor.visit(target, Some(AccessMode::Write))?;
-            value = Some(snapshot.get(index)?.clone());
+            value = Some(snapshot.values.get(index)?.clone());
         }
         value
     }

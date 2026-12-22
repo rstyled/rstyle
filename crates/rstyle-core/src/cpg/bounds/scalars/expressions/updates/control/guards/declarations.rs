@@ -2,7 +2,7 @@
 //! adjacent bottom-typed block must return directly to the function exit.
 
 use super::super::TypeKind;
-use super::{Action, Edge, Evaluator, Node, NodeKind, Program};
+use super::{Action, Edge, Evaluator, Lowering, Node, NodeKind};
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(in super::super) fn conditional_binding(&self, node: &Node) -> bool {
@@ -34,8 +34,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         node: &'a Node,
         next: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
         let [symbol] = self.facts.body.function.symbols.as_slice() else {
             return None;
@@ -51,7 +50,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        let target = self.fallback_return(fallback, plan, depth)?;
+        let target = self.fallback_return(fallback, lower)?;
         let yes = Edge {
             kind: "true",
             ..next
@@ -61,15 +60,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
             kind: "false",
             role: None,
         };
-        self.guard_condition(node, (yes, no), plan, depth)
+        self.guard_condition(node, (yes, no), lower)
     }
 
-    fn fallback_return(
-        &self,
-        block: &'a Node,
-        plan: &mut Program<'a>,
-        depth: usize,
-    ) -> Option<&'a str> {
+    fn fallback_return(&self, block: &'a Node, lower: &mut Lowering<'_, 'a>) -> Option<&'a str> {
         let function = self.facts.body.function;
         let [exit] = function.cfg.exits.as_slice() else {
             return None;
@@ -91,18 +85,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         // The block has no reachable join after an unconditional return.
-        plan.omitted += 1;
+        lower.plan.omitted += 1;
         let leave = Edge {
             target: &exit.id,
             kind: "return",
             role: None,
         };
-        let target = plan.put(jump, Action::Join, leave)?;
+        let target = lower.plan.put(jump, Action::Join, leave)?;
         self.eager(
             value,
             (Action::Output(value), Edge::normal(target)),
-            plan,
-            depth.checked_sub(2)?,
+            &mut lower.descend(2)?,
         )
     }
 }

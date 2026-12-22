@@ -14,8 +14,23 @@ mod structure;
 mod tests;
 
 use super::{Evaluator, Kind, LIMIT, Node, NodeKind, Scalar, TypeKind, fits};
-use graph::{Action, Edge, Program};
+use graph::{Action, Edge, Execution, Program};
 use stored::Frame;
+
+/// Each subtree shares the program but spends only its own recursion budget.
+struct Lowering<'p, 'a> {
+    plan: &'p mut Program<'a>,
+    depth: usize,
+}
+
+impl<'a> Lowering<'_, 'a> {
+    fn descend(&mut self, levels: usize) -> Option<Lowering<'_, 'a>> {
+        Some(Lowering {
+            plan: self.plan,
+            depth: self.depth.checked_sub(levels)?,
+        })
+    }
+}
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(in crate::cpg::bounds::scalars::expressions) fn controlled_result(
@@ -25,24 +40,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<Scalar> {
         let mut program = Program::default();
         let exit = self.control_inputs(root, &mut program)?;
-        let first = self.control_block(root, Edge::normal(exit), &mut program, depth)?;
-        program.verify(self.facts.body.function, first, exit)?;
-        let output = self.clone().execute_control(&program, first, exit, depth)?;
+        let mut lower = Lowering {
+            plan: &mut program,
+            depth,
+        };
+        let first = self.control_block(root, Edge::normal(exit), &mut lower)?;
+        let execution = program.verify(self.facts.body.function, first, exit)?;
+        let output = self.clone().execute_control(execution, depth)?;
         fits(&output, self.kind(root)?).then_some(output)
     }
 
     /// Enter once, charge each subsequent edge including the normal exit, and
     /// never renew the budget when entering or restarting an inner loop.
-    fn execute_control(
-        &mut self,
-        program: &Program<'a>,
-        mut at: &'a str,
-        exit: &str,
-        depth: usize,
-    ) -> Option<Scalar> {
+    fn execute_control(&mut self, execution: Execution<'_, 'a>, depth: usize) -> Option<Scalar> {
         let mut frame = Frame::default();
+        let mut at = execution.first;
         for _ in 1..LIMIT {
-            let (action, next) = program.instruction(at)?;
+            let (action, next) = execution.program.instruction(at)?;
             let edge = self.execute_action((action, next), &mut frame, depth)?;
             if matches!(action, Action::EndGuard)
                 || matches!(edge.kind, "false" | "default" | "break" | "continue")
@@ -50,8 +64,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
             {
                 self.leave_guards();
             }
-            at = program.target(edge)?;
-            if at == exit {
+            at = execution.program.target(edge)?;
+            if at == execution.exit {
                 return frame.result;
             }
         }
@@ -68,7 +82,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             Action::Join => next,
             _ if frame.result.is_some() => return None,
             Action::StoreSum(input, initial) => {
-                frame.store(self, input, initial, depth)?;
+                frame.store(input, initial, |arg| self.value(arg, depth))?;
                 next
             }
             Action::Pattern(_, _, _)
@@ -92,24 +106,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 next
             }
             Action::Assign(operation, place, rhs) => {
-                self.execute_write(operation, place, rhs, depth)?;
+                let key = self.mutable_slot()?.node.as_ref()?;
+                let value = self.value(rhs, depth)?;
+                let updated = self.updated_value(operation, (key, self.kind(place)?), value)?;
+                *self.locals.get_mut(key)? = updated;
                 next
             }
             _ => return None,
         })
-    }
-
-    fn execute_write(
-        &mut self,
-        operation: &Node,
-        place: &Node,
-        rhs: &Node,
-        depth: usize,
-    ) -> Option<()> {
-        let key = self.mutable_slot()?.node.as_ref()?;
-        let value = self.value(rhs, depth)?;
-        let updated = self.updated_value(operation, self.kind(place)?, key, value)?;
-        *self.locals.get_mut(key)? = updated;
-        Some(())
     }
 }

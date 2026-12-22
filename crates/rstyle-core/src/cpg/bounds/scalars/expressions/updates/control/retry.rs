@@ -2,7 +2,7 @@
 //! dispatch follows a false outcome. Capture the scrutinee once so guard
 //! writes cannot change the second candidate's input.
 
-use super::{Action, Edge, Evaluator, Frame, Kind, Node, NodeKind, Program, Scalar, TypeKind};
+use super::{Action, Edge, Evaluator, Frame, Kind, Lowering, Node, NodeKind, Scalar, TypeKind};
 
 #[derive(Clone, Copy)]
 pub(super) struct Retry<'a> {
@@ -96,22 +96,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         test: &'a Node,
         (yes, no): (Edge<'a>, Edge<'a>),
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let join = self.shared_guard(test, (yes, no), plan, depth)?;
-        let enter = self.retry_choices(join, no, plan, depth)?;
-        self.retry_subject(enter, plan, depth)
+        let join = self.shared_guard(test, (yes, no), lower)?;
+        let enter = self.retry_choices(join, no, lower)?;
+        self.retry_subject(enter, lower)
     }
 
     fn shared_guard(
         &self,
         test: &'a Node,
         (yes, no): (Edge<'a>, Edge<'a>),
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let retry = plan.retry?;
+        let retry = lower.plan.retry?;
         let dispatch = retry.guard.id.as_str();
         if !matches!(
             test.kind,
@@ -121,32 +119,33 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
         // Only the two arm wrappers are omitted. The guard wrapper is the
         // retry decision, with distinct case and default transfers.
-        plan.omitted += 2;
+        lower.plan.omitted += 2;
         let failed = Edge {
             target: dispatch,
             ..no
         };
-        let guard = self.guard_chain(test, (yes, failed), plan, depth)?;
-        plan.put(retry.pattern, Action::Join, Edge::normal(guard))
+        let guard = self.guard_chain(test, (yes, failed), lower)?;
+        lower
+            .plan
+            .put(retry.pattern, Action::Join, Edge::normal(guard))
     }
 
     fn retry_choices(
         &self,
         join: &'a str,
         no: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<Edge<'a>> {
-        let retry = plan.retry?;
+        let retry = lower.plan.retry?;
         let first = self.facts.body.child(retry.pattern, 0).ok()?;
         let second = self.facts.body.child(retry.pattern, 1).ok()?;
-        let initial = self.tuple_steps(first, Edge::normal(join), plan, depth)?;
-        let other = self.tuple_steps(second, Edge::normal(join), plan, depth)?;
+        let initial = self.tuple_steps(first, Edge::normal(join), lower)?;
+        let other = self.tuple_steps(second, Edge::normal(join), lower)?;
         let again = Edge {
             kind: "case",
             ..Edge::normal(other)
         };
-        plan.put(
+        lower.plan.put(
             retry.guard,
             Action::RetryPair(retry.sites, again),
             Edge {
@@ -160,17 +159,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
         })
     }
 
-    fn retry_subject(
-        &self,
-        enter: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
-    ) -> Option<&'a str> {
-        let retry = plan.retry?;
-        let mut entry = plan.put(retry.subject, Action::StartPair(retry), enter)?;
+    fn retry_subject(&self, enter: Edge<'a>, lower: &mut Lowering<'_, 'a>) -> Option<&'a str> {
+        let retry = lower.plan.retry?;
+        let mut entry = lower
+            .plan
+            .put(retry.subject, Action::StartPair(retry), enter)?;
         for id in retry.subject.children.iter().rev() {
             let item = self.facts.body.node(id).ok()?;
-            entry = self.eager(item, (Action::Join, Edge::normal(entry)), plan, depth)?;
+            entry = self.eager(item, (Action::Join, Edge::normal(entry)), lower)?;
         }
         Some(entry)
     }

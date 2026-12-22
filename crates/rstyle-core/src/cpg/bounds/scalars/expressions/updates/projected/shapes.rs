@@ -1,6 +1,6 @@
 //! Type, slot and member identity checks for flat, disjoint local storage.
 
-use super::{AccessMode, Cursor, Evaluator, Kind, Node, NodeKind, Scalar, TypeKind};
+use super::{AccessMode, Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, Walk};
 use crate::cpg::bounds::scalars::expressions::projections::initializer_types;
 use crate::cpg::model::Scope;
 
@@ -70,12 +70,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         node: &'a Node,
         initial: &'a Node,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<usize> {
         let base = self.facts.body.child(node, 0).ok()?;
         self.direct_base(base, initial)?;
-        cursor.visit(base, Some(AccessMode::Read))?;
+        walk.cursor.visit(base, Some(AccessMode::Read))?;
         let position = match (initial.kind, node.kind, node.children.as_slice()) {
             (NodeKind::Array, NodeKind::IndexAccess, [_, index])
                 if node.member.is_none() && node.member_index.is_none() =>
@@ -87,7 +86,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 if ty.signed {
                     return None;
                 }
-                let Scalar::Int(n) = self.operand(index, cursor, depth)? else {
+                let Scalar::Int(n) = self.operand(index, walk.cursor, walk.depth)? else {
                     return None;
                 };
                 usize::try_from(n).ok()?

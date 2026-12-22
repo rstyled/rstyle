@@ -71,7 +71,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             }
             self.run_statement(statement, cursor, depth)?;
         }
-        self.discard_tail(initial, tail, cursor, depth)?;
+        self.discard_tail((initial, tail), cursor, depth)?;
         for step in [block, initial] {
             cursor.visit(step, None)?;
         }
@@ -80,8 +80,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     fn discard_tail(
         &self,
-        initial: &'a Node,
-        tail: &'a Node,
+        (initial, tail): (&'a Node, &'a Node),
         cursor: &mut Cursor<'a>,
         depth: usize,
     ) -> Option<()> {
@@ -104,7 +103,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 self.discard_operand(tail, cursor, depth)?;
             }
             NodeKind::FieldAccess if self.profile.projections.contains("tuple_field") => {
-                self.discard_tuple(initial, tail, cursor, depth)?;
+                self.discard_tuple((initial, tail), cursor, depth)?;
             }
             _ => return None,
         }
@@ -113,8 +112,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     fn discard_tuple(
         &self,
-        read: &'a Node,
-        tuple: &'a Node,
+        (read, tuple): (&'a Node, &'a Node),
         cursor: &mut Cursor<'a>,
         depth: usize,
     ) -> Option<()> {

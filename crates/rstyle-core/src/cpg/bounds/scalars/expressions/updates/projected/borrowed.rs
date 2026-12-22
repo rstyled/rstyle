@@ -7,7 +7,10 @@ use super::{
     AccessMode, Cursor, Evaluator, Kind, Node, NodeKind, Scalar, Storage, Symbol, TypeKind,
 };
 
-struct Bindings<'a> {
+/// A single checked load from a shared field and an update of its disjoint slot.
+struct Fields<'a, 'p> {
+    cursor: Cursor<'a>,
+    load: &'p str,
     shared: &'a Symbol,
     slot: &'a Symbol,
 }
@@ -37,30 +40,28 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
         self.closed_update(root, &roles.modifiers)?;
         let [declaration, statement, tail] = self.borrowed_steps(root)?;
-        let bindings = self.field_bindings(root)?;
-        let mut cursor = Cursor::linear(
-            function,
-            |a| self.field_access(a),
-            || direct_writes(function, bindings.slot),
-        )?;
-        let (initial, borrowed) = self.split_record(declaration, &bindings, &mut cursor, depth)?;
-        let update = self.shared_update(statement, &bindings, load, &mut cursor)?;
-        self.field_result_path(tail, root, bindings.slot, cursor)?;
-        let key = bindings.slot.node.as_ref()?;
+        let mut fields = self.field_bindings(root, load)?;
+        let (initial, borrowed) = self.split_record(declaration, &mut fields, depth)?;
+        let update = self.shared_update(statement, &mut fields)?;
+        self.field_result_path(tail, root, &mut fields)?;
+        let key = fields.slot.node.as_ref()?;
         let mut scope = self.clone();
         scope.locals.insert(key.clone(), initial);
-        scope.updated_value(update, self.kind(root)?, key, borrowed)
+        scope.updated_value(update, (key, self.kind(root)?), borrowed)
     }
 
     fn borrowed_steps(&self, root: &'a Node) -> Option<[&'a Node; 3]> {
         let function = self.facts.body.function;
         let children = self.facts.body.children(root).ok()?;
         let steps = match children.as_slice() {
-            &[a, b, c] => [a, b, c],
-            &[item, a, b, c] if item.kind == NodeKind::ItemDeclaration && self.inert_item(item) => {
-                [a, b, c]
+            [item, rest @ ..]
+                if rest.len() == 3
+                    && item.kind == NodeKind::ItemDeclaration
+                    && self.inert_item(item) =>
+            {
+                rest
             }
-            _ => return None,
+            all => all,
         };
         let items = function
             .nodes
@@ -70,23 +71,25 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if items + 3 != children.len() {
             return None;
         }
-        Some(steps)
+        steps.try_into().ok()
     }
 
     fn field_result_path(
         &self,
         tail: &'a Node,
         root: &'a Node,
-        slot: &Symbol,
-        mut cursor: Cursor<'a>,
+        fields: &mut Fields<'a, '_>,
     ) -> Option<()> {
-        self.direct_reference(tail, slot)?;
-        cursor.visit(tail, Some(AccessMode::Read))?;
-        cursor.visit(root, None)?;
-        cursor.finished(self.facts.body.function).then_some(())
+        self.direct_reference(tail, fields.slot)?;
+        fields.cursor.visit(tail, Some(AccessMode::Read))?;
+        fields.cursor.visit(root, None)?;
+        fields
+            .cursor
+            .finished(self.facts.body.function)
+            .then_some(())
     }
 
-    fn field_bindings(&self, root: &Node) -> Option<Bindings<'a>> {
+    fn field_bindings<'p>(&self, root: &Node, load: &'p str) -> Option<Fields<'a, 'p>> {
         let f = self.facts.body.function;
         let [a, b] = f.symbols.as_slice() else {
             return None;
@@ -123,7 +126,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && reference.modifiers.is_empty()
             && reference.definition.is_none()
             && reference.normalized.is_none())
-        .then_some(Bindings { shared, slot })
+        .then_some(())?;
+        let cursor = Cursor::linear(f, |a| self.field_access(a), || direct_writes(f, slot))?;
+        Some(Fields {
+            cursor,
+            load,
+            shared,
+            slot,
+        })
     }
 
     fn field_access(&self, access: &Access) -> bool {
@@ -143,14 +153,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
     fn split_record(
         &self,
         declaration: &'a Node,
-        bindings: &Bindings<'a>,
-        cursor: &mut Cursor<'a>,
+        fields: &mut Fields<'a, '_>,
         depth: usize,
     ) -> Option<(Scalar, Scalar)> {
         let parts = self.facts.body.children(declaration).ok()?;
-        let &[pattern, initial] = parts.as_slice() else {
-            return None;
-        };
+        let [pattern, initial]: [&Node; 2] = parts.try_into().ok()?;
         if declaration.kind != NodeKind::LocalDeclaration
             || declaration.ty != initial.ty
             || pattern.ty != initial.ty
@@ -165,21 +172,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
         // can produce either component. Check all operands before binding.
         for id in &initial.children {
             let field = self.facts.body.node(id).ok()?;
-            if field.kind != NodeKind::Literal || field.ty != bindings.slot.ty {
+            if field.kind != NodeKind::Literal || field.ty != fields.slot.ty {
                 return None;
             }
         }
-        let slots = self.initial_slots(initial, cursor, depth)?;
-        cursor.visit(declaration, None)?;
-        self.bind_fields(pattern, Storage { initial, slots }, bindings, cursor)
+        let slots = self.initial_slots(initial, &mut fields.cursor, depth)?;
+        fields.cursor.visit(declaration, None)?;
+        self.bind_fields(pattern, Storage { initial, slots }, fields)
     }
 
     fn bind_fields(
         &self,
         pattern: &'a Node,
         Storage { initial, slots }: Storage<'a>,
-        bindings: &Bindings<'a>,
-        cursor: &mut Cursor<'a>,
+        fields: &mut Fields<'a, '_>,
     ) -> Option<(Scalar, Scalar)> {
         let roles = self.profile.node_observations.as_ref()?;
         let extensions = self.facts.body.function.extensions.as_ref()?;
@@ -205,23 +211,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 return None;
             }
             match binding.binding_mode.as_deref()? {
-                "shared" if id == bindings.shared.node.as_ref()? => borrowed = Some(value),
-                "value" if id == bindings.slot.node.as_ref()? => owned = Some(value),
+                "shared" if id == fields.shared.node.as_ref()? => borrowed = Some(value),
+                "value" if id == fields.slot.node.as_ref()? => owned = Some(value),
                 _ => return None,
             }
-            cursor.visit(binding, Some(AccessMode::Write))?;
+            fields.cursor.visit(binding, Some(AccessMode::Write))?;
         }
-        cursor.visit(pattern, None)?;
+        fields.cursor.visit(pattern, None)?;
         Some((owned?, borrowed?))
     }
 
-    fn shared_update(
-        &self,
-        statement: &'a Node,
-        bindings: &Bindings<'a>,
-        load: &str,
-        cursor: &mut Cursor<'a>,
-    ) -> Option<&'a Node> {
+    fn shared_update(&self, statement: &'a Node, fields: &mut Fields<'a, '_>) -> Option<&'a Node> {
         let [child] = statement.children.as_slice() else {
             return None;
         };
@@ -233,29 +233,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        self.direct_reference(place, bindings.slot)?;
-        self.shared_load(rhs, bindings.shared, load, cursor)?;
-        cursor.write(place, mode, update)?;
-        cursor.visit(statement, None)?;
+        self.direct_reference(place, fields.slot)?;
+        self.shared_load(rhs, fields)?;
+        fields.cursor.write(place, mode, update)?;
+        fields.cursor.visit(statement, None)?;
         Some(update)
     }
 
-    fn shared_load(
-        &self,
-        rhs: &'a Node,
-        shared: &Symbol,
-        load: &str,
-        cursor: &mut Cursor<'a>,
-    ) -> Option<()> {
+    fn shared_load(&self, rhs: &'a Node, fields: &mut Fields<'a, '_>) -> Option<()> {
         let [source] = rhs.children.as_slice() else {
             return None;
         };
-        if rhs.kind != NodeKind::Operator || rhs.operator.as_deref()? != load {
+        if rhs.kind != NodeKind::Operator || rhs.operator.as_deref()? != fields.load {
             return None;
         }
         let read = self.facts.body.node(source).ok()?;
-        self.direct_reference(read, shared)?;
-        cursor.visit(read, Some(AccessMode::Read))?;
-        cursor.visit(rhs, None)
+        self.direct_reference(read, fields.shared)?;
+        fields.cursor.visit(read, Some(AccessMode::Read))?;
+        fields.cursor.visit(rhs, None)
     }
 }

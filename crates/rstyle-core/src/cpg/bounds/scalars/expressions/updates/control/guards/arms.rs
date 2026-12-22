@@ -1,7 +1,7 @@
 //! A guarded candidate and its final unguarded fallback. Only an explicitly
 //! verified dispatch may retry a candidate with a different binding.
 use super::super::retry::Retry;
-use super::{Action, Edge, Evaluator, Node, NodeKind, Outcomes, Program};
+use super::{Action, Edge, Evaluator, Lowering, Node, NodeKind, Outcomes};
 
 struct Arms<'a> {
     subject: &'a Node,
@@ -18,14 +18,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         node: &'a Node,
         next: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        parent: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let depth = depth.checked_sub(1)?;
+        let lower = &mut parent.descend(1)?;
         let arms = self.guarded_arms(node)?;
-        let join = plan.put(node, Action::Join, next)?;
-        let outcomes = self.arm_outputs(&arms, Edge::normal(join), plan, depth)?;
-        self.arm_pattern(&arms, outcomes, plan, depth)
+        let join = lower.plan.put(node, Action::Join, next)?;
+        let outcomes = self.arm_outputs(&arms, Edge::normal(join), lower)?;
+        self.arm_pattern(&arms, outcomes, lower)
     }
 
     fn guarded_arms(&self, node: &'a Node) -> Option<Arms<'a>> {
@@ -96,12 +95,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         arms: &Arms<'a>,
         join: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<Outcomes<'a>> {
-        let hit = self.eager(arms.hit, (Action::Output(arms.hit), join), plan, depth)?;
-        let miss = self.eager(arms.miss, (Action::Output(arms.miss), join), plan, depth)?;
-        let default = plan.put(arms.wildcard, Action::Join, Edge::normal(miss))?;
+        let hit = self.eager(arms.hit, (Action::Output(arms.hit), join), lower)?;
+        let miss = self.eager(arms.miss, (Action::Output(arms.miss), join), lower)?;
+        let default = lower
+            .plan
+            .put(arms.wildcard, Action::Join, Edge::normal(miss))?;
         let yes = Edge {
             kind: "true",
             ..Edge::normal(hit)
@@ -117,13 +117,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         arms: &Arms<'a>,
         outcomes: Outcomes<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
         if arms.pattern.kind == NodeKind::PatternOr {
-            self.retry_guard(arms.test, outcomes, plan, depth)
+            self.retry_guard(arms.test, outcomes, lower)
         } else {
-            self.single_candidate(arms, outcomes, plan, depth)
+            self.single_candidate(arms, outcomes, lower)
         }
     }
 
@@ -131,41 +130,39 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         arms: &Arms<'a>,
         (yes, no): Outcomes<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
         // The two arm wrappers and guard wrapper have no CFG vertices.
-        plan.omitted += 3;
-        let guard = self.guard_chain(arms.test, (yes, no), plan, depth)?;
+        lower.plan.omitted += 3;
+        let guard = self.guard_chain(arms.test, (yes, no), lower)?;
         let default = Edge {
             kind: "default",
             ..no
         };
-        self.arm_subject(arms, (Edge::normal(guard), default), plan, depth)
+        self.arm_subject(arms, (Edge::normal(guard), default), lower)
     }
 
     fn arm_subject(
         &self,
         arms: &Arms<'a>,
         (guard, default): Outcomes<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
         let (binding, input) = match arms.pattern.kind {
             NodeKind::PatternConstructor => self.constructor_inputs(arms.pattern, arms.subject)?,
             NodeKind::PatternBinding => (arms.pattern, Some(arms.subject)),
             _ => return None,
         };
-        let target = self.binding_entry(arms.pattern, binding, guard.target, plan)?;
+        let target = self.binding_entry((arms.pattern, binding), guard.target, lower.plan)?;
         let case = Edge {
             kind: "case",
             ..Edge::normal(target)
         };
         let choice = (Action::Pattern(binding, input, case), default);
         if arms.pattern.kind == NodeKind::PatternBinding {
-            self.eager(arms.subject, choice, plan, depth)
+            self.eager(arms.subject, choice, lower)
         } else {
-            self.sum_input(arms.subject, choice, plan, depth)
+            self.sum_input(arms.subject, choice, lower)
         }
     }
 }

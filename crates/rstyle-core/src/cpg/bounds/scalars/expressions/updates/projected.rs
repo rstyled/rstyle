@@ -15,6 +15,13 @@ use super::{
 };
 use crate::cpg::model::{Origin, Place, Step};
 
+/// One checked CFG traversal and its remaining expression budget. A nested
+/// index must advance the same cursor as the enclosing store.
+struct Walk<'c, 'a> {
+    cursor: &'c mut Cursor<'a>,
+    depth: usize,
+}
+
 struct Storage<'a> {
     initial: &'a Node,
     slots: Vec<Scalar>,
@@ -150,7 +157,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let result = if statements.is_empty() {
             self.projected_block(tail, cursor, depth)?
         } else {
-            self.projected_sequence(statements, tail, cursor, depth)?
+            self.projected_sequence(statements, tail, &mut Walk { cursor, depth })?
         };
         cursor.visit(block, None)?;
         Some(result)
@@ -160,42 +167,39 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         statements: &[&'a Node],
         tail: &'a Node,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
         let start = statements
             .iter()
             .position(|part| part.kind != NodeKind::ItemDeclaration)?;
         let (&declaration, writes) = statements.get(start..)?.split_first()?;
-        let storage = self.initialize_product(declaration, cursor, depth)?;
+        let storage = self.initialize_product(declaration, walk.cursor, walk.depth)?;
         let mut scope = self.clone();
-        let writes = scope.declare_offset(writes, cursor, depth)?;
-        scope.projected_writes((writes, tail), storage, cursor, depth)
+        let writes = scope.declare_offset(writes, walk.cursor, walk.depth)?;
+        scope.projected_writes((writes, tail), storage, walk)
     }
 
     fn projected_writes(
         &mut self,
         (writes, tail): (&[&'a Node], &'a Node),
         mut storage: Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
         for &statement in writes {
-            let (index, value) = self.slot_update(statement, &storage, cursor, depth)?;
+            let (index, value) = self.slot_update(statement, &storage, walk)?;
             *storage.slots.get_mut(index)? = value;
         }
-        self.read_part(tail, &storage, cursor, depth)
+        self.read_part(tail, &storage, walk)
     }
 
     fn read_part(
         &self,
         tail: &'a Node,
         storage: &Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
-        let index = self.projected_position(tail, storage.initial, cursor, depth)?;
-        cursor.visit(tail, None)?;
+        let index = self.projected_position(tail, storage.initial, walk)?;
+        walk.cursor.visit(tail, None)?;
         storage.slots.get(index).cloned()
     }
 
@@ -252,8 +256,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &mut self,
         statement: &'a Node,
         storage: &Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<(usize, Scalar)> {
         let [child] = statement.children.as_slice() else {
             return None;
@@ -272,7 +275,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        let (index, rhs) = self.replacement((rhs, target), storage.initial, cursor, depth)?;
+        let (index, rhs) = self.replacement((rhs, target), storage.initial, walk)?;
         let slot = storage.slots.get(index)?;
         let value = if update.kind == NodeKind::CompoundAssignment {
             self.compound(update, self.kind(target)?, (slot.clone(), rhs))?
@@ -281,8 +284,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
         };
         // The containing object is both read and updated. Only the selected
         // component is the write place, so neighboring slots stay unchanged.
-        cursor.write(target, AccessMode::ReadWrite, update)?;
-        cursor.visit(statement, None)?;
+        walk.cursor.write(target, AccessMode::ReadWrite, update)?;
+        walk.cursor.visit(statement, None)?;
         Some((index, value))
     }
 
@@ -290,16 +293,15 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &mut self,
         (rhs, target): (&'a Node, &'a Node),
         initial: &'a Node,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<(usize, Scalar)> {
         // In the indexed mode, run nested offset updates in this same private scope.
         let value = if self.locals.is_empty() {
-            self.operand(rhs, cursor, depth)?
+            self.operand(rhs, walk.cursor, walk.depth)?
         } else {
-            self.run_tail(rhs, cursor, depth)?
+            self.run_tail(rhs, walk.cursor, walk.depth)?
         };
-        let index = self.projected_position(target, initial, cursor, depth)?;
+        let index = self.projected_position(target, initial, walk)?;
         Some((index, value))
     }
 

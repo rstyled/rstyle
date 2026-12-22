@@ -4,6 +4,12 @@
 use super::{AccessMode, Cursor, Evaluator, Node, NodeKind, Plan, TypeKind};
 use serde_json::{Value, json};
 
+/// A source destination paired with the compiler's transfer record for it.
+struct Component<'a> {
+    target: &'a Node,
+    link: &'a Value,
+}
+
 struct Inputs<'a> {
     items: &'a [String],
     element: Option<&'a String>,
@@ -125,7 +131,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let mut steps = Vec::new();
         for (key, link) in left.children.iter().zip(links) {
             let target = self.facts.body.node(key).ok()?;
-            let index = self.transfer_slot(target, &mut inputs, link, cursor)?;
+            let index = self.transfer_slot(Component { target, link }, &mut inputs, cursor)?;
             steps.push((target, index));
         }
         if inputs.next != right.children.len() || !inputs.bindings.is_empty() {
@@ -136,9 +142,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     fn transfer_slot(
         &self,
-        target: &'a Node,
+        Component { target, link }: Component<'a>,
         inputs: &mut Inputs<'a>,
-        link: &Value,
         cursor: &mut Cursor<'a>,
     ) -> Option<Option<usize>> {
         let index = inputs.next;

@@ -58,6 +58,13 @@ pub(super) struct Program<'a> {
     pub(super) omitted: usize,
 }
 
+/// The verified program and its entry and exit points.
+pub(super) struct Execution<'p, 'a> {
+    pub(super) program: &'p Program<'a>,
+    pub(super) first: &'a str,
+    pub(super) exit: &'a str,
+}
+
 impl<'a> Program<'a> {
     pub(super) fn put(
         &mut self,
@@ -111,7 +118,12 @@ impl<'a> Program<'a> {
 
     /// Verify both outcomes of every reachable test, including statically
     /// false ones. Syntax after an unconditional transfer has no incoming edge.
-    pub(super) fn verify(&self, function: &Function, first: &'a str, exit: &str) -> Option<()> {
+    pub(super) fn verify(
+        &self,
+        function: &Function,
+        first: &'a str,
+        exit: &'a str,
+    ) -> Option<Execution<'_, 'a>> {
         let cfg = &function.cfg;
         if self.steps.len() + self.omitted != function.nodes.len() {
             return None;
@@ -144,7 +156,11 @@ impl<'a> Program<'a> {
                 work.push(to);
             }
         }
-        edges.is_empty().then_some(())
+        edges.is_empty().then_some(Execution {
+            program: self,
+            first,
+            exit,
+        })
     }
 }
 

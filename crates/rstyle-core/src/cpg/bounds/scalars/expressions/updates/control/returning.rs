@@ -3,7 +3,7 @@
 //! alternatives appear in the CFG, but only the first match binds the value.
 
 use super::super::AccessMode;
-use super::{Action, Edge, Evaluator, Node, NodeKind, Program, TypeKind};
+use super::{Action, Edge, Evaluator, Lowering, Node, NodeKind, TypeKind};
 use crate::cpg::model::TargetKind;
 
 #[derive(Clone, Copy)]
@@ -137,36 +137,34 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         guard: &'a Node,
         (yes, no): (Edge<'a>, Edge<'a>),
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let info = plan.tuple_return?;
+        let info = lower.plan.tuple_return?;
         if guard.id != info.condition.id {
             return None;
         }
         let pattern = self.facts.body.child(guard, 0).ok()?;
         let subject = self.facts.body.child(guard, 1).ok()?;
-        let target = self.tuple_steps(pattern, Edge::normal(yes.target), plan, depth)?;
+        let target = self.tuple_steps(pattern, Edge::normal(yes.target), lower)?;
         let action = Action::Tuple(pattern, subject, Edge { target, ..yes });
-        let test = plan.put(guard, action, no)?;
-        self.tuple_steps(subject, Edge::normal(test), plan, depth)
+        let test = lower.plan.put(guard, action, no)?;
+        self.tuple_steps(subject, Edge::normal(test), lower)
     }
 
     pub(super) fn tuple_steps(
         &self,
         node: &'a Node,
         next: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        parent: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let depth = depth.checked_sub(1)?;
+        let lower = &mut parent.descend(1)?;
         if node.synthetic {
             return None;
         }
-        let mut target = plan.put(node, Action::Join, next)?;
+        let mut target = lower.plan.put(node, Action::Join, next)?;
         for id in node.children.iter().rev() {
             let part = self.facts.body.node(id).ok()?;
-            target = self.tuple_steps(part, Edge::normal(target), plan, depth)?;
+            target = self.tuple_steps(part, Edge::normal(target), lower)?;
         }
         Some(target)
     }
@@ -174,10 +172,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn return_binding(
         &self,
         node: &'a Node,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let info = plan.tuple_return?;
+        let info = lower.plan.tuple_return?;
         if node.id != info.transfer.id {
             return None;
         }
@@ -187,12 +184,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             kind: "return",
             role: Some("loop_exit"),
         };
-        let jump = plan.put(node, Action::Join, exit)?;
-        self.eager(
-            value,
-            (Action::Output(value), Edge::normal(jump)),
-            plan,
-            depth,
-        )
+        let jump = lower.plan.put(node, Action::Join, exit)?;
+        self.eager(value, (Action::Output(value), Edge::normal(jump)), lower)
     }
 }

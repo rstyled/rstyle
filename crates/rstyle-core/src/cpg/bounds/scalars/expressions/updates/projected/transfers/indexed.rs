@@ -1,8 +1,8 @@
 //! Positional assignment to fixed slots. Every index sees the writes already
 //! committed by earlier components. A failed path abandons this private state.
 
-use super::super::{Kind, Storage, Symbol};
-use super::{AccessMode, BTreeSet, Cursor, Evaluator, Frame, Node, NodeKind, Plan, Scalar};
+use super::super::{Kind, Storage, Symbol, Walk};
+use super::{AccessMode, BTreeSet, Evaluator, Frame, Node, NodeKind, Plan, Scalar};
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn sequence_writes(&self, frame: &Frame<'a>) -> Option<BTreeSet<&'a str>> {
@@ -57,46 +57,47 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Scalar> {
         let mut scope = self.clone();
-        let storage = scope.written_sequence(frame, plan, cursor, depth)?;
-        plan.finish(frame, cursor)?;
-        scope.read_part(frame.tail, &storage, cursor, depth)
+        let storage = scope.written_sequence(frame, plan, walk)?;
+        plan.finish(frame, walk.cursor)?;
+        scope.read_part(frame.tail, &storage, walk)
     }
 
     fn written_sequence(
         &mut self,
         frame: &Frame<'a>,
         plan: &Plan<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Storage<'a>> {
-        let storage = self.initialize_product(*frame.declarations.first()?, cursor, depth)?;
+        let storage = self.initialize_product(
+            frame.declarations.first().copied()?,
+            walk.cursor,
+            walk.depth,
+        )?;
         if storage.initial.kind != NodeKind::Array {
             return None;
         }
         if let Some(&offset) = frame.declarations.get(1) {
-            self.initialize_local(offset, cursor, depth)?;
+            self.initialize_local(offset, walk.cursor, walk.depth)?;
         }
-        self.assign_slots(plan, storage, cursor, depth)
+        self.assign_slots(plan, storage, walk)
     }
 
     fn assign_slots(
         &mut self,
         plan: &Plan<'a>,
         mut storage: Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<Storage<'a>> {
-        let snapshot = self.initial_slots(plan.right, cursor, depth)?;
+        let snapshot = self.initial_slots(plan.right, walk.cursor, walk.depth)?;
         for &(target, slot) in &plan.steps {
             let Some(slot) = slot else {
-                cursor.visit(target, None)?;
+                walk.cursor.visit(target, None)?;
                 continue;
             };
-            let index = self.destination_index(target, &storage, cursor, depth)?;
+            let index = self.destination_index(target, &storage, walk)?;
             *storage.slots.get_mut(index)? = snapshot.get(slot)?.clone();
         }
         Some(storage)
@@ -106,14 +107,13 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &mut self,
         target: &'a Node,
         storage: &Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<usize> {
-        let index = self.transfer_index(target, storage, cursor, depth)?;
-        if !cursor.writes.remove(target.id.as_str()) {
+        let index = self.transfer_index(target, storage, walk)?;
+        if !walk.cursor.writes.remove(target.id.as_str()) {
             return None;
         }
-        cursor.visit(target, Some(AccessMode::ReadWrite))?;
+        walk.cursor.visit(target, Some(AccessMode::ReadWrite))?;
         Some(index)
     }
 
@@ -121,20 +121,19 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &mut self,
         node: &'a Node,
         storage: &Storage<'a>,
-        cursor: &mut Cursor<'a>,
-        depth: usize,
+        walk: &mut Walk<'_, 'a>,
     ) -> Option<usize> {
         let (NodeKind::IndexAccess, [base, index]) = (node.kind, node.children.as_slice()) else {
             return None;
         };
         let base = self.facts.body.node(base).ok()?;
         self.direct_base(base, storage.initial)?;
-        cursor.visit(base, Some(AccessMode::Read))?;
+        walk.cursor.visit(base, Some(AccessMode::Read))?;
         let index = self.facts.body.node(index).ok()?;
         let value = match index.kind {
-            NodeKind::IndexAccess => self.read_part(index, storage, cursor, depth)?,
+            NodeKind::IndexAccess => self.read_part(index, storage, walk)?,
             NodeKind::Block | NodeKind::Identifier | NodeKind::Literal => {
-                self.run_tail(index, cursor, depth)?
+                self.run_tail(index, walk.cursor, walk.depth)?
             }
             _ => return None,
         };

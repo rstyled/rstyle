@@ -308,7 +308,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let next = self.operand(rhs, cursor, depth.checked_sub(1)?)?;
         cursor.write(place, mode, node)?;
         let key = symbol.node.as_ref()?;
-        let value = self.updated_value(node, self.kind(place)?, key, next)?;
+        let value = self.updated_value(node, (key, self.kind(place)?), next)?;
         *self.locals.get_mut(key)? = value;
         Some(())
     }
@@ -344,7 +344,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some((place, rhs, mode))
     }
 
-    fn updated_value(&self, node: &Node, kind: Kind, key: &str, next: Scalar) -> Option<Scalar> {
+    fn updated_value(
+        &self,
+        node: &Node,
+        (key, kind): (&str, Kind),
+        next: Scalar,
+    ) -> Option<Scalar> {
         if node.kind != NodeKind::CompoundAssignment {
             return fits(&next, kind).then_some(next);
         }

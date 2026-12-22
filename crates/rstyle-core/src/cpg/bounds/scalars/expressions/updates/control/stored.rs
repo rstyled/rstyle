@@ -3,7 +3,7 @@
 //! only mean the certified other variant. The slot survives a loop back edge.
 
 use super::super::direct_place;
-use super::{Action, Edge, Evaluator, Kind, Node, NodeKind, Program, Scalar, TypeKind};
+use super::{Action, Edge, Evaluator, Kind, Lowering, Node, NodeKind, Program, Scalar, TypeKind};
 use crate::cpg::model::{Function, Symbol};
 use crate::cpg::tree::parents;
 use std::collections::BTreeSet;
@@ -32,16 +32,15 @@ enum Payload {
 impl Frame {
     pub(super) fn store(
         &mut self,
-        eval: &Evaluator<'_, '_, '_>,
         input: Option<&Node>,
         initial: bool,
-        depth: usize,
+        value: impl FnOnce(&Node) -> Option<Scalar>,
     ) -> Option<()> {
         if initial != self.stored.is_none() {
             return None;
         }
         self.stored = Some(match input {
-            Some(arg) => Payload::Present(eval.value(arg, depth)?),
+            Some(arg) => Payload::Present(value(arg)?),
             None => Payload::Empty,
         });
         Some(())
@@ -165,29 +164,27 @@ impl<'a> Evaluator<'_, '_, 'a> {
         &self,
         node: &'a Node,
         next: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let slot = plan.local_sum?;
+        let slot = lower.plan.local_sum?;
         let local = self.facts.body.child(node, 0).ok()?;
         let initial = self.facts.body.child(node, 1).ok()?;
         if local.synthetic || local.ty != slot.symbol.ty {
             return None;
         }
         let (_, value) = self.constructor_inputs(slot.pattern, initial)?;
-        let bind = plan.put(local, Action::StoreSum(value, true), next)?;
-        let declare = plan.put(node, Action::Join, Edge::normal(bind))?;
-        self.sum_input(initial, (Action::Join, Edge::normal(declare)), plan, depth)
+        let bind = lower.plan.put(local, Action::StoreSum(value, true), next)?;
+        let declare = lower.plan.put(node, Action::Join, Edge::normal(bind))?;
+        self.sum_input(initial, (Action::Join, Edge::normal(declare)), lower)
     }
 
     pub(super) fn sum_replacement(
         &self,
         node: &'a Node,
         next: Edge<'a>,
-        plan: &mut Program<'a>,
-        depth: usize,
+        lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        let slot = plan.local_sum?;
+        let slot = lower.plan.local_sum?;
         let place = self.facts.body.child(node, 0).ok()?;
         let rhs = self.facts.body.child(node, 1).ok()?;
         if node.kind != NodeKind::Assignment
@@ -200,8 +197,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let (_, value) = self.constructor_inputs(slot.pattern, rhs)?;
-        let store = plan.put(node, Action::StoreSum(value, false), next)?;
-        let write = plan.put(place, Action::Join, Edge::normal(store))?;
-        self.sum_input(rhs, (Action::Join, Edge::normal(write)), plan, depth)
+        let store = lower.plan.put(node, Action::StoreSum(value, false), next)?;
+        let write = lower.plan.put(place, Action::Join, Edge::normal(store))?;
+        self.sum_input(rhs, (Action::Join, Edge::normal(write)), lower)
     }
 }
