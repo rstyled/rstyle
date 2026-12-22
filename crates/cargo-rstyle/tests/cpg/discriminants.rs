@@ -18,6 +18,7 @@ pub const fn next() -> u64 { Wide::Next as u64 }
 pub const fn minimum() -> i128 { Minimum::Low as i128 }
 pub const fn maximum() -> u128 { Maximum::High as u128 }
 pub const fn local() -> u8 { let x = DefaultTag::First; x as u8 }
+pub const fn imported() -> i8 { core::cmp::Ordering::Less as i8 }
 pub const fn scalar() -> u8 { 257u16 as u8 }
 const _: () = {
     assert!(first() == 1 && second() == 2);
@@ -92,7 +93,7 @@ fn only_direct_local_unit_constructors_produce_typed_tags() {
         examine(&documents, "next", "rust:u64", "9223372036854775808");
         examine(&documents, "minimum", "rust:i128", &i128::MIN.to_string());
         examine(&documents, "maximum", "rust:u128", &u128::MAX.to_string());
-        for other in ["local", "scalar"] {
+        for other in ["local", "scalar", "imported"] {
             let body = function(&documents, other);
             assert!(body["extensions"]["rust:node-observations"].is_null());
         }

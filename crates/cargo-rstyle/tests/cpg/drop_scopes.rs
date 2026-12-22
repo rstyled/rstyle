@@ -8,6 +8,9 @@ pub fn local(_arg: Marker) {
     let _outer = Marker;
     { let _inner = Marker; }
 }
+pub fn choose(_m: Marker, flag: bool) -> u8 {
+    if flag { 0 } else { match flag { x if x => 1, _ => 2 } }
+}
 pub fn temporary() { Marker; }
 pub fn nested() { let _f = || { let _x = Marker; }; }
 pub fn inlined(_m: Marker) { let _k = const { 1u8 }; }
@@ -74,6 +77,29 @@ fn assert_anchors(body: &Value) {
     for row in scopes {
         let anchor = &row["node"];
         assert!(anchor.is_null() || nodes.iter().any(|n| n["id"] == *anchor));
+    }
+}
+
+#[test]
+fn condition_scopes_follow_the_source_edition_and_keep_the_arm_guard() {
+    for (edition, expected, excluded) in [
+        ("2021", "if_then", "if_then_rescope"),
+        ("2024", "if_then_rescope", "if_then"),
+    ] {
+        let dir = one_crate(CASES);
+        let manifest = dir.path().join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(manifest, text.replace("2021", edition)).unwrap();
+        let (_, captured, emitted) = captured_and_emitted(dir.path());
+        for documents in [parsed(&captured), parsed(&emitted)] {
+            let choice = observation(function(&documents, "choose"));
+            let scopes = choice["scopes"].as_array().unwrap();
+            assert_eq!(scopes.iter().filter(|s| s["role"] == expected).count(), 1);
+            assert!(!scopes.iter().any(|s| s["role"] == excluded));
+            let guard = scopes.iter().find(|s| s["role"] == "match_guard").unwrap();
+            assert_eq!(guard["syntax"], "arm");
+            assert!(guard["parent"].is_number());
+        }
     }
 }
 
