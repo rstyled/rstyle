@@ -242,4 +242,29 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn remainder_preserves_binary64_precision_and_rejects_nonfinite_operands() {
+        let x = 16_777_217.0;
+        assert_eq!(
+            binary("rem", (x, 2.0), DOUBLE, DOUBLE),
+            Some(Scalar::Real(1.0))
+        );
+        assert_eq!(binary("rem", (x, 2.0), SINGLE, SINGLE), None);
+        assert_eq!(binary("rem", (f64::INFINITY, 2.0), DOUBLE, DOUBLE), None);
+        assert_eq!(binary("add", (1.0, 2.0), DOUBLE, SINGLE), None);
+        assert_eq!(binary("add", (1.0, 2.0), Kind::Bool, DOUBLE), None);
+    }
+
+    #[test]
+    fn unsupported_representation_widths_never_inherit_a_host_conversion() {
+        let mut roles = profile();
+        roles.casts.insert("float_to_float".into());
+        assert!(!fits(1.0, 16));
+        assert_eq!(
+            convert(&roles, Scalar::Real(1.0), DOUBLE, Kind::Real(16)),
+            None
+        );
+        assert_eq!(saturate(1.5, Integer::unsigned(12)), None);
+    }
 }

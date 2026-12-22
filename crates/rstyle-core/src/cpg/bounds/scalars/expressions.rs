@@ -420,4 +420,148 @@ mod tests {
             None
         );
     }
+
+    fn unary_expression(op: &str, magnitude: i32) -> Value {
+        let mut doc = expression(op, magnitude, 0);
+        let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+        nodes[1]["children"] = json!(["x"]);
+        nodes.pop();
+        doc
+    }
+
+    #[test]
+    fn literal_negation_checks_the_result_width_after_applying_the_sign() {
+        check(unary_expression("neg", 128), Some(-128));
+        check(unary_expression("neg", 129), None);
+        check(unary_expression("not", 0), Some(-1));
+        check(unary_expression("not", -128), Some(127));
+
+        let doc: Document = serde_json::from_value(unary_expression("neg", 129)).unwrap();
+        let mut roles = profile();
+        roles.modular_literals = true;
+        with_facts(&doc, "top", |facts| {
+            assert_eq!(
+                result(facts, &roles),
+                Some(("top.block".into(), ExactValue::Integer("127".into())))
+            );
+        });
+    }
+
+    #[test]
+    fn operators_need_a_compatible_operand_type_and_the_declared_arity() {
+        let mut doc = unary_expression("neg", 1);
+        let u = &mut doc["unit"];
+        u["types"].as_array_mut().unwrap().push(json!({
+            "id":"wide","kind":"integer","key":"example:number","spelling":"wide","signed":true,"bits":16
+        }));
+        u["functions"][1]["nodes"][2]["type"] = json!("wide");
+        check(doc, None);
+        let mut empty = unary_expression("neg", 1);
+        empty["unit"]["functions"][1]["nodes"][1]["children"] = json!([]);
+        check(empty, None);
+        let mut aggregate = expression("add", 1, 2);
+        aggregate["unit"]["types"][1]["kind"] = json!("tuple");
+        check(aggregate, None);
+        let mut ambiguous = expression("add", 1, 2);
+        ambiguous["unit"]["functions"][1]["nodes"][2]["value"]["items"] = json!([]);
+        check(ambiguous, None);
+    }
+
+    #[test]
+    fn a_character_cast_uses_one_unicode_scalar_and_keeps_wide_destinations() {
+        let mut doc = unary_expression("neg", 0);
+        let u = &mut doc["unit"];
+        u["types"][1]["bits"] = json!(128);
+        u["types"].as_array_mut().unwrap().push(json!({
+            "id":"character","kind":"char","key":"example:character","spelling":"character"
+        }));
+        let nodes = &mut u["functions"][1]["nodes"];
+        nodes[1]["kind"] = json!("cast");
+        nodes[1].as_object_mut().unwrap().remove("operator");
+        nodes[2]["type"] = json!("character");
+        let mut roles = profile();
+        roles.types.insert("example:character".into());
+        roles.casts.insert("char_to_integer".into());
+        for (text, want) in [("𝄞", Some("119070")), ("ab", None), ("", None)] {
+            doc["unit"]["functions"][1]["nodes"][2]["value"] = json!({"kind":"char","value":text});
+            let parsed: Document = serde_json::from_value(doc.clone()).unwrap();
+            with_facts(&parsed, "top", |facts| {
+                let expected = want.map(|n| ("top.block".into(), ExactValue::Integer(n.into())));
+                assert_eq!(result(facts, &roles), expected);
+            });
+        }
+        assert!(!fits(&Scalar::Int(0xd800), Kind::Char));
+        assert_eq!(
+            convert(&roles, Scalar::Bool(true), Kind::Bool, Kind::Char),
+            None
+        );
+    }
+
+    #[test]
+    fn booleans_have_logical_and_comparison_semantics_without_numeric_coercion() {
+        let bools = (Kind::Bool, Kind::Bool);
+        let yes = Scalar::Bool(true);
+        let no = Scalar::Bool(false);
+        assert_eq!(unary("not", yes.clone(), Kind::Bool), Some(no.clone()));
+        for (op, rhs, want) in [
+            ("or", false, true),
+            ("bit_or", false, true),
+            ("bit_xor", true, false),
+            ("bit_xor", false, true),
+            ("eq", true, true),
+            ("eq", false, false),
+        ] {
+            assert_eq!(
+                binary(op, (yes.clone(), Scalar::Bool(rhs)), bools, Kind::Bool),
+                Some(Scalar::Bool(want))
+            );
+        }
+        let byte = Kind::Int(Integer::unsigned(8));
+        assert_eq!(
+            binary(
+                "add",
+                (Scalar::Int(1), yes.clone()),
+                (byte, Kind::Bool),
+                byte
+            ),
+            None
+        );
+        assert_eq!(
+            binary("shl", (yes, Scalar::Int(1)), (Kind::Bool, byte), Kind::Bool),
+            None
+        );
+        assert_eq!(
+            binary(
+                "add",
+                (Scalar::Int(65), Scalar::Int(1)),
+                (Kind::Char, Kind::Char),
+                Kind::Char
+            ),
+            None
+        );
+        assert!(!fits(&no, byte));
+    }
+
+    #[test]
+    fn a_real_root_stays_private_even_when_the_intermediate_is_exact() {
+        let mut doc = unary_expression("neg", 1);
+        doc["unit"]["types"][1] = json!({"id":"type:u32","key":"example:real","kind":"float","bits":32,"spelling":"real"});
+        doc["unit"]["functions"][1]["nodes"][2]["value"] = json!({"kind":"float","value":"1.5"});
+        let doc: Document = serde_json::from_value(doc).unwrap();
+        let mut roles = profile();
+        roles.types.insert("example:real".into());
+        with_facts(&doc, "top", |facts| {
+            let eval = Evaluator {
+                facts,
+                profile: &roles,
+                locals: Default::default(),
+                parameters: Default::default(),
+            };
+            assert_eq!(
+                eval.value(facts.body.root().unwrap(), 32),
+                Some(Scalar::Real(-1.5))
+            );
+            assert_eq!(result(facts, &roles), None);
+        });
+    }
 }

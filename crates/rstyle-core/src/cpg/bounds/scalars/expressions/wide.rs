@@ -120,8 +120,7 @@ mod tests {
         doc
     }
 
-    fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-        let parsed: Document = serde_json::from_value(doc).unwrap();
+    fn wide_profile(enabled: bool) -> super::super::PureExpressions {
         let mut profile = profile();
         profile.operators.insert("sub".into());
         profile
@@ -131,6 +130,12 @@ mod tests {
         if enabled {
             profile.casts.insert("integer_to_float".into());
         }
+        profile
+    }
+
+    fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+        let parsed: Document = serde_json::from_value(doc).unwrap();
+        let profile = wide_profile(enabled);
         with_facts(&parsed, "top", |facts| {
             let want = expected.map(|n| ("top.block".into(), ExactValue::Integer(n.to_string())));
             assert_eq!(result(facts, &profile), want);
@@ -194,5 +199,73 @@ mod tests {
         assert_eq!(checked("mul", u128::MAX, 2), None);
         assert_eq!(checked("div", 1, 0), None);
         assert_eq!(checked("rem", 1, 0), None);
+    }
+
+    #[test]
+    fn named_unsigned_magnitudes_keep_their_upper_bit_through_a_typed_block() {
+        let mut doc = boundary(u128::MAX - 7);
+        let unit = &mut doc["unit"];
+        unit["values"][0] = json!({"definition":"def:LIMIT","type":"wide",
+          "value":{"kind":"integer","value":u128::MAX.to_string()}});
+        let f = &mut unit["functions"][1];
+        f["refs"] = json!([{"node":"x","status":"resolved","target":{"kind":"definition","id":"def:LIMIT"}}]);
+        let nodes = f["nodes"].as_array_mut().unwrap();
+        nodes[2]["kind"] = json!("identifier");
+        nodes[2].as_object_mut().unwrap().remove("value");
+        nodes[1]["children"][0] = json!("block");
+        nodes.push(
+            json!({"id":"block","kind":"block","type":"wide","children":["x"],
+          "original_kind":"block","provenance":{"origin":"source"}}),
+        );
+
+        let mut roles = wide_profile(true);
+        let evaluate = |doc: Value, roles: &super::super::PureExpressions, want: Option<&str>| {
+            let parsed: Document = serde_json::from_value(doc).unwrap();
+            with_facts(&parsed, "top", |facts| {
+                let expected = want.map(|n| ("top.block".into(), ExactValue::Integer(n.into())));
+                assert_eq!(result(facts, roles), expected);
+            });
+        };
+        evaluate(doc.clone(), &roles, None);
+        roles.named_constants = true;
+        evaluate(doc.clone(), &roles, Some("7"));
+        for (path, bad) in [
+            ("/values/0/type", json!("type:u32")),
+            ("/functions/1/refs/0/status", json!("unresolved")),
+            ("/functions/1/nodes/2/type", json!("type:u32")),
+        ] {
+            let mut stale = doc.clone();
+            *stale["unit"].pointer_mut(path).unwrap() = bad;
+            evaluate(stale, &roles, None);
+        }
+    }
+
+    #[test]
+    fn the_wide_fallback_cannot_reinterpret_a_malformed_operator_or_shift_count() {
+        let mut adjusted = boundary(1);
+        adjusted["unit"]["functions"][1]["nodes"][1]["modifiers"] = json!(["unchecked"]);
+        check(adjusted, true, None);
+        let mut wrong = boundary(1);
+        wrong["unit"]["functions"][1]["nodes"][2]["type"] = json!("type:u32");
+        check(wrong, true, None);
+        let mut unary = boundary(1);
+        unary["unit"]["functions"][1]["nodes"][1]["children"] = json!(["x"]);
+        check(unary, true, None);
+        let mut real = boundary(2);
+        let nodes = &mut real["unit"]["functions"][1]["nodes"];
+        nodes[1]["operator"] = json!("shr");
+        nodes[3]["type"] = json!("real");
+        nodes[3]["value"]["kind"] = json!("float");
+        check(real, true, None);
+    }
+
+    #[test]
+    fn wide_bitwise_operators_preserve_the_significant_high_bit() {
+        let high = 1u128 << 127;
+        let low = 7;
+        assert_eq!(checked("bit_and", high | low, high | 1), Some(high | 1));
+        assert_eq!(checked("bit_or", high, low), Some(high | low));
+        assert_eq!(checked("bit_xor", high | low, low), Some(high));
+        assert_eq!(checked("rotate", high, 1), None);
     }
 }

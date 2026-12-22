@@ -85,4 +85,20 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn a_magnitude_requires_one_plain_integer_and_a_supported_width() {
+        let doc = expression("add", 1, 0);
+        for (key, bad) in [
+            ("kind", json!("float")),
+            ("items", json!([])),
+            ("fields", json!([])),
+            ("variant", json!("candidate")),
+        ] {
+            let mut value = doc["unit"]["functions"][1]["nodes"][2]["value"].clone();
+            value[key] = bad;
+            assert_eq!(magnitude(&serde_json::from_value(value).unwrap()), None);
+        }
+        assert_eq!(integer_value(255, Integer::unsigned(12), false), None);
+    }
 }
