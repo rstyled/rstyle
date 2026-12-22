@@ -67,8 +67,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             (PlaceMode::Value, PlaceMode::Exclusive) => (two, one),
             _ => return None,
         };
-        if !whole_borrow(source, owner)
-            || !indirect_store(write, owner, alias)
+        if !borrow_and_store(source, write, owner, alias)
             || source.id == write.id
             || source.node == write.node
         {
@@ -109,18 +108,15 @@ fn rooted(place: &Place, symbol: &Symbol) -> bool {
         && place.adjustments.as_ref().is_none_or(|a| a.is_empty())
 }
 
-fn whole_borrow(place: &Place, owner: &Symbol) -> bool {
-    rooted(place, owner)
-        && place.path.is_empty()
-        && place.access == AccessMode::Read
-        && place.ty == owner.ty
-        && place.escapes == Some(false)
-}
-
-fn indirect_store(place: &Place, owner: &Symbol, alias: &Symbol) -> bool {
-    rooted(place, alias)
-        && matches!(place.path.as_slice(),[Step::Deref(step)] if step.deref)
-        && place.access == AccessMode::Write
-        && place.ty == owner.ty
-        && place.escapes == Some(true)
+fn borrow_and_store(source: &Place, write: &Place, owner: &Symbol, alias: &Symbol) -> bool {
+    rooted(source, owner)
+        && rooted(write, alias)
+        && source.ty == owner.ty
+        && write.ty == owner.ty
+        && source.path.is_empty()
+        && matches!(write.path.as_slice(), [Step::Deref(step)] if step.deref)
+        && source.access == AccessMode::Read
+        && write.access == AccessMode::Write
+        && source.escapes == Some(false)
+        && write.escapes == Some(true)
 }

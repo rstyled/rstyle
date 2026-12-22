@@ -15,21 +15,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 .is_some_and(|c| c.conditional_bindings)
     }
 
-    pub(in super::super) fn return_adjustment(&self, node: &Node) -> Option<bool> {
-        let [step] = node.adjustments.as_deref()? else {
-            return None;
-        };
-        let roles = self.profile.structured_control.as_ref()?;
-        Some(
-            roles.conditional_bindings
-                && node.kind == NodeKind::Return
-                && self.facts.ty(node)?.kind == TypeKind::Bottom
-                && step.kind == roles.bottom_coercion
-                && step.mode.is_none()
-                && step.target.as_ref()? == node.ty.as_ref()?,
-        )
-    }
-
     pub(in super::super) fn branch_declaration(
         &self,
         node: &'a Node,

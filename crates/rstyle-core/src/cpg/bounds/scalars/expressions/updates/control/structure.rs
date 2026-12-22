@@ -71,7 +71,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
         if output {
-            self.output_tail(tail, next, lower)
+            self.typed_control(tail, (true, next), lower)
         } else {
             self.control_effect(tail, next, lower)
         }
@@ -101,19 +101,23 @@ impl<'a> Evaluator<'_, '_, 'a> {
         plan.put(node, action, next)
     }
 
-    fn output_tail(
+    fn typed_control(
         &self,
         node: &'a Node,
-        next: Edge<'a>,
+        (output, next): (bool, Edge<'a>),
         lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        if !self.returns_scalar(node) || node.synthetic {
+        if output {
+            if !self.returns_scalar(node) || node.synthetic {
+                return None;
+            }
+        } else if !self.effect_type(node) {
             return None;
         }
         match node.kind {
             NodeKind::Block => self.control_block(node, next, lower),
-            NodeKind::Loop => self.repetition(node, next, lower),
-            _ => self.output_value(node, next, lower),
+            _ if output => self.output_value(node, next, lower),
+            _ => self.typed_effect(node, next, lower),
         }
     }
 
@@ -123,7 +127,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
         next: Edge<'a>,
         lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        if node.kind == NodeKind::Match && self.guards_enabled() {
+        if node.kind == NodeKind::Loop {
+            self.repetition(node, next, lower)
+        } else if node.kind == NodeKind::Match && self.guards_enabled() {
             self.guarded_match(node, next, lower)
         } else {
             self.eager(node, (Action::Output(node), next), lower)
@@ -146,7 +152,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if node.kind == NodeKind::Return {
             return self.return_binding(node, lower);
         }
-        self.typed_effect(node, next, lower)
+        self.typed_control(node, (false, next), lower)
     }
 
     fn typed_effect(
@@ -155,13 +161,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
         next: Edge<'a>,
         lower: &mut Lowering<'_, 'a>,
     ) -> Option<&'a str> {
-        if !self.effect_type(node) {
-            return None;
-        }
-        match node.kind {
-            NodeKind::Block => self.control_block(node, next, lower),
-            NodeKind::If => self.one_arm(node, next, lower),
-            _ => self.transfer_or_write(node, next, lower),
+        if node.kind == NodeKind::If {
+            self.one_arm(node, next, lower)
+        } else {
+            self.transfer_or_write(node, next, lower)
         }
     }
 

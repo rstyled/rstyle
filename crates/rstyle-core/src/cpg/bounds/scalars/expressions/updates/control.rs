@@ -52,11 +52,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
     /// Enter once, charge each subsequent edge including the normal exit, and
     /// never renew the budget when entering or restarting an inner loop.
-    fn execute_control(&mut self, execution: Execution<'_, 'a>, depth: usize) -> Option<Scalar> {
+    fn execute_control(
+        &mut self,
+        mut execution: Execution<'_, 'a>,
+        depth: usize,
+    ) -> Option<Scalar> {
         let mut frame = Frame::default();
-        let mut at = execution.first;
         for _ in 1..LIMIT {
-            let (action, next) = execution.program.instruction(at)?;
+            let (action, next) = execution.current()?;
             let edge = self.execute_action((action, next), &mut frame, depth)?;
             if matches!(action, Action::EndGuard)
                 || matches!(edge.kind, "false" | "default" | "break" | "continue")
@@ -64,8 +67,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             {
                 self.leave_guards();
             }
-            at = execution.program.target(edge)?;
-            if at == execution.exit {
+            if execution.advance(edge)? {
                 return frame.result;
             }
         }

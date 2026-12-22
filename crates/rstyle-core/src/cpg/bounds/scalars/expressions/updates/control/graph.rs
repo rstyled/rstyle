@@ -58,11 +58,23 @@ pub(super) struct Program<'a> {
     pub(super) omitted: usize,
 }
 
-/// The verified program and its entry and exit points.
+/// A cursor that can only be started at the verified entry point.
 pub(super) struct Execution<'p, 'a> {
-    pub(super) program: &'p Program<'a>,
-    pub(super) first: &'a str,
-    pub(super) exit: &'a str,
+    program: &'p Program<'a>,
+    at: &'a str,
+    exit: &'a str,
+}
+
+impl<'a> Execution<'_, 'a> {
+    pub(super) fn current(&self) -> Option<(Action<'a>, Edge<'a>)> {
+        self.program.steps.get(self.at).copied()
+    }
+
+    /// Follow one transfer and report whether it reached the normal exit.
+    pub(super) fn advance(&mut self, edge: Edge<'a>) -> Option<bool> {
+        self.at = self.program.target(edge)?;
+        Some(self.at == self.exit)
+    }
 }
 
 impl<'a> Program<'a> {
@@ -78,11 +90,7 @@ impl<'a> Program<'a> {
             .then_some(node.id.as_str())
     }
 
-    pub(super) fn instruction(&self, at: &str) -> Option<(Action<'a>, Edge<'a>)> {
-        self.steps.get(at).copied()
-    }
-
-    pub(super) fn target(&self, edge: Edge<'a>) -> Option<&'a str> {
+    fn target(&self, edge: Edge<'a>) -> Option<&'a str> {
         if edge.role == Some("back_edge") {
             self.heads.get(edge.target).copied()
         } else {
@@ -138,7 +146,7 @@ impl<'a> Program<'a> {
             if at == exit || !seen.insert(at) {
                 continue;
             }
-            let (action, next) = self.instruction(at)?;
+            let &(action, next) = self.steps.get(at)?;
             let alternative = match action {
                 Action::Branch(_, yes)
                 | Action::Pattern(_, _, yes)
@@ -158,7 +166,7 @@ impl<'a> Program<'a> {
         }
         edges.is_empty().then_some(Execution {
             program: self,
-            first,
+            at: first,
             exit,
         })
     }

@@ -82,25 +82,28 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 || self.facts.reference(node).is_none()
                 || (self.guards_enabled()
                     && matches!(node.kind, NodeKind::Call | NodeKind::PatternConstructor)))
-            && (!self.facts.adjusted_of(node)
-                || self.bottom_to_unit(node) == Some(true)
-                || self.return_adjustment(node) == Some(true))
+            && (!self.facts.adjusted_of(node) || self.control_adjustment(node) == Some(true))
     }
 
-    pub(super) fn bottom_to_unit(&self, node: &Node) -> Option<bool> {
-        let [adjustment] = node.adjustments.as_deref()? else {
+    pub(super) fn control_adjustment(&self, node: &Node) -> Option<bool> {
+        let [step] = node.adjustments.as_deref()? else {
             return None;
         };
         let roles = self.profile.structured_control.as_ref()?;
-        Some(
-            matches!(
-                node.kind,
-                NodeKind::Break | NodeKind::Block | NodeKind::Loop
-            ) && self.facts.ty(node)?.kind == TypeKind::Bottom
-                && adjustment.kind == roles.bottom_coercion
-                && adjustment.mode.is_none()
-                && self.facts.type_of(adjustment.target.as_deref()?)?.kind == TypeKind::Unit,
-        )
+        if self.facts.ty(node)?.kind != TypeKind::Bottom
+            || step.kind != roles.bottom_coercion
+            || step.mode.is_some()
+        {
+            return None;
+        }
+        let target = step.target.as_deref()?;
+        Some(match node.kind {
+            NodeKind::Return => roles.conditional_bindings && target == node.ty.as_deref()?,
+            NodeKind::Break | NodeKind::Block | NodeKind::Loop => {
+                self.facts.type_of(target)?.kind == TypeKind::Unit
+            }
+            _ => false,
+        })
     }
 
     fn control_storage(&self, function: &'a Function) -> Option<()> {

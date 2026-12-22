@@ -85,7 +85,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             || body.kind != NodeKind::Block
             || body.children.len() != 1
             || body.label.is_some()
-            || self.bottom_to_unit(body) != Some(true)
+            || self.control_adjustment(body) != Some(true)
             || wrapper.kind != NodeKind::ExpressionStatement
             || transfer.kind != NodeKind::Return
             || transfer.children.len() != 1
