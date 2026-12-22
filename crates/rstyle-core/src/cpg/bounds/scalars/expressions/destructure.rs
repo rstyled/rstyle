@@ -32,9 +32,7 @@ impl Evaluator<'_, '_, '_> {
         }
         match (pattern.kind, init.kind) {
             (NodeKind::PatternConstructor, NodeKind::RecordConstruction) => {
-                let Scalar::Record(items) = self.record_subject(init, depth)? else {
-                    return None;
-                };
+                let items = self.record_subject(init, depth)?.into_record()?;
                 self.match_record(pattern, init, &items)?.then_some(())
             }
             (NodeKind::PatternSequence, NodeKind::Array) if self.plain(pattern) => {
@@ -46,12 +44,7 @@ impl Evaluator<'_, '_, '_> {
 
     fn tuple_bindings(&mut self, pattern: &Node, init: &Node, depth: usize) -> Option<()> {
         let items = match init.kind {
-            NodeKind::Tuple => {
-                let Scalar::Tuple(items) = self.scrutinee(init, depth)? else {
-                    return None;
-                };
-                items
-            }
+            NodeKind::Tuple => self.scrutinee(init, depth)?.into_tuple()?,
             NodeKind::Identifier => self.tuple_local(init)?,
             _ => return None,
         };

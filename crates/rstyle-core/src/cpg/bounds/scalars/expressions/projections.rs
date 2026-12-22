@@ -71,9 +71,7 @@ impl Evaluator<'_, '_, '_> {
                 if node.member.as_ref()? != &field.name || node.ty.as_ref()? != &field.ty {
                     return None;
                 }
-                let Scalar::Record(values) = self.aggregate_local(base)? else {
-                    return None;
-                };
+                let values = self.aggregate_local(base)?.into_record()?;
                 values.get(&field.name).cloned()
             }
             _ => None,
@@ -92,9 +90,7 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
-        let Scalar::Int(offset) = self.value(index, depth)? else {
-            return None;
-        };
+        let offset = self.value(index, depth)?.into_integer()?;
         let offset = u64::try_from(offset).ok()?;
         if offset >= length {
             return None;

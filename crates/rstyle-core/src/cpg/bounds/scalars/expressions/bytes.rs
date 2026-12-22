@@ -46,9 +46,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if node.ty.as_deref()? != element || !matches!(self.kind(index)?, Kind::Int(_)) {
             return None;
         }
-        let Scalar::Int(offset) = self.value(index, depth)? else {
-            return None;
-        };
+        let offset = self.value(index, depth)?.into_integer()?;
         let byte = bytes.get(usize::try_from(offset).ok()?)?;
         Some(Scalar::Int(i128::from(*byte)))
     }

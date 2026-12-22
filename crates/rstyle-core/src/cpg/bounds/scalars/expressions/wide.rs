@@ -1,7 +1,6 @@
 //! Preserve the upper half of the unsigned range until a floating conversion.
 //! The ordinary signed scalar representation cannot hold these intermediates.
 
-use super::magnitudes::magnitude;
 use super::{Evaluator, Integer, Kind, Node, NodeKind, Scalar};
 
 impl Evaluator<'_, '_, '_> {
@@ -21,8 +20,8 @@ impl Evaluator<'_, '_, '_> {
             return None;
         }
         match (node.kind, node.children.as_slice()) {
-            (NodeKind::Literal, []) => magnitude(node.value.as_ref()?),
-            (NodeKind::Identifier, []) => magnitude(self.constant_literal(node)?),
+            (NodeKind::Literal, []) => node.value.as_ref()?.integer_magnitude(),
+            (NodeKind::Identifier, []) => self.constant_literal(node)?.integer_magnitude(),
             (NodeKind::Block, [only]) => {
                 let tail = self.facts.body.node(only).ok()?;
                 if tail.ty != node.ty {
@@ -59,9 +58,7 @@ impl Evaluator<'_, '_, '_> {
         let Kind::Int(_) = self.kind(right)? else {
             return None;
         };
-        let Scalar::Int(n) = self.value(right, depth)? else {
-            return None;
-        };
+        let n = self.value(right, depth)?.into_integer()?;
         n.try_into().ok()
     }
 }

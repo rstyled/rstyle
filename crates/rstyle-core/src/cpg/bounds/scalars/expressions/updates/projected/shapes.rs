@@ -1,6 +1,6 @@
 //! Type, slot and member identity checks for flat, disjoint local storage.
 
-use super::{AccessMode, Evaluator, Kind, Node, NodeKind, Scalar, TypeKind, Walk};
+use super::{AccessMode, Evaluator, Kind, Node, NodeKind, TypeKind, Walk};
 use crate::cpg::bounds::scalars::expressions::projections::initializer_types;
 use crate::cpg::model::Scope;
 
@@ -12,7 +12,6 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let length = initial.children.len();
         if !(1..=MAX_PARTS).contains(&length)
             || !ty.modifiers.is_empty()
-            || !self.facts.tables.no_own_destructor(ty)
             || initial.member_index.is_some()
             || initial.member.is_some()
         {
@@ -48,11 +47,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let ty = self.facts.ty(initial)?;
         let length = initial.children.len();
         let roles = self.profile.projected_writes.as_ref()?;
-        let definition = self
-            .facts
-            .tables
-            .definition(ty.definition.as_deref()?)
-            .ok()?;
+        let definition = self.facts.tables.type_without_destructor(ty)?;
         let identity = definition.extensions.get(&roles.identity)?;
         let names = initial.members.as_deref()?;
         if names.len() != length
@@ -86,9 +81,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 if ty.signed {
                     return None;
                 }
-                let Scalar::Int(n) = self.operand(index, walk.cursor, walk.depth)? else {
-                    return None;
-                };
+                let n = self
+                    .operand(index, walk.cursor, walk.depth)?
+                    .into_integer()?;
                 usize::try_from(n).ok()?
             }
             (NodeKind::Tuple, NodeKind::FieldAccess, [_]) => {

@@ -89,3 +89,20 @@ fn a_later_target_needs_its_own_index_access_and_write_place() {
         verify(doc, true, true, None);
     }
 }
+
+#[test]
+fn uniform_tuple_storage_does_not_authorize_indexed_transfers() {
+    let mut doc = fixture(false);
+    verify(doc.clone(), true, true, Some(5));
+    let unit = &mut doc["unit"];
+    let types = unit["types"].as_array_mut().unwrap();
+    let product = types.iter_mut().find(|t| t["id"] == "product").unwrap();
+    *product = json!({
+        "id":"product","kind":"tuple","spelling":"pair","items":["scalar","scalar"]
+    });
+    let nodes = unit["functions"][1]["nodes"].as_array_mut().unwrap();
+    let initial = nodes.iter_mut().find(|n| n["id"] == "initial").unwrap();
+    initial["kind"] = json!("tuple");
+    initial["original_kind"] = json!("tuple");
+    verify(doc, true, true, None);
+}

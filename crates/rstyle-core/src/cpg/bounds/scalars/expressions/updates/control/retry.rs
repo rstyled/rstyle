@@ -2,7 +2,7 @@
 //! dispatch follows a false outcome. Capture the scrutinee once so guard
 //! writes cannot change the second candidate's input.
 
-use super::{Action, Edge, Evaluator, Frame, Kind, Lowering, Node, NodeKind, Scalar, TypeKind};
+use super::{Action, Edge, Evaluator, Frame, Kind, Lowering, Node, NodeKind, TypeKind};
 
 #[derive(Clone, Copy)]
 pub(super) struct Retry<'a> {
@@ -191,9 +191,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     fn start_pair(&mut self, pair: Retry<'a>, frame: &mut Frame, depth: usize) -> Option<()> {
-        let Scalar::Tuple(values) = self.scrutinee(pair.subject, depth)? else {
-            return None;
-        };
+        let values = self.scrutinee(pair.subject, depth)?.into_tuple()?;
         let [first, second] = pair.slots;
         self.bind_sites(&pair.sites, Some(values.get(first)?.clone()))?;
         if frame.pending.replace(values.get(second)?.clone()).is_some() {

@@ -216,12 +216,16 @@ impl<'a> Tables<'a> {
     /// Checks the type's own destructor declaration; owned members need separate checks.
     /// Records and sums require a resolved nominal type declaration.
     pub fn no_own_destructor(&self, ty: &Type) -> bool {
-        match ty.definition.as_deref() {
-            Some(id) => self.definition(id).is_ok_and(|definition| {
-                definition.kind == DefinitionKind::Type && !definition.destructor
-            }),
-            None => !matches!(ty.kind, TypeKind::Record | TypeKind::Sum),
+        if ty.definition.is_none() {
+            return !matches!(ty.kind, TypeKind::Record | TypeKind::Sum);
         }
+        self.type_without_destructor(ty).is_some()
+    }
+
+    /// Retain the checked owner for callers that also need its members or identity.
+    pub(super) fn type_without_destructor(&self, ty: &Type) -> Option<&'a Definition> {
+        let definition = self.definition(ty.definition.as_deref()?).ok()?;
+        (definition.kind == DefinitionKind::Type && !definition.destructor).then_some(definition)
     }
 }
 

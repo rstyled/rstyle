@@ -22,16 +22,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
     ) -> Option<&'a [TypeField]> {
         let roles = self.profile.field_patterns.as_ref()?;
         let ty = self.facts.ty(call)?;
-        let owner = self
-            .facts
-            .tables
-            .definition(ty.definition.as_deref()?)
-            .ok()?;
+        let owner = self.facts.tables.type_without_destructor(ty)?;
         if !ty.modifiers.is_empty() {
             self.payload_tags(ty)?;
         }
-        if !self.facts.tables.no_own_destructor(ty)
-            || !ty.arguments.as_ref()?.is_empty()
+        if !ty.arguments.as_ref()?.is_empty()
             || owner.scope != Scope::Unit
             || owner.standard
             || constructor.kind != DefinitionKind::Other

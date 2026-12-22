@@ -152,10 +152,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     fn in_range(&self, range: &Node, subject: &Node, n: i128) -> Option<bool> {
         let bound = |id: &str| {
             let node = self.facts.body.node(id).ok()?;
-            match self.pattern_literal(node, subject)? {
-                Scalar::Int(x) => Some(x),
-                _ => None,
-            }
+            self.pattern_literal(node, subject)?.into_integer()
         };
         let flags = range.modifiers.as_slice();
         match (range.children.as_slice(), flags) {

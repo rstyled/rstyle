@@ -1,6 +1,6 @@
 //! The validity of a word at a bit-preserving call, conditional on reaching it.
 //! This says nothing about reachability, the call's result or a later read.
-use super::{Facts, Node, NodeKind, TypeKind, magnitudes};
+use super::{Facts, Node, NodeKind, TypeKind};
 use crate::cpg::model::{
     Definition, DefinitionKind, Dispatch, Ref, RefStatus, Scope, TargetKind, Type,
 };
@@ -172,7 +172,12 @@ fn literal_word(facts: &Facts<'_, '_>, argument: &Node) -> Option<u64> {
     {
         return None;
     }
-    magnitudes::magnitude(argument.value.as_ref()?).and_then(|n| n.try_into().ok())
+    argument
+        .value
+        .as_ref()?
+        .integer_magnitude()?
+        .try_into()
+        .ok()
 }
 
 fn classify(argument: &Node, domain: &BitDomain, word: Option<u64>) -> Representation {

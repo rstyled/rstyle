@@ -62,9 +62,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
 
         let pattern = self.facts.body.node(pattern).ok()?;
         let subject = self.facts.body.node(subject).ok()?;
-        let Scalar::Tuple(items) = self.scrutinee(subject, depth)? else {
-            return None;
-        };
+        let items = self.scrutinee(subject, depth)?.into_tuple()?;
         let mut scope = self.clone();
         if scope.match_tuple(pattern, subject, &items)? {
             scope.value(yes, depth)

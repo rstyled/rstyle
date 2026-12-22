@@ -93,11 +93,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         let member = self.unit_variant(node, NodeKind::Identifier)?;
         let reference = self.facts.reference(node)?;
         let sum = self.facts.ty(node)?;
-        let owner = self
-            .facts
-            .tables
-            .definition(sum.definition.as_deref()?)
-            .ok()?;
+        let owner = self.facts.tables.type_without_destructor(sum)?;
         if node.provenance.origin != Origin::Source
             || owner.scope != Scope::Unit
             || owner.standard

@@ -203,10 +203,7 @@ fn literal(node: &Node, kind: Kind) -> Option<Scalar> {
 }
 
 fn decode(literal: &crate::cpg::model::Literal, kind: Kind) -> Option<Scalar> {
-    if literal.items.is_some() || literal.fields.is_some() || literal.variant.is_some() {
-        return None;
-    }
-    let content = literal.value.as_deref()?;
+    let content = literal.scalar_text()?;
     match (kind, literal.kind.as_str()) {
         (Kind::Real(bits), "float") => reals::literal(content, bits),
         (Kind::Bool, "bool") => Some(Scalar::Bool(content.parse().ok()?)),
@@ -293,9 +290,7 @@ fn binary(
                 if !(0..i128::from(width.bits)).contains(&b) || width.bits == 128 {
                     return None;
                 }
-                let Scalar::Int(n) = integers(op, (a, b), Some(width), true)? else {
-                    return None;
-                };
+                let n = integers(op, (a, b), Some(width), true)?.into_integer()?;
                 return Some(Scalar::Int(narrow(n, width)));
             }
             if op == "rem"

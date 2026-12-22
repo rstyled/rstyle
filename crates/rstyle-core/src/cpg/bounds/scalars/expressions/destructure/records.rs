@@ -16,14 +16,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
     fn record_shape(&self, node: &Node) -> Option<Record<'a>> {
         let roles = self.profile.field_patterns.as_ref()?;
         let ty = self.facts.ty(node)?;
-        if !self.facts.tables.no_own_destructor(ty) || !ty.modifiers.is_empty() {
+        if !ty.modifiers.is_empty() {
             return None;
         }
-        let owner = self
-            .facts
-            .tables
-            .definition(ty.definition.as_deref()?)
-            .ok()?;
+        let owner = self.facts.tables.type_without_destructor(ty)?;
         match ty.kind {
             TypeKind::Record => {
                 let identity = owner.extensions.get(&roles.identity)?;

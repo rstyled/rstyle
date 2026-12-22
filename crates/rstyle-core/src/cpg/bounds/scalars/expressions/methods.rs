@@ -24,9 +24,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if integer.signed || u32::from(integer.bits) != width {
             return None;
         }
-        let Scalar::Real(number) = self.value(receiver, depth)? else {
-            return None;
-        };
+        let number = self.value(receiver, depth)?.into_real()?;
         representation(number, width).map(Scalar::Int)
     }
 

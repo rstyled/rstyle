@@ -47,14 +47,10 @@ impl<'a> Evaluator<'_, '_, 'a> {
         kind: TargetKind,
     ) -> Option<&'a str> {
         let roles = self.profile.constructors.as_ref()?;
-        if sum.kind != TypeKind::Sum || !self.facts.tables.no_own_destructor(sum) {
+        if sum.kind != TypeKind::Sum {
             return None;
         }
-        let owner = self
-            .facts
-            .tables
-            .definition(sum.definition.as_deref()?)
-            .ok()?;
+        let owner = self.facts.tables.type_without_destructor(sum)?;
         let member = self.resolved_target(node, kind, None)?;
         let variant = match kind {
             TargetKind::Variant => member,

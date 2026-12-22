@@ -141,9 +141,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 Scalar::Tuple(Vec::new())
             }
             NodeKind::Tuple if self.profile.tuple_locals => {
-                let Scalar::Tuple(values) = self.scrutinee(init, depth)? else {
-                    return None;
-                };
+                let values = self.scrutinee(init, depth)?.into_tuple()?;
                 // Keep only flat products of primitive values, including ignored fields.
                 if values.is_empty() || values.iter().any(|v| matches!(v, Scalar::Tuple(_))) {
                     return None;
@@ -177,9 +175,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if !self.profile.tuple_locals || !self.profile.tuple_patterns {
             return None;
         }
-        let Scalar::Tuple(values) = self.aggregate_local(node)? else {
-            return None;
-        };
+        let values = self.aggregate_local(node)?.into_tuple()?;
         let width = match ty.kind {
             TypeKind::Unit if self.empty_product(node) => 0,
             TypeKind::Tuple => ty.items.as_ref()?.len(),

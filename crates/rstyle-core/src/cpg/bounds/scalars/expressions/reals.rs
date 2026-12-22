@@ -179,10 +179,8 @@ mod tests {
         let mut contract = profile();
         contract.casts.insert("float_to_float".into());
         let narrow = |x| convert(&contract, Scalar::Real(x), DOUBLE, SINGLE);
-        let Some(Scalar::Real(zero)) = narrow(-0.0) else {
-            panic!()
-        };
-        assert_eq!(zero.to_bits(), (-0.0f64).to_bits());
+        let zero = narrow(-0.0).and_then(Scalar::into_real).map(f64::to_bits);
+        assert_eq!(zero, Some((-0.0f64).to_bits()));
         assert_eq!(narrow(f64::MAX), Some(Scalar::Real(f64::INFINITY)));
         assert_eq!(narrow(16777217.0), Some(Scalar::Real(16777216.0)));
         assert_eq!(narrow(16777219.0), Some(Scalar::Real(16777220.0)));

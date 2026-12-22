@@ -146,9 +146,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         storage: &Storage<'a>,
         value: Scalar,
     ) -> Option<usize> {
-        let Scalar::Int(n) = value else {
-            return None;
-        };
+        let n = value.into_integer()?;
         let position = usize::try_from(n).ok()?;
         let part = self
             .facts

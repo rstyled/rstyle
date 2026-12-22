@@ -5,22 +5,7 @@ use super::{Integer, Kind, Node, Scalar, narrow};
 
 pub(super) fn integer_literal(node: &Node, kind: Kind, negative: bool) -> Option<Scalar> {
     let Kind::Int(ty) = kind else { return None };
-    integer_value(magnitude(node.value.as_ref()?)?, ty, negative).map(Scalar::Int)
-}
-
-pub(super) fn magnitude(value: &crate::cpg::model::Literal) -> Option<u128> {
-    if value.kind != "integer"
-        || value.items.is_some()
-        || value.fields.is_some()
-        || value.variant.is_some()
-    {
-        return None;
-    }
-    let text = value.value.as_deref()?;
-    if !text.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
+    integer_value(node.value.as_ref()?.integer_magnitude()?, ty, negative).map(Scalar::Int)
 }
 
 fn integer_value(magnitude: u128, ty: Integer, negative: bool) -> Option<i128> {
@@ -97,7 +82,8 @@ mod tests {
         ] {
             let mut value = doc["unit"]["functions"][1]["nodes"][2]["value"].clone();
             value[key] = bad;
-            assert_eq!(magnitude(&serde_json::from_value(value).unwrap()), None);
+            let literal: crate::cpg::model::Literal = serde_json::from_value(value).unwrap();
+            assert_eq!(literal.integer_magnitude(), None);
         }
         assert_eq!(integer_value(255, Integer::unsigned(12), false), None);
     }

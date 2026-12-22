@@ -66,9 +66,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 (binding, value, yes)
             }
             Action::Tuple(pattern, subject, yes) => {
-                let Scalar::Tuple(items) = self.scrutinee(subject, depth)? else {
-                    return None;
-                };
+                let items = self.scrutinee(subject, depth)?.into_tuple()?;
                 return Some(if self.match_tuple(pattern, subject, &items)? {
                     yes
                 } else {

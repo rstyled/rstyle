@@ -272,3 +272,24 @@ fn signed_wide_tags_are_sign_extended_before_adding_the_next_operand() {
     nodes[0] = sum;
     check(doc, &contracts(), Some("0"));
 }
+
+#[test]
+fn pointer_sized_tag_and_destination_widths_must_match_the_target() {
+    let mut native = document("first", "257", signed(64), Integer::unsigned(64));
+    native["unit"]["types"][1]["pointer_sized"] = json!(true);
+    native["unit"]["types"][2]["pointer_sized"] = json!(true);
+    check(native.clone(), &contracts(), Some("257"));
+
+    let mut narrow_tag = native.clone();
+    narrow_tag["unit"]["types"][1]["bits"] = json!(32);
+    let table = &mut narrow_tag["unit"]["functions"][1]["extensions"]["example:node-data"];
+    table["cast"]["tag"]["bits"] = json!(32);
+    check(narrow_tag.clone(), &contracts(), None);
+    narrow_tag["unit"]["types"][1]["pointer_sized"] = json!(false);
+    check(narrow_tag, &contracts(), Some("257"));
+
+    native["unit"]["types"][2]["bits"] = json!(32);
+    check(native.clone(), &contracts(), None);
+    native["unit"]["types"][2]["pointer_sized"] = json!(false);
+    check(native, &contracts(), Some("257"));
+}

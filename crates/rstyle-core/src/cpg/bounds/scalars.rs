@@ -61,6 +61,38 @@ pub(super) enum Scalar {
     Record(Arc<BTreeMap<String, Scalar>>),
 }
 
+impl Scalar {
+    /// Extract only the represented variant. Projections and shifts must not
+    /// coerce a different kind of operand or assume the evaluator's result.
+    fn into_integer(self) -> Option<i128> {
+        match self {
+            Self::Int(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn into_real(self) -> Option<f64> {
+        match self {
+            Self::Real(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn into_tuple(self) -> Option<Vec<Self>> {
+        match self {
+            Self::Tuple(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn into_record(self) -> Option<Arc<BTreeMap<String, Self>>> {
+        match self {
+            Self::Record(fields) => Some(fields),
+            _ => None,
+        }
+    }
+}
+
 type Values<'a> = BTreeMap<&'a str, Scalar>;
 
 pub(super) fn known<'a>(facts: &Facts<'_, 'a>, arithmetic: Arithmetic) -> Values<'a> {

@@ -89,9 +89,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 let name = self.facts.body.node(name).ok()?;
                 let tag = self.nested_tag(name, sum, true)?;
                 let (_, input) = self.payload_argument(subject, sum)?;
-                let Scalar::Tuple(values) = self.scrutinee(input, depth.checked_sub(1)?)? else {
-                    return None;
-                };
+                let values = self.scrutinee(input, depth.checked_sub(1)?)?.into_tuple()?;
                 Some(Nested {
                     tag,
                     data: Some((input, values)),
