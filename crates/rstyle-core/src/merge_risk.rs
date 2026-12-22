@@ -8,6 +8,7 @@ mod markdown;
 pub mod rating;
 
 use crate::config::Config;
+use crate::cpg::code::Code;
 use crate::cpg::failures::{Failure, Source};
 use crate::cpg::model::Document;
 use crate::cpg::records::{DeclaredSignature, Measured, Record};
@@ -57,6 +58,7 @@ struct Declared {
     signature: DeclaredSignature,
     shapes: Vec<Option<TyShape>>,
     values: Vec<String>,
+    code: Code,
     gap: Option<&'static str>,
     /// Where the error it returns can come from, when it returns one.
     failures: Option<Vec<Failure>>,
@@ -139,6 +141,7 @@ impl Snapshot {
                 signature: record.signature,
                 shapes: record.signature_shapes,
                 values: record.known_values,
+                code: record.code,
                 gap: record.syntax_gap,
                 failures: record.failures,
             },
@@ -471,7 +474,7 @@ fn compared(
         (Some(base), Some(head)) => graph_delta(base, head),
         _ => GraphDelta::default(),
     };
-    let text_changed = before.source != after.source;
+    let text_changed = !declared_before.code.same(&declared_after.code);
     let values_changed = declared_before.values != declared_after.values;
     if !text_changed && !values_changed && delta.is_empty() {
         return None;

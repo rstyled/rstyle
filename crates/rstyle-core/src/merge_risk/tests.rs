@@ -1,4 +1,5 @@
 use super::*;
+use crate::cpg::comments::CommentSyntax;
 use crate::cpg::records::DeclaredType;
 use crate::facts::{CallEvent, Edge, EdgeKind, EffectEvent, EffectKind, PdgEdge, Receiver, sample};
 use crate::shape::fixtures::method;
@@ -64,11 +65,13 @@ impl Fixture {
         self.snapshot
             .index
             .insert(facts.id.clone(), self.snapshot.facts.len());
+        let code = Code::of(&facts.source, (&[], &[]), CommentSyntax::of("rust"));
         self.snapshot.facts.push(facts);
         self.snapshot.declared.push(Declared {
             signature: signature("()"),
             shapes: Vec::new(),
             values: Vec::new(),
+            code,
             gap: None,
             failures: None,
         });
@@ -186,6 +189,7 @@ fn a_signature_is_the_same_whatever_a_frontend_spells_its_types_as() {
             signature,
             shapes: vec![Some(shape)],
             values: Vec::new(),
+            code: Code::default(),
             gap: None,
             failures: None,
         }
@@ -318,13 +322,21 @@ fn swapping_two_arguments_of_one_shape_is_a_change() {
 
 #[test]
 fn text_with_no_change_in_the_facts_only_says_that() {
-    let mut commented = function("f", calling(&["g"]));
-    commented.source = "fn f() { /* note */ g() }".into();
-    let report = report(vec![function("f", calling(&["g"]))], vec![commented]);
+    let mut rewritten = function("f", calling(&["g"]));
+    rewritten.source = "fn f() { (g()) }".into();
+    let report = report(vec![function("f", calling(&["g"]))], vec![rewritten]);
     let change = only(&report);
     assert_eq!(change.kind, ChangeKind::TextOnly);
     assert!(change.graph.is_empty());
     assert_eq!(report.unchanged, 0);
+}
+
+#[test]
+fn a_comment_or_a_blank_line_is_no_change() {
+    let base = function("f", calling(&["g"]));
+    let mut commented = function("f", calling(&["g"]));
+    commented.source = format!("// why\n\n{}  // note\n", base.source);
+    assert_eq!(report(vec![base], vec![commented]).unchanged, 1);
 }
 
 #[test]

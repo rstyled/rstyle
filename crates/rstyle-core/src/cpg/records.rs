@@ -4,6 +4,8 @@
 //! type runs, is its author's but wasn't written as a function: it has facts and a graph,
 //! and no rule reads them.
 
+use super::code::{self, Code, Inner};
+use super::comments::CommentSyntax;
 use super::defects::{self, Examined};
 use super::flow::Derived;
 use super::model::{
@@ -123,6 +125,8 @@ pub struct Record {
     /// read the same while its value changes somewhere no function is. What a macro expands to can
     /// hold anything a build knows, such as its own revision, so it's left out.
     pub known_values: Vec<String>,
+    /// With graphs: its text without what can't change what it does.
+    pub code: Code,
 }
 
 /// What a run reads beyond a function's graph when it asks for graphs.
@@ -182,6 +186,7 @@ impl Record {
             },
             signature_shapes: Vec::new(),
             known_values: Vec::new(),
+            code: Code::default(),
             failures: None,
             ..self
         }
@@ -292,7 +297,11 @@ pub(super) fn read_some(
             .map_err(|reason| format!("{}: {reason}", function.name))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let records = with_own_text(records, (functions, &places), &sources)?;
+    let mut records = with_own_text(records, (functions, &places), &sources)?;
+    if demand.graphs {
+        let syntax = CommentSyntax::of(&document.producer.namespace);
+        add_code(&mut records, (functions, &places), (&sources, syntax))?;
+    }
     Ok((records, failed))
 }
 
@@ -337,12 +346,11 @@ fn with_own_text(
     (functions, places): (&[Function], &[usize]),
     sources: &Sources<'_>,
 ) -> Result<Vec<Record>, String> {
-    let spans: Vec<&FileSpan> = functions.iter().map(located).collect();
     for (record, &at) in records.iter_mut().zip(places) {
         let Measured::Body(facts) = &mut record.measured else {
             continue;
         };
-        let others = spans[..at].iter().chain(&spans[at + 1..]).copied();
+        let others = functions[..at].iter().chain(&functions[at + 1..]);
         let own = own_text(&record.located, others, sources)?;
         facts.source.clone_from(&own);
         record.source = own;
@@ -350,36 +358,73 @@ fn with_own_text(
     Ok(records)
 }
 
-/// The text of `span` with every span in `others` that lies within it left out.
-fn own_text<'s>(
+/// The functions of `others` written inside `span`, in order, without those inside another of them.
+fn inside<'f>(span: &FileSpan, others: impl Iterator<Item = &'f Function>) -> Vec<&'f Function> {
+    let mut inside: Vec<&Function> = others
+        .filter(|other| located(other).file == span.file)
+        .filter(|other| span.start <= located(other).start && located(other).end <= span.end)
+        .collect();
+    inside.sort_by_key(|other| (located(other).start, std::cmp::Reverse(located(other).end)));
+
+    let mut from = span.start;
+    inside.retain(|other| {
+        let apart = from <= located(other).start;
+        if apart {
+            from = located(other).end;
+        }
+        apart
+    });
+    inside
+}
+
+/// The text of `span` with every function in `others` that lies within it left out.
+fn own_text<'f>(
     span: &FileSpan,
-    others: impl Iterator<Item = &'s FileSpan>,
+    others: impl Iterator<Item = &'f Function>,
     sources: &Sources<'_>,
 ) -> Result<String, String> {
-    let mut inside: Vec<&FileSpan> = others
-        .filter(|other| other.file == span.file)
-        .filter(|other| span.start <= other.start && other.end <= span.end)
-        .collect();
-    inside.sort_by_key(|other| (other.start, std::cmp::Reverse(other.end)));
-
     let piece = |start, end| FileSpan {
         file: span.file.clone(),
         start,
         end,
     };
     let (mut text, mut from) = (String::new(), span.start);
-    for other in inside {
-        // It's within one already left out.
-        if other.start < from {
-            continue;
-        }
-        let kept = piece(from, other.start);
+    for other in inside(span, others) {
+        let kept = piece(from, located(other).start);
         text.push_str(sources.between(&kept, &kept)?);
-        from = other.end;
+        from = located(other).end;
     }
     let rest = piece(from, span.end);
     text.push_str(sources.between(&rest, &rest)?);
     Ok(text)
+}
+
+/// Each written function's and body's code, which a comparison reads for its text. A body's
+/// leaves out the functions in it, as its own text does.
+fn add_code(
+    records: &mut [Record],
+    (functions, places): (&[Function], &[usize]),
+    (sources, syntax): (&Sources<'_>, &CommentSyntax),
+) -> Result<(), String> {
+    for (record, &at) in records.iter_mut().zip(places) {
+        let others: &[Function] = match &record.measured {
+            Measured::Body(_) => functions,
+            Measured::Known(_) => &[],
+            Measured::Generated(_) | Measured::Unavailable(_) => continue,
+        };
+        let span = &record.located;
+        let others = others.iter().enumerate().filter(|(place, _)| *place != at);
+        let inner: Vec<_> = inside(span, others.map(|(_, other)| other))
+            .into_iter()
+            .map(|other| Inner {
+                at: located(other).start - span.start..located(other).end - span.start,
+                name: &other.name,
+            })
+            .collect();
+        let strings = code::strings(&functions[at], span);
+        record.code = Code::of(sources.between(span, span)?, (&inner, &strings), syntax);
+    }
+    Ok(())
 }
 
 /// Each wanted function's facts by identity, and why each one's that failed could not be derived.
@@ -484,6 +529,7 @@ fn record(
         wording: tables.wording(),
         signature_shapes: Vec::new(),
         known_values: Vec::new(),
+        code: Code::default(),
     })
 }
 
