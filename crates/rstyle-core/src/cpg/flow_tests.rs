@@ -219,6 +219,47 @@ writes = "outputs"
     }
 
     #[test]
+    fn a_resource_summary_requires_exact_source_sites() {
+        let mut extra = rows();
+        extra["two"]["unaccounted"] = json!(true);
+        for malformed in [extra, json!([rows()])] {
+            let f = sequence("one", "two", malformed);
+            assert!(observe(&f, true).resource_exit.is_none());
+        }
+        let mut f = sequence("one", "two", rows());
+        let at = f.nodes.iter().position(|n| n.id == "two").unwrap();
+        f.nodes[at].synthetic = true;
+        assert!(observe(&f, true).resource_exit.is_none());
+        f.nodes[at].synthetic = false;
+        f.nodes[at].kind = NodeKind::Call;
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+
+    #[test]
+    fn inconsistent_dominator_trees_cannot_supply_a_resource_path() {
+        let contracts = Contracts::parse_all(&[PROFILE]).unwrap();
+        let sample = unit("sample");
+        let tables = Tables::with_contracts(&sample, &contracts).unwrap();
+        let mut f = sequence("one", "two", rows());
+        let mut facts = observe(&f, true);
+        assert!(facts.resource_exit.is_some());
+        facts.dominators.remove("two");
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+
+        let mut facts = observe(&f, true);
+        facts.post_dominators.insert("root".into(), "past".into());
+        facts.dominators.insert("past".into(), "root".into());
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+
+        let mut facts = observe(&f, true);
+        f.cfg.exits.clear();
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+    }
+
+    #[test]
     fn resource_writes_require_disjoint_complete_names_and_a_linear_path() {
         for invalid in [
             json!({"implicit":["a","a"],"explicit":[]}),
