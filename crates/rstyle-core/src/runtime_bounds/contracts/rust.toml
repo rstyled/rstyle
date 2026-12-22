@@ -99,6 +99,19 @@ operation = "rust:va_list.next_arg"
 "rust:usize" = { kind = "integer", bits = 64, signed = false, pointer_sized = true }
 "rust:f64"   = { kind = "float", bits = 64 }
 
+# Raw pointer arguments use these additional integer types only below an indirection.
+[pure_expressions.argument_reads.pointers]
+raw = "raw"
+opaque = "rust:c_void"
+identity = "core::ffi::c_void"
+modifiers = ["rust:fieldless-variants", "rust:unit-or-record-variant"]
+
+[pure_expressions.argument_reads.pointers.narrow]
+"rust:i8"  = { kind = "integer", bits = 8, signed = true }
+"rust:u8"  = { kind = "integer", bits = 8, signed = false }
+"rust:i16" = { kind = "integer", bits = 16, signed = true }
+"rust:u16" = { kind = "integer", bits = 16, signed = false }
+
 # A direct transmute preserves all bits. Only initialized unsigned words
 # of the same width are sources here. Restrict bool and char to valid encodings.
 [pure_expressions.reinterpretation]
