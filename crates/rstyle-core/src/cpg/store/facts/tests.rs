@@ -1041,6 +1041,39 @@ fn a_run_that_kept_no_document_does_not_answer_for_values() {
 }
 
 #[test]
+fn a_changed_interval_or_argument_rule_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles(&unit.language.name, &doc.producer);
+    let rules = profiles.pure_expressions.unwrap().clone();
+    let mut edited = [rules.clone(), rules.clone(), rules];
+    assert!(edited[1].interval_membership.take().is_some());
+    assert!(edited[2].argument_reads.take().is_some());
+    let keys = |demand: Demand| {
+        edited.each_ref().map(|rules| {
+            let selected = Profiles {
+                pure_expressions: Some(rules),
+                ..Default::default()
+            };
+            let mut hashing = Hashing::default();
+            hashing.analyses(unit, &selected, demand);
+            hex(&hashing.0.finalize())
+        })
+    };
+    let [all, no_intervals, no_arguments] = keys(values_only());
+    assert_ne!(all, no_intervals);
+    assert_ne!(all, no_arguments);
+    assert_ne!(no_intervals, no_arguments);
+    let bounds = keys(Demand {
+        bounds: true,
+        ..Default::default()
+    });
+    assert!(bounds.iter().all(|key| *key == bounds[0]));
+}
+
+#[test]
 fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
     let store = tempfile::tempdir().unwrap();
     let doc = document(&example());

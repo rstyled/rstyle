@@ -734,6 +734,7 @@ impl<'tcx> Unit<'tcx> {
             items.range_struct(),
             items.range_from_struct(),
             items.range_to_struct(),
+            items.range_to_inclusive_struct(),
         ]
         .contains(&Some(adt.did()))
     }

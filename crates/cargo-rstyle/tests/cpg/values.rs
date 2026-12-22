@@ -28,7 +28,7 @@ pub fn dead() -> bool {
 }
 "#;
 
-fn value_report(paths: &[String], format: &str) -> String {
+pub(super) fn value_report(paths: &[String], format: &str) -> String {
     let output = Command::new(cargo_bin("cargo-rstyle"))
         .args(["rstyle", "cpg", "values", "--format", format])
         .args(paths)

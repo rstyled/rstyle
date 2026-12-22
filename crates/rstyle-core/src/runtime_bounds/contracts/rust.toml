@@ -54,6 +54,116 @@ casts = [
     "integer_to_float", "float_to_float", "float_to_saturating_integer",
 ]
 
+# Each `contains` below compares an integer with the stated ends by the integer's
+# own order, runs no user code and changes nothing. `RangeInclusive::new` returns
+# a new range with those ends, which no iteration has exhausted yet. The full
+# range inherits the default method of `RangeBounds`; the others have their own.
+# Pointer-sized and 128-bit integers are outside the evaluator.
+[pure_expressions.interval_membership]
+result = "rust:bool"
+callable_modifiers = ["const"]
+
+[pure_expressions.interval_membership.domains]
+"rust:i8" = { bits = 8, signed = true }
+"rust:u8" = { bits = 8, signed = false }
+"rust:i16" = { bits = 16, signed = true }
+"rust:u16" = { bits = 16, signed = false }
+"rust:i32" = { bits = 32, signed = true }
+"rust:u32" = { bits = 32, signed = false }
+"rust:i64" = { bits = 64, signed = true }
+"rust:u64" = { bits = 64, signed = false }
+
+[pure_expressions.interval_membership.forms."rust:Range"]
+identity = "core::ops::range::Range"
+arguments = ["element"]
+modifiers = []
+layout = "fields"
+lower = { member = "start", inclusive = true }
+upper = { member = "end", inclusive = false }
+
+[pure_expressions.interval_membership.forms."rust:Range".operation]
+key = "rust:Range.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeFrom"]
+identity = "core::ops::range::RangeFrom"
+arguments = ["element"]
+modifiers = []
+layout = "fields"
+lower = { member = "start", inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeFrom".operation]
+key = "rust:RangeFrom.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeTo"]
+identity = "core::ops::range::RangeTo"
+arguments = ["element"]
+modifiers = ["rust:copy"]
+layout = "fields"
+upper = { member = "end", inclusive = false }
+
+[pure_expressions.interval_membership.forms."rust:RangeTo".operation]
+key = "rust:RangeTo.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeFull"]
+identity = "core::ops::range::RangeFull"
+arguments = []
+modifiers = ["rust:copy"]
+layout = "empty"
+
+[pure_expressions.interval_membership.forms."rust:RangeFull".operation]
+key = "rust:RangeBounds.contains"
+owner = { trait = { identity = "core::ops::range::RangeBounds", receiver = 0 } }
+generics = 1
+arguments = ["record", "element", "element"]
+point = 2
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive"]
+identity = "core::ops::range::RangeInclusive"
+arguments = ["element"]
+modifiers = []
+layout = "constructor"
+lower = { argument = 0, inclusive = true }
+upper = { argument = 1, inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive".operation]
+key = "rust:RangeInclusive.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive".constructor]
+key = "rust:RangeInclusive.new"
+owner = { kind = "other", parameters = [0], modifiers = [] }
+generics = 0
+arguments = ["element"]
+
+[pure_expressions.interval_membership.forms."rust:RangeToInclusive"]
+identity = "core::ops::range::RangeToInclusive"
+arguments = ["element"]
+modifiers = ["rust:copy"]
+layout = "fields"
+upper = { member = "end", inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeToInclusive".operation]
+key = "rust:RangeToInclusive.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
 # Local declarations have no implicit initializer. Only these primitive
 # Copy types are admissible in the separate all-path initialization query.
 [pure_expressions.local_initialization]
