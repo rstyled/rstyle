@@ -641,8 +641,14 @@ impl Contracts {
         let file = File::parse(text)?;
 
         self.extend_operations(&file)?;
-        self.extend_storage(&file)?;
+        self.extend_resources(&file)?;
         self.extend_roles(&file)
+    }
+
+    fn extend_resources(&mut self, file: &File) -> Result<(), String> {
+        let resources = (file.namespace.as_str(), "resources");
+        declare_profile(&mut self.resources, resources, file.resources.as_ref())?;
+        self.extend_storage(file)
     }
 
     fn extend_profiles(&mut self, file: &File) -> Result<(), String> {
@@ -674,8 +680,6 @@ impl Contracts {
 
     fn extend_storage(&mut self, file: &File) -> Result<(), String> {
         let namespace = file.namespace.as_str();
-        let resources = file.resources.as_ref();
-        declare_profile(&mut self.resources, (namespace, "resources"), resources)?;
         let extents = file
             .extent
             .iter()
