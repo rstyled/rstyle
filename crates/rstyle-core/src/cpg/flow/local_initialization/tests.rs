@@ -3,6 +3,7 @@ mod evidence;
 mod fixture;
 mod paths;
 mod policy;
+mod tree_shape;
 
 use fixture::{PROFILE, example, observe};
 use serde_json::{Value, json};
