@@ -28,26 +28,40 @@ pub fn dead() -> bool {
 }
 "#;
 
+fn value_report(paths: &[String], format: &str) -> String {
+    let output = Command::new(cargo_bin("cargo-rstyle"))
+        .args(["rstyle", "cpg", "values", "--format", format])
+        .args(paths)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn representation_lines(paths: &[String]) -> Vec<String> {
+    value_report(paths, "text")
+        .lines()
+        .filter(|s| s.contains("representation of"))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn representations_distinguish_invalid_and_unknown_inputs_without_running_them() {
     let dir = one_crate(WORDS);
     let (_, captured, emitted) = captured_and_emitted(dir.path());
     for paths in [captured, emitted] {
-        let output = Command::new(cargo_bin("cargo-rstyle"))
-            .args(["rstyle", "cpg", "values", "--format", "json"])
-            .args(&paths)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
         let rows = report["functions"].as_array().unwrap();
         let docs = parsed(&paths);
+        let lines = representation_lines(&paths);
+        assert_eq!(lines.len(), 5);
         for (name, status, word) in [
-            ("bit", "invalid", Some("2")),
-            ("dead", "invalid", Some("2")),
-            ("high", "valid", Some("1114111")),
-            ("gap", "invalid", Some("55296")),
-            ("unknown", "unknown", None),
+            ("bit", "Invalid", Some("2")),
+            ("dead", "Invalid", Some("2")),
+            ("high", "Valid", Some("1114111")),
+            ("gap", "Invalid", Some("55296")),
+            ("unknown", "Unknown", None),
         ] {
             let body = function(&docs, name);
             let call = body["nodes"]
@@ -61,8 +75,13 @@ fn representations_distinguish_invalid_and_unknown_inputs_without_running_them()
             assert_eq!(facts.len(), 1);
             let fact = &facts[call["id"].as_str().unwrap()];
             assert_eq!(fact["argument"], call["children"][1]);
-            assert_eq!(fact["status"], status);
+            assert_eq!(fact["status"], status.to_ascii_lowercase());
             assert_eq!(fact["word"].as_str(), word);
+            let site = call["id"].as_str().unwrap();
+            let input = call["children"][1].as_str().unwrap();
+            let raw = word.unwrap_or("?");
+            let expected = format!("{name}  {site}  representation of {input} ({raw})  {status}");
+            assert!(lines.contains(&expected), "{expected}\n{lines:?}");
             let known = row["known"].as_object().unwrap();
             assert!(!known.contains_key(call["id"].as_str().unwrap()));
             if name != "dead" {
