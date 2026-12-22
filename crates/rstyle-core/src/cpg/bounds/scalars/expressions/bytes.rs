@@ -359,4 +359,44 @@ mod tests {
             check(doc, true, None);
         }
     }
+
+    #[test]
+    fn an_index_needs_two_operands_and_the_exact_byte_element_type() {
+        for (path, bad) in [
+            ("/functions/1/nodes/3/children", json!(["source"])),
+            ("/types/4/element", json!("count")),
+            ("/types/4/fixed", json!(false)),
+            ("/functions/1/nodes/1/value/value", json!("09ff")),
+        ] {
+            let mut doc = read("fixed", None, Some(1));
+            *doc["unit"].pointer_mut(path).unwrap() = bad;
+            check(doc, true, None);
+        }
+        let mut modified = read("fixed", None, Some(1));
+        modified["unit"]["functions"][1]["nodes"][3]["modifiers"] = json!(["checked"]);
+        check(modified, true, None);
+
+        // A distinct element with the same width cannot stand in for the result type.
+        let mut doc = read("fixed", None, Some(1));
+        let types = doc["unit"]["types"].as_array_mut().unwrap();
+        let mut other = types[0].clone();
+        other["id"] = json!("octet");
+        types.push(other);
+        types[4]["element"] = json!("octet");
+        check(doc, true, None);
+    }
+
+    #[test]
+    fn a_text_view_must_identify_the_referent_operation_and_numeric_result() {
+        check(read("text", Some("bytes"), Some(0)), true, Some(195));
+        check(read("text", Some("count"), Some(0)), true, None);
+        let mut wrong_type = read("text", None, None);
+        wrong_type["unit"]["types"][2]["key"] = json!("example:other");
+        check(wrong_type, true, None);
+        let mut flag = read("text", None, None);
+        flag["unit"]["types"][1] = json!({
+            "id":"count","kind":"bool","spelling":"flag","key":"example:number"
+        });
+        check(flag, true, None);
+    }
 }

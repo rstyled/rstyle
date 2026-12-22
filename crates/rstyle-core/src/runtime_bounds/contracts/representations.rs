@@ -55,3 +55,42 @@ impl BitDomain {
             .any(|&[lo, hi]| (lo..=hi).contains(&word))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::Contracts;
+
+    #[test]
+    fn a_bit_conversion_needs_its_operation_identity_and_at_least_one_domain() {
+        let declarations = r#"
+schema = "rstyle.library-contracts/1"
+namespace = "example"
+[pure_expressions]
+producer = { name = "frontend", versions = ["1"] }
+types = ["example:byte"]
+operators = []
+casts = []
+[pure_expressions.reinterpretation]
+operation = "example:convert"
+identity = "standard.convert"
+[pure_expressions.reinterpretation.domains]
+"example:byte" = { kind = "integer", bits = 8, ranges = [[0,255]] }
+"#;
+        assert!(Contracts::parse_all(&[declarations]).is_ok());
+        for incomplete in [
+            declarations.replace("example:convert", ""),
+            declarations.replace("standard.convert", ""),
+            declarations
+                .lines()
+                .filter(|line| !line.contains("ranges"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ] {
+            let reason = Contracts::parse_all(&[&incomplete]).unwrap_err();
+            assert!(
+                reason.contains("operation, identity and domains"),
+                "{reason}"
+            );
+        }
+    }
+}

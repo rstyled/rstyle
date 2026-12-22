@@ -149,3 +149,40 @@ fn mismatched_width_or_library_identity_leaves_no_fact() {
         assert_eq!(check(doc), None, "{key}");
     }
 }
+
+#[test]
+fn the_declared_arity_and_both_type_arguments_are_required() {
+    for arguments in [
+        json!([]),
+        json!(["type:u32"]),
+        json!(["type:u32", "letter", "letter"]),
+    ] {
+        let mut doc = document();
+        doc["unit"]["functions"][1]["refs"][0]["instance_arguments"] = arguments;
+        assert_eq!(check(doc), None);
+    }
+    for parameters in [Value::Null, json!([]), json!(["src", "src"])] {
+        let mut doc = document();
+        let definitions = doc["unit"]["definitions"].as_array_mut().unwrap();
+        let callable = &mut definitions.last_mut().unwrap()["callable"];
+        if parameters.is_null() {
+            *callable = Value::Null;
+        } else {
+            callable["parameters"] = parameters;
+        }
+        assert_eq!(check(doc), None);
+    }
+}
+
+#[test]
+fn a_known_destination_domain_of_another_width_does_not_define_a_transfer() {
+    let parsed: Document = serde_json::from_value(document()).unwrap();
+    with_facts(&parsed, "top", |facts| {
+        let site = facts.body.reference("sum").unwrap();
+        let mut rules = contract();
+        let baseline = transfer(facts, &rules, site).unwrap();
+        assert_eq!(baseline.status, Validity::Valid);
+        rules.domains.get_mut("example:letter").unwrap().bits = 16;
+        assert_eq!(transfer(facts, &rules, site), None);
+    });
+}

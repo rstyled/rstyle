@@ -168,3 +168,21 @@ fn the_original_sequence_and_initializer_must_be_known() {
         ("/functions/1/nodes/6/value/value", json!("bad")),
     ]);
 }
+
+#[test]
+fn raw_borrow_adjustments_and_each_conversion_are_exactly_unary() {
+    check(read(7), true, Some(7));
+    let mut doc = read(7);
+    let adjustments = &mut doc["unit"]["functions"][1]["nodes"][4]["adjustments"];
+    let chain = adjustments.as_array_mut().unwrap();
+    let unsize = chain.pop().unwrap();
+    let shortened = json!(chain);
+    chain.extend([unsize.clone(), unsize]);
+    check(doc, true, None);
+    reject(&[
+        ("/functions/1/nodes/4/adjustments", shortened),
+        ("/functions/1/nodes/2/children", json!([])),
+        ("/functions/1/nodes/4/children", json!([])),
+        ("/functions/1/nodes/5/children", json!([])),
+    ]);
+}
