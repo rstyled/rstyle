@@ -12,6 +12,7 @@ mod extension;
 mod invocation;
 mod iteration;
 mod iteration_roles;
+mod local_initialization;
 mod loops;
 mod ranges;
 mod representations;
@@ -23,6 +24,7 @@ pub use call_roles::{CallRoles, CallRule};
 pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use invocation::{CallForm, CallbackFree, TypeGuard};
 pub use iteration_roles::{IterationRoles, IterationRule, MemberRelation};
+pub use local_initialization::LocalInitialization;
 pub use scalar_rules::{QuotedAttributes, ScalarRule};
 pub use state::{StateArgument, StateCallbackFree};
 
@@ -277,6 +279,8 @@ pub struct PureExpressions {
     /// Block declarations bind evaluated values to lexical symbols in order.
     #[serde(default)]
     pub local_bindings: bool,
+    /// Separately opt in to flow evidence for direct by-value locals.
+    pub local_initialization: Option<LocalInitialization>,
     /// Immutable locals retain all primitive fields of a disjoint record.
     #[serde(default)]
     pub record_locals: bool,
@@ -661,6 +665,11 @@ impl Contracts {
             && let Some(conversion) = &profile.reinterpretation
         {
             conversion.validate(profile)?;
+        }
+        if let Some(profile) = pure
+            && let Some(local) = &profile.local_initialization
+        {
+            local.validate(profile)?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }

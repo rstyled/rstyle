@@ -3,6 +3,7 @@
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
 mod late;
+mod local_initialization;
 mod resources;
 mod results;
 pub use late::written_late;
@@ -812,6 +813,9 @@ pub struct ExecutionEdge {
 /// A function's derived flow facts, in terms of the node IDs of its document.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Derived {
+    /// Direct local reads, keyed by node, only for a fully checked scalar flow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_initialization: BTreeMap<String, local_initialization::Read>,
     /// Last declared resource writes on a complete straight path to normal exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_exit: Option<resources::ResourceExit>,
@@ -1105,9 +1109,14 @@ pub fn derive(coverage: &Coverage, function: &Function, tables: &Tables<'_>) -> 
         let derived = derived_of(coverage, (function, &flow), tables);
         Some((closure.node.clone(), derived))
     });
-    Derived {
+    let derived = Derived {
         closures: closures.collect(),
         ..derived_of(coverage, (function, &flow), tables)
+    };
+    let reads = local_initialization::inspect((coverage, function), tables, &flow, &derived);
+    Derived {
+        local_initialization: reads.unwrap_or_default(),
+        ..derived
     }
 }
 
