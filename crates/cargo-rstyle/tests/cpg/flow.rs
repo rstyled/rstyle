@@ -66,6 +66,22 @@ pub fn refutable(left: u32, right: u32) -> u32 {
     }
 }
 
+const FIRST: (u32, u32) = (1, 2);
+const SECOND: (u32, u32) = (2, 1);
+pub fn named_pairs(left: u32, right: u32) -> u32 {
+    match (left, right) {
+        FIRST | SECOND if left == 1 => right,
+        _ => 0,
+    }
+}
+
+pub fn nested_pairs(left: Option<u32>, right: Option<u32>) -> u32 {
+    match (left, right) {
+        (Some(x), _) | (_, Some(x)) if x == 2 => x,
+        _ => 0,
+    }
+}
+
 pub fn question(value: Result<u32, String>) -> Result<u32, String> {
     let inner = value?;
     Ok(inner + 1)
@@ -573,6 +589,19 @@ fn a_failed_guard_retries_the_other_binding_before_the_default() {
             .iter()
             .all(|e| e["source"] != *wrapper && e["target"] != *wrapper)
     );
+}
+
+#[test]
+fn guarded_refutable_pairs_can_reach_default_without_running_the_guard() {
+    for name in ["named_pairs", "nested_pairs"] {
+        let observed = function(name);
+        let choices = observed.transfers("(left, right)");
+        assert!(choices.contains(&("default".into(), "_".into())), "{name}");
+        let guard = unique_kind(observed.record, "match_guard");
+        let fallback = observed.edges_with("default");
+        assert_eq!(fallback.len(), 1, "{name}");
+        assert_ne!(fallback[0]["source"], guard["id"], "{name}");
+    }
 }
 
 #[test]

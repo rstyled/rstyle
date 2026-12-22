@@ -694,6 +694,29 @@ fn function<'a>(documents: &'a [Value], name: &str) -> &'a Value {
 }
 
 #[test]
+fn a_library_generated_initializer_points_to_the_workspace_invocation() {
+    let source = "std::thread_local! { pub static VALUE: u32 = 7; }";
+    let dir = one_crate(source);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let init = documents
+            .iter()
+            .flat_map(|doc| doc["unit"]["functions"].as_array().unwrap())
+            .find(|f| f["signature"]["provenance"]["origin"] == "macro_expansion")
+            .unwrap();
+        let file = documents
+            .iter()
+            .flat_map(|doc| doc["unit"]["files"].as_array().unwrap())
+            .find(|file| file["content"] == source)
+            .unwrap();
+        let site = json!({"file":file["id"], "start":0, "end":source.len()});
+        assert_eq!(init["signature"]["provenance"]["call_site"], site);
+        assert_eq!(init["signature"]["span"], site);
+        assert_eq!(init["span"], site);
+    }
+}
+
+#[test]
 fn a_macro_writing_at_its_inputs_tokens_is_recorded_as_generated() {
     let dir = fixture("generated");
     let (_, _, emitted) = captured_and_emitted(dir.path());
