@@ -409,6 +409,7 @@ mod tests {
             ("/symbols/1/node", json!("a")),
             ("/symbols/1/type", json!("type:bool")),
             ("/nodes/2/binding_mode", json!("shared")),
+            ("/nodes/1/type", json!("type:bool")),
             ("/nodes/4/kind", json!("expression_statement")),
             ("/refs/1/status", json!("unresolved")),
             ("/refs/1/target/id", json!("s2")),
@@ -448,5 +449,95 @@ mod tests {
         let refs = &mut doc["unit"]["functions"][1]["refs"];
         refs.as_array_mut().unwrap().push(read("a", "s1"));
         check(doc, true, None);
+    }
+
+    fn with_locals(doc: Value, test: impl FnOnce(&mut super::Evaluator<'_, '_, '_>)) {
+        let parsed: Document = serde_json::from_value(doc).unwrap();
+        let mut contract = profile();
+        contract.local_bindings = true;
+        with_facts(&parsed, "top", |facts| {
+            test(&mut super::Evaluator {
+                facts,
+                profile: &contract,
+                locals: Default::default(),
+                parameters: Default::default(),
+            });
+        });
+    }
+
+    #[test]
+    fn an_out_of_range_value_does_not_publish_or_reserve_the_binding() {
+        use super::Scalar;
+        with_locals(locals(), |eval| {
+            let pattern = eval.facts.body.node("b").unwrap();
+            assert!(eval.bind(pattern, Scalar::Int(128)).is_none());
+            assert!(eval.locals.is_empty());
+            assert_eq!(eval.bind(pattern, Scalar::Int(127)), Some(()));
+            assert_eq!(eval.locals.get("b"), Some(&Scalar::Int(127)));
+        });
+    }
+
+    #[test]
+    fn alternative_sites_need_a_reference_to_the_primary_symbol() {
+        for linked in [true, false] {
+            let mut doc = locals();
+            let f = &mut doc["unit"]["functions"][1];
+            f["nodes"].as_array_mut().unwrap().push(binding("alias"));
+            f["accesses"].as_array_mut().unwrap().push(json!({
+                "node":"alias","symbol":"s2","mode":"write"
+            }));
+            if linked {
+                f["refs"].as_array_mut().unwrap().push(read("alias", "s2"));
+            }
+            with_locals(doc, |eval| {
+                let body = eval.facts.body;
+                let sites = [body.node("b").unwrap(), body.node("alias").unwrap()];
+                assert_eq!(eval.bind_sites(&sites, None).is_some(), linked);
+            });
+        }
+    }
+
+    // Balance the operand tree so only the access limit changes at the boundary.
+    fn repeated_reads(nodes: &mut Vec<Value>, start: usize, end: usize) -> String {
+        if start + 1 == end {
+            let id = format!("use-{start}");
+            nodes.push(node(&id, "identifier", &[]));
+            return id;
+        }
+        let middle = start + (end - start) / 2;
+        let left = repeated_reads(nodes, start, middle);
+        let right = repeated_reads(nodes, middle, end);
+        let id = format!("sum-{start}-{end}");
+        let mut add = node(&id, "operator", &[&left, &right]);
+        add["operator"] = json!("add");
+        nodes.push(add);
+        id
+    }
+
+    #[test]
+    fn the_access_budget_includes_both_writes_and_every_read() {
+        for (count, expected) in [
+            (super::MAX_ACCESSES, Some(0)),
+            (super::MAX_ACCESSES + 1, None),
+        ] {
+            let mut doc = locals();
+            let f = &mut doc["unit"]["functions"][1];
+            let extra = count - f["accesses"].as_array().unwrap().len();
+            let nodes = f["nodes"].as_array_mut().unwrap();
+            nodes[3]["value"]["value"] = json!("0");
+            let tail = repeated_reads(nodes, 0, extra);
+            nodes[0]["children"][2] = json!("total");
+            let mut total = node("total", "operator", &["sum", &tail]);
+            total["operator"] = json!("add");
+            nodes.push(total);
+            f["refs"]
+                .as_array_mut()
+                .unwrap()
+                .extend((0..extra).map(|i| read(&format!("use-{i}"), "s2")));
+            f["accesses"].as_array_mut().unwrap().extend(
+                (0..extra).map(|i| json!({"node":format!("use-{i}"),"symbol":"s2","mode":"read"})),
+            );
+            check(doc, true, expected);
+        }
     }
 }

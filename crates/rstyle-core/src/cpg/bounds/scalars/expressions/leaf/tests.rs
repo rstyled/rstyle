@@ -188,3 +188,63 @@ fn inconsistent_calls_unmodeled_effects_and_nonleaf_bodies_are_unknown() {
         check(doc, true, None);
     }
 }
+
+#[test]
+fn the_return_wrapper_must_be_one_unmodified_diverging_statement() {
+    let step = json!({"kind":"bottom","target":"type:u32"});
+    for (path, bad) in [
+        ("/nodes/0/kind", json!("operator")),
+        ("/nodes/0/adjustments", json!([step, step])),
+        ("/nodes/4/kind", json!("block")),
+        ("/nodes/5/children", json!([])),
+        ("/nodes/5/kind", json!("break")),
+    ] {
+        let mut doc = explicit_return();
+        *doc["unit"]["functions"][0].pointer_mut(path).unwrap() = bad;
+        check(doc, true, None);
+    }
+}
+
+#[test]
+fn a_leaf_cannot_have_an_exceptional_exit_or_an_extra_transfer() {
+    for (path, bad) in [("/exits", json!([])), ("/exits/0/kind", json!("exception"))] {
+        let mut doc = call();
+        *doc["unit"]["functions"][0]["cfg"]
+            .pointer_mut(path)
+            .unwrap() = bad;
+        check(doc, true, None);
+    }
+    let mut doc = explicit_return();
+    doc["unit"]["functions"][0]["cfg"]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"extra","source":"entry","target":"diff","kind":"normal"
+        }));
+    check(doc, true, None);
+}
+
+#[test]
+fn a_returned_operand_must_be_eager_and_within_the_tree_depth_limit() {
+    let mut doc = call();
+    doc["unit"]["functions"][0]["nodes"][1]["kind"] = json!("assignment");
+    check(doc, true, None);
+
+    let parsed: Document = serde_json::from_value(call()).unwrap();
+    let roles = profile();
+    with_facts(&parsed, "larger", |facts| {
+        let eval = super::Evaluator {
+            facts,
+            profile: &roles,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        let root = facts.body.root().unwrap();
+        let mut order = super::OperandOrder::default();
+        assert!(eval.operand_order(root, &mut order, 3));
+        assert_eq!(order.order, ["a", "b", "diff", "larger.block"]);
+        let mut short = super::OperandOrder::default();
+        assert!(!eval.operand_order(root, &mut short, 2));
+        assert!(short.order.is_empty());
+    });
+}

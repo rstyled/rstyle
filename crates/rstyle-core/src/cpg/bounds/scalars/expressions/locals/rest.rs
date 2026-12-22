@@ -226,6 +226,7 @@ fn layouts_cannot_bypass_unknown_effects_or_inconsistent_reborrows() {
         ("/nodes/12/adjustments/1/mode", json!("exclusive")),
         ("/nodes/12/adjustments", json!([])),
         ("/nodes/12/kind", json!("block")),
+        ("/nodes/12/children", json!([])),
         ("/nodes/13/kind", json!("call")),
         ("/refs/1/target/id", json!("missing")),
         ("/refs/3/instance_arguments/0", json!("word")),
@@ -237,4 +238,48 @@ fn layouts_cannot_bypass_unknown_effects_or_inconsistent_reborrows() {
         *doc["unit"]["functions"][1].pointer_mut(path).unwrap() = bad;
         check(doc, measurement(), None);
     }
+}
+
+#[test]
+fn a_rest_cannot_hide_a_nested_local_product() {
+    let mut doc = fixture(false);
+    let unit = &mut doc["unit"];
+    let types = unit["types"].as_array_mut().unwrap();
+    types.last_mut().unwrap()["items"] = json!(["type:u32", "inner"]);
+    types.push(json!({"id":"inner","kind":"tuple","spelling":"single","items":["type:u32"]}));
+    let nodes = unit["functions"][1]["nodes"].as_array_mut().unwrap();
+    nodes[3]["children"] = json!(["x", "nested"]);
+    nodes.push(node("nested", "tuple", "inner", &["y"]));
+    check(doc, contract(), None);
+}
+
+#[test]
+fn an_empty_product_read_needs_tuple_storage_and_the_unit_role() {
+    use super::super::{Evaluator, Scalar};
+    let parsed: Document = serde_json::from_value(fixture(true)).unwrap();
+    with_facts(&parsed, "top", |facts| {
+        let input = facts.body.node("input").unwrap();
+        let read = |roles: PureExpressions, value| {
+            let eval = Evaluator {
+                facts,
+                profile: &roles,
+                locals: [("bind".to_owned(), value)].into(),
+                parameters: Default::default(),
+            };
+            eval.tuple_local(input)
+        };
+        let empty = Scalar::Tuple(Vec::new());
+        assert_eq!(read(contract(), empty.clone()), Some(vec![]));
+        assert_eq!(read(contract(), Scalar::Int(0)), None);
+        let disabled = PureExpressions {
+            tuple_locals: false,
+            ..contract()
+        };
+        assert_eq!(read(disabled, empty.clone()), None);
+        let ordinary = PureExpressions {
+            unit_tuple: false,
+            ..contract()
+        };
+        assert_eq!(read(ordinary, empty), None);
+    });
 }

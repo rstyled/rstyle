@@ -119,6 +119,7 @@ fn tuple_reads_require_one_immutable_writer_and_consistent_typed_positions() {
         ("/refs/0/status", json!("unresolved")),
         ("/refs/1/target/id", json!("t")),
         ("/nodes/2/binding_mode", json!("reference")),
+        ("/nodes/2/synthetic", json!(true)),
         ("/nodes/5/value/value", json!("128")),
         ("/nodes/7/children", json!(["item"])),
         ("/nodes/10/synthetic", json!(true)),
