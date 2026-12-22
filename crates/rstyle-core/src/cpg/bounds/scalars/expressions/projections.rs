@@ -244,4 +244,72 @@ mod tests {
         check(array(3, 3, &["x"]), roles, None);
         check(array(0, 0, &["x"]), roles, None);
     }
+
+    #[test]
+    fn the_aggregate_layout_must_authorize_the_selected_operand() {
+        let mut pair = tuple(0);
+        let ty = pair["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        ty["items"] = json!(["type:u32"]);
+        check(pair, &["tuple_field"], None);
+
+        let mut sequence = array(0, 2, &["x", "y"]);
+        let ty = sequence["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        ty["fixed"] = json!(false);
+        check(sequence, &["array_index"], None);
+    }
+
+    #[test]
+    fn a_local_field_read_cannot_silently_discard_an_extra_operand() {
+        let mut doc = tuple(0);
+        let f = &mut doc["unit"]["functions"][1];
+        f["places"] = json!([]);
+        f["symbols"] = json!([{"id":"s","name":"p","kind":"local","scope":"top","node":"binding",
+            "mutable":false,"type":"pair"}]);
+        f["refs"] =
+            json!([{"node":"read","status":"resolved","target":{"kind":"symbol","id":"s"}}]);
+        f["accesses"] = json!([
+            {"node":"binding","symbol":"s","mode":"write"},
+            {"node":"read","symbol":"s","mode":"read"}
+        ]);
+        let nodes = f["nodes"].as_array_mut().unwrap();
+        nodes[0]["children"] = json!(["local", "sum"]);
+        nodes[1]["children"] = json!(["read"]);
+        nodes[1]["member"] = json!("0");
+        nodes.extend([
+            json!({"id":"local","kind":"local_declaration","type":"pair","children":["binding","base"],
+                "original_kind":"local","provenance":{"origin":"source"}}),
+            json!({"id":"binding","kind":"pattern_binding","type":"pair","binding_mode":"value",
+                "children":[],"original_kind":"bind","provenance":{"origin":"source"}}),
+            json!({"id":"read","kind":"identifier","type":"pair",
+                "children":[],"original_kind":"use","provenance":{"origin":"source"}})
+        ]);
+        let mut contract = profile();
+        contract.projections.insert("tuple_field".into());
+        contract.local_bindings = true;
+        contract.tuple_patterns = true;
+        contract.tuple_locals = true;
+        let evaluate = |doc: Value, want: Option<i32>| {
+            let doc: Document = serde_json::from_value(doc).unwrap();
+            with_facts(&doc, "top", |facts| {
+                let expected =
+                    want.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
+                assert_eq!(result(facts, &contract), expected);
+            });
+        };
+        evaluate(doc.clone(), Some(4));
+        let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+        let mut extra = nodes[2].clone();
+        extra["id"] = json!("extra");
+        nodes.push(extra);
+        nodes[1]["children"] = json!(["read", "extra"]);
+        evaluate(doc, None);
+    }
 }

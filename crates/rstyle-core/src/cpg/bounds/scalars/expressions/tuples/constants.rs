@@ -102,3 +102,15 @@ fn a_missing_ill_typed_or_unresolved_constant_cannot_select_the_default() {
         check(doc, true, None);
     }
 }
+
+#[test]
+fn named_tuple_matching_requires_boolean_operands_even_for_zero_and_one() {
+    let mut doc = fixture();
+    let unit = &mut doc["unit"];
+    let pair = unit["types"].as_array_mut().unwrap().last_mut().unwrap();
+    pair["items"][1] = json!("type:u32");
+    let second = &mut unit["functions"][1]["nodes"][4];
+    second["type"] = json!("type:u32");
+    second["value"] = json!({"kind":"integer","value":"0"});
+    check(doc, true, None);
+}

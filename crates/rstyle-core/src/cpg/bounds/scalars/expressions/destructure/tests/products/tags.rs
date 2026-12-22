@@ -125,3 +125,44 @@ fn unrelated_or_malformed_patterns_remain_unknown() {
         examine(doc, true, true, None);
     }
 }
+
+#[test]
+fn both_variants_must_be_single_field_payloads_of_the_declared_sum() {
+    for (path, bad) in [
+        ("/variants/1/shape", json!("record")),
+        ("/variants/1/fields", json!([])),
+        ("/variants/1/fields/0/name", json!("")),
+    ] {
+        let mut doc = example("build", json!([]));
+        let group = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|t| t["id"] == "group")
+            .unwrap();
+        *group.pointer_mut(path).unwrap() = bad;
+        examine(doc, true, true, None);
+    }
+    let mut doc = example("build", json!([]));
+    let group = doc["unit"]["types"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["id"] == "group")
+        .unwrap();
+    group["variants"].as_array_mut().unwrap().pop();
+    examine(doc, true, true, None);
+    let mut doc = example("build", json!([]));
+    doc["unit"]["definitions"][0]["extensions"]["example:identity"]["category"] = json!("product");
+    examine(doc, true, true, None);
+}
+
+#[test]
+fn even_a_proven_tag_mismatch_cannot_skip_an_ambiguous_binding() {
+    let mut empty = example("build", json!([]));
+    empty["unit"]["functions"][1]["nodes"][4]["children"] = json!([]);
+    examine(empty, true, true, None);
+    let mut extra = example("build", json!([]));
+    extra["unit"]["functions"][1]["refs"][0]["instance_arguments"] = json!(["type:u32"]);
+    examine(extra, true, true, None);
+}

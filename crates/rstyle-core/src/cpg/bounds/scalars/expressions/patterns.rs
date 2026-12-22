@@ -314,4 +314,22 @@ mod tests {
         doc["unit"]["functions"][1]["refs"][0]["target"]["id"] = json!("other");
         check(doc, true, None);
     }
+
+    #[test]
+    fn an_invalid_arm_or_an_unmatched_subject_does_not_choose_a_default_value() {
+        for (index, key, bad) in [
+            (3, "synthetic", json!(true)),
+            (3, "modifiers", json!(["guarded"])),
+            (4, "type", json!("different")),
+            (5, "type", json!("different")),
+        ] {
+            let mut doc = case(0, &["low", "high"], &[]);
+            doc["unit"]["functions"][1]["nodes"][index][key] = bad;
+            check(doc, true, None);
+        }
+        let mut doc = case(3, &["low", "high"], &[]);
+        let nodes = &mut doc["unit"]["functions"][1]["nodes"];
+        nodes[7] = number("any", "pattern_literal", 4);
+        check(doc, true, None);
+    }
 }

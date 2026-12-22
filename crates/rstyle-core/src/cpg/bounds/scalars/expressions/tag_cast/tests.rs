@@ -260,3 +260,15 @@ fn nested_tags_require_the_same_identity_and_a_representable_operand() {
     let doc = document("first", &u128::MAX.to_string(), wide, wide);
     check(plus_one(doc), &contracts(), None);
 }
+
+#[test]
+fn signed_wide_tags_are_sign_extended_before_adding_the_next_operand() {
+    let max = u128::MAX.to_string();
+    let mut doc = plus_one(document("first", &max, Integer::unsigned(128), signed(128)));
+    // A direct expression root has no wrapping block around the arithmetic.
+    let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+    let mut sum = nodes.remove(3);
+    sum["id"] = json!("top.block");
+    nodes[0] = sum;
+    check(doc, &contracts(), Some("0"));
+}

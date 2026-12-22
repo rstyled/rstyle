@@ -244,3 +244,77 @@ fn inconsistent_calls_and_wrong_definitions_cannot_choose_the_else_branch() {
     types.last_mut().unwrap()["parameters"] = json!(["truth"]);
     check(doc, true, None);
 }
+
+#[test]
+fn a_unit_match_needs_a_closed_constructor_and_a_live_variant_of_the_same_sum() {
+    for (path, bad) in [
+        ("/definitions/3/kind", json!("variant")),
+        (
+            "/definitions/3/extensions/example:links/built",
+            json!("missing"),
+        ),
+        ("/functions/1/nodes/5/type", json!("truth")),
+        ("/functions/1/nodes/5/kind", json!("pattern_binding")),
+    ] {
+        let mut doc = unit_match("make.a");
+        *doc["unit"].pointer_mut(path).unwrap() = bad;
+        check(doc, true, None);
+    }
+    let mut doc = unit_match("make.a");
+    doc["unit"]["definitions"][0]["destructor"] = json!(true);
+    check(doc, true, None);
+}
+
+#[test]
+fn an_unguarded_pattern_condition_publishes_only_its_own_binding() {
+    for (present, want) in [(true, 1), (false, 2)] {
+        let mut doc = branch(present, "9", "true");
+        let f = &mut doc["unit"]["functions"][1];
+        f["nodes"][1]["children"][0] = json!("test");
+        f["nodes"].as_array_mut().unwrap().retain(|n| {
+            !matches!(
+                n["id"].as_str(),
+                Some("condition" | "guard" | "read" | "expected")
+            )
+        });
+        for key in ["accesses", "refs"] {
+            f[key]
+                .as_array_mut()
+                .unwrap()
+                .retain(|n| n["node"] != "read");
+        }
+        check(doc, true, Some(want));
+    }
+}
+
+#[test]
+fn non_boolean_guards_and_incomplete_bindings_leave_the_branch_unknown() {
+    for (i, key, bad) in [
+        (1, "modifiers", json!(["conditional"])),
+        (2, "operator", json!("eq")),
+        (3, "children", json!(["pat"])),
+        (3, "kind", json!("operator")),
+        (4, "children", json!([])),
+        (5, "kind", json!("pattern_wildcard")),
+        (15, "children", json!(["creator"])),
+    ] {
+        let mut doc = branch(true, "1", "true");
+        doc["unit"]["functions"][1]["nodes"][i][key] = bad;
+        check(doc, true, None);
+    }
+    let mut doc = branch(true, "1", "true");
+    doc["unit"]["functions"][1]["nodes"][6] = literal("guard", "type:u32", "integer", "1");
+    check(doc, true, None);
+}
+
+#[test]
+fn a_constructor_without_a_payload_cannot_match_its_own_payload_pattern() {
+    let mut doc = branch(false, "1", "true");
+    doc["unit"]["functions"][1]["refs"][3]["target"]["id"] = json!("make.a");
+    check(doc, true, None);
+    let mut doc = branch(true, "1", "true");
+    let types = doc["unit"]["types"].as_array_mut().unwrap();
+    let sum = types.iter_mut().find(|t| t["id"] == "sum").unwrap();
+    sum["definition"] = json!("missing");
+    check(doc, true, None);
+}

@@ -402,4 +402,58 @@ mod tests {
         *nodes.last_mut().unwrap() = number("high", "pattern_literal", 3);
         check(doc, true, Some(2));
     }
+
+    #[test]
+    fn a_single_tuple_pattern_matches_without_introducing_a_binding() {
+        for conditional in [true, false] {
+            let mut doc = fixture(conditional);
+            let f = &mut doc["unit"]["functions"][1];
+            f["symbols"] = json!([]);
+            f["accesses"] = json!([]);
+            f["refs"] = json!([]);
+            let nodes = f["nodes"].as_array_mut().unwrap();
+            nodes[4] = node("forms", "pattern_tuple", &["left", "right"]);
+            nodes[10] = number("left", "pattern_literal", 1);
+            nodes[11] = number("hit", "literal", 7);
+            nodes.drain(5..9);
+            check(doc.clone(), true, Some(7));
+            doc["unit"]["functions"][1]["nodes"][6]["value"]["value"] = json!("3");
+            check(doc, true, Some(9));
+        }
+    }
+
+    #[test]
+    fn every_alternative_must_agree_on_the_tuple_shape_and_binding_count() {
+        for (i, key, bad) in [
+            (3, "type", json!("truth")),
+            (4, "type", json!("truth")),
+            (4, "children", json!(["first"])),
+            (9, "kind", json!("pattern_binding")),
+            (9, "kind", json!("pattern_tuple")),
+        ] {
+            let mut doc = fixture(true);
+            doc["unit"]["functions"][1]["nodes"][i][key] = bad;
+            check(doc, true, None);
+        }
+        let mut partial = fixture(true);
+        let f = &mut partial["unit"]["functions"][1];
+        f["nodes"][8] = node("again", "pattern_wildcard", &[]);
+        f["refs"].as_array_mut().unwrap().remove(0);
+        f["accesses"].as_array_mut().unwrap().remove(1);
+        check(partial, true, None);
+
+        let mut doc = fixture(true);
+        doc["unit"]["functions"][1]["nodes"][1] = number("input", "literal", 1);
+        check(doc, true, None);
+    }
+
+    #[test]
+    fn an_unsupported_nested_alternative_blocks_the_later_tuple() {
+        let mut doc = fixture(false);
+        let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+        nodes[9] = node("right", "pattern_or", &["low", "any"]);
+        nodes.push(number("low", "pattern_literal", 0));
+        nodes.push(node("any", "pattern_wildcard", &[]));
+        check(doc, true, None);
+    }
 }

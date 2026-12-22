@@ -328,3 +328,67 @@ fn an_explicit_gap_can_be_empty() {
     doc["unit"]["functions"][1]["nodes"][3]["children"] = json!(["x", "z"]);
     check(doc, true, Some(-7));
 }
+
+#[test]
+fn tuple_and_sequence_bindings_require_the_declared_shape_even_inside_a_gap() {
+    let mut wrong = tuple(json!({"rest_index":1}));
+    wrong["unit"]["functions"][1]["nodes"][3]["kind"] = json!("array");
+    check(wrong, true, None);
+    for (i, key, bad) in [
+        (3, "synthetic", json!(true)),
+        (3, "children", json!(["x", "z"])),
+        (5, "type", json!("group")),
+        (7, "type", json!("remainder")),
+        (8, "kind", json!("pattern_literal")),
+    ] {
+        let mut doc = sequence();
+        doc["unit"]["functions"][1]["nodes"][i][key] = bad;
+        check(doc, true, None);
+    }
+}
+
+#[test]
+fn an_oversized_pattern_is_rejected_before_its_rest_can_hide_additional_parts() {
+    let mut doc = sequence();
+    let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+    for i in 0..30 {
+        let id = format!("discard{i}");
+        nodes[2]["children"].as_array_mut().unwrap().push(json!(id));
+        nodes.push(node(&id, "pattern_wildcard", &[]));
+    }
+    check(doc, true, None);
+}
+
+#[test]
+fn record_matching_rejects_inconsistent_member_and_initializer_evidence() {
+    for (i, key, bad) in [
+        (2, "members", json!(["second"])),
+        (4, "type", json!("type:u32")),
+        (10, "type", json!("group")),
+    ] {
+        let mut doc = comparison("product");
+        doc["unit"]["functions"][1]["nodes"][i][key] = bad;
+        check(doc, true, None);
+    }
+    for (mut doc, path, bad) in [
+        (singleton(), "/variants/0/shape", json!("tuple")),
+        (comparison("overlay"), "/fields/1/name", json!("first")),
+        (comparison("product"), "/kind", json!("tuple")),
+    ] {
+        let group = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        *group.pointer_mut(path).unwrap() = bad;
+        check(doc, true, None);
+    }
+    let mut doc = comparison("overlay");
+    let group = doc["unit"]["types"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    group["fields"][1]["embedded"] = json!(true);
+    check(doc, true, None);
+}

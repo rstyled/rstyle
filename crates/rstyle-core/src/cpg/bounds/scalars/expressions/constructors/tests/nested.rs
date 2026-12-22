@@ -214,3 +214,32 @@ fn a_registered_literal_table_must_agree_with_the_role_of_each_pattern() {
         json!({"value":{"kind":"integer","value":"0"}});
     check(doc, true, None);
 }
+
+#[test]
+fn a_payload_test_needs_a_single_closed_call_and_exactly_typed_slots() {
+    let mut callbacks = alternatives();
+    callbacks["unit"]["functions"][1]["refs"][2]["drives"] = json!(["callback"]);
+    check(callbacks, true, None);
+    for (i, key, bad) in [
+        (7, "children", json!(["name"])),
+        (3, "kind", json!("pattern_tuple")),
+        (14, "type", json!("truth")),
+    ] {
+        let mut doc = alternatives();
+        doc["unit"]["functions"][1]["nodes"][i][key] = bad;
+        check(doc, true, None);
+    }
+    let mut doc = bindings(true);
+    let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+    let binding = nodes.iter_mut().find(|n| n["id"] == "a").unwrap();
+    binding["synthetic"] = json!(true);
+    check(doc, true, None);
+}
+
+#[test]
+fn two_distinct_occupied_constructors_do_not_certify_a_mismatch() {
+    let mut doc = alternatives();
+    doc["unit"]["definitions"][4]["extensions"]["example:links"]["shape"] = json!("occupied");
+    doc["unit"]["functions"][1]["refs"][0]["target"]["id"] = json!("make.b");
+    check(doc, true, None);
+}

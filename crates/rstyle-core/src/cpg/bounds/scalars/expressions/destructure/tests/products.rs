@@ -184,3 +184,45 @@ fn signature_constructor_and_owner_must_all_agree() {
     doc["unit"]["definitions"][1]["compilation"] = json!("unit-2");
     check(doc, true, None);
 }
+
+#[test]
+fn positional_payloads_need_an_exact_constructor_shape_and_arity() {
+    for (variant, path, bad) in [
+        (false, "/definition", json!("unresolved")),
+        (true, "/variants/0/shape", json!("unit")),
+        (true, "/variants/0/fields", json!([])),
+    ] {
+        let mut doc = test_call(variant);
+        let group = doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|t| t["id"] == "group")
+            .unwrap();
+        *group.pointer_mut(path).unwrap() = bad;
+        check(doc, true, None);
+    }
+}
+
+#[test]
+fn a_different_record_constructor_or_a_non_constructor_pattern_does_not_select_the_default() {
+    let mut doc = test_call(false);
+    doc["unit"]["definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(declaration(
+            "other",
+            "other",
+            json!({"category":"make.record"}),
+        ));
+    doc["unit"]["functions"][1]["refs"][0]["target"]["id"] = json!("other");
+    check(doc, true, None);
+    for (key, bad) in [
+        ("members", json!(["first", "second", "third"])),
+        ("kind", json!("pattern_tuple")),
+    ] {
+        let mut doc = test_call(true);
+        doc["unit"]["functions"][1]["nodes"][4][key] = bad;
+        check(doc, true, None);
+    }
+}

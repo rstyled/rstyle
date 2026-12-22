@@ -124,4 +124,21 @@ mod tests {
         doc["unit"]["functions"][1]["nodes"][2]["value"]["value"] = json!("128");
         check(doc, &["record_field"], None);
     }
+
+    #[test]
+    fn even_an_unread_field_needs_a_declared_unambiguous_owner_and_layout() {
+        for (path, bad) in [
+            ("/definition", json!("missing")),
+            ("/fields/1/name", json!("")),
+        ] {
+            let mut doc = record();
+            let ty = doc["unit"]["types"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap();
+            *ty.pointer_mut(path).unwrap() = bad;
+            check(doc, &["record_field"], None);
+        }
+    }
 }
