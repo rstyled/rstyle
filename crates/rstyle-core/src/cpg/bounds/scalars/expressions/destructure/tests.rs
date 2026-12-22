@@ -233,6 +233,16 @@ fn bindings_follow_member_names_instead_of_either_source_order() {
     check(doc, true, None);
 }
 
+#[test]
+fn a_record_modifier_requires_more_than_a_matching_field_map() {
+    let mut doc = record();
+    check(doc.clone(), true, Some(7));
+    let types = doc["unit"]["types"].as_array_mut().unwrap();
+    let group = types.iter_mut().find(|t| t["id"] == "group").unwrap();
+    group["modifiers"] = json!(["example:opaque"]);
+    check(doc, true, None);
+}
+
 fn comparison(category: &str) -> Value {
     let mut doc = record();
     *doc["unit"]["definitions"]

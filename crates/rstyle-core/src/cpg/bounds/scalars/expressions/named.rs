@@ -99,6 +99,18 @@ mod tests {
     }
 
     #[test]
+    fn a_use_site_value_neither_supplies_nor_duplicates_a_declaration() {
+        let mut doc = reference();
+        let fact = &mut doc["unit"]["values"][0];
+        let declared = fact.clone();
+        fact["definition"] = Value::Null;
+        fact["node"] = json!("x");
+        check(doc.clone(), true, None);
+        doc["unit"]["values"].as_array_mut().unwrap().push(declared);
+        check(doc, true, Some(7));
+    }
+
+    #[test]
     fn duplicates_and_nonconstant_declarations_stay_unknown() {
         let mut doc = reference();
         let values = doc["unit"]["values"].as_array_mut().unwrap();

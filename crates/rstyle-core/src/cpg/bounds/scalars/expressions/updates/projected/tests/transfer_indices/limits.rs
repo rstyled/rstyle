@@ -91,6 +91,17 @@ fn a_later_target_needs_its_own_index_access_and_write_place() {
 }
 
 #[test]
+fn a_new_offset_must_be_in_bounds_only_when_the_next_store_uses_it() {
+    for (reverse, expected) in [(false, None), (true, Some(2))] {
+        let mut doc = fixture(reverse);
+        let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+        let next = nodes.iter_mut().find(|n| n["id"] == "next").unwrap();
+        next["value"]["value"] = json!("2");
+        verify(doc, true, true, expected);
+    }
+}
+
+#[test]
 fn uniform_tuple_storage_does_not_authorize_indexed_transfers() {
     let mut doc = fixture(false);
     verify(doc.clone(), true, true, Some(5));

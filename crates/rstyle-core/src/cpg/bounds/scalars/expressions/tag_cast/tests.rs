@@ -173,6 +173,7 @@ fn every_producer_role_and_each_declaration_link_must_be_present() {
             json!("other"),
         ),
         ("/definitions/3/compilation", json!("different")),
+        ("/types/0/kind", json!("record")),
         ("/types/0/variants/0/discriminant", Value::Null),
         ("/types/0/variants/0/discriminant", json!(1)),
         ("/types/0/variants/1/definition", json!("first")),

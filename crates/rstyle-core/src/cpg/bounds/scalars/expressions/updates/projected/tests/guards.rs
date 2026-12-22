@@ -30,6 +30,15 @@ fn no_partial_or_implicitly_converted_initializer_can_seed_a_write() {
 }
 
 #[test]
+fn a_whole_initializer_cannot_also_select_one_slot() {
+    for (field, value) in [("member", json!("0")), ("member_index", json!(0))] {
+        let mut doc = document(Tuple, 0);
+        doc["unit"]["functions"][1]["nodes"][4][field] = value;
+        check(doc, true, None);
+    }
+}
+
+#[test]
 fn final_load_requires_the_original_aggregate_shape_and_a_numeric_slot() {
     let mut tuple = document(Tuple, 0);
     tuple["unit"]["functions"][1]["nodes"][13]["member"] = json!("1");
