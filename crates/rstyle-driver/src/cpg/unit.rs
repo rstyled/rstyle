@@ -1077,12 +1077,34 @@ fn bool_array<'tcx>(
     Some(json!({"kind": "array", "items": items?}))
 }
 
+/// The compiler's identity of a type that mentions an anonymous return type of a trait method.
+/// Such a type prints as its bounds alone, so several can all read as `impl Copy`. The whole
+/// type is hashed because a list of the names in it would lose their order and number. The
+/// hash covers the crate's own identity, so it only compares types of one compilation.
+fn return_projection_id<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+    let projected = ty.walk().filter_map(|arg| arg.as_type()).any(|ty| {
+        matches!(
+            *ty.kind(),
+            ty::Alias(_, ty::AliasTy { kind: ty::AliasTyKind::Projection { def_id }, .. })
+                if tcx.is_impl_trait_in_trait(def_id)
+        )
+    });
+    // A signature binds its receiver's lifetime and has not normalized the alias. Its caller
+    // sees an erased lifetime and a rigid alias, and both have to give one ID.
+    projected.then(|| {
+        let erased = ty::fold_regions(tcx, ty, |_, _| tcx.lifetimes.re_erased);
+        let identity = ty::set_aliases_to_non_rigid(tcx, erased).skip_norm_wip();
+        format!("projection={:032x}", tcx.type_id_hash(identity).as_u128())
+    })
+}
+
 /// A type's ID: its spelling, and for a type mentioning type parameters their indices,
 /// since the same spelling names different parameters in different functions. A closure or
 /// coroutine is spelled by where it is written, which every one a macro expands at one call
 /// site shares, and a type declared inside a body by a path without the body, so a type
-/// mentioning either also names its definition.
-fn type_id(tcx: TyCtxt<'_>, spelling: &str, ty: Ty<'_>) -> String {
+/// mentioning either also names its definition. One that mentions an anonymous return type
+/// of a trait method adds its `return_projection_id`.
+fn type_id<'tcx>(tcx: TyCtxt<'tcx>, spelling: &str, ty: Ty<'tcx>) -> String {
     let parameters: BTreeSet<String> = ty
         .walk()
         .filter_map(|arg| arg.as_type())
@@ -1115,6 +1137,7 @@ fn type_id(tcx: TyCtxt<'_>, spelling: &str, ty: Ty<'_>) -> String {
             }
             _ => None,
         })
+        .chain(return_projection_id(tcx, ty))
         .collect();
     if parameters.is_empty() {
         return format!("type:{spelling}");

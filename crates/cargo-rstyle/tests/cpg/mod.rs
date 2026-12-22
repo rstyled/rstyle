@@ -529,6 +529,7 @@ mod pattern_fields;
 mod ranges;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod resource_writes;
+mod return_projections;
 #[cfg(unix)]
 mod runner;
 mod scope_calls;
