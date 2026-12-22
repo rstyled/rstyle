@@ -155,3 +155,28 @@ fn replacement_identity_and_both_transfers_are_checked_even_if_skipped() {
         check_stored(wrong, true, true, None);
     }
 }
+
+#[test]
+fn the_empty_variant_is_initialized_storage() {
+    use super::super::super::Frame;
+    let mut frame = Frame::default();
+    assert!(frame.store(None, false, |_| None).is_none());
+    assert!(frame.store(None, true, |_| None).is_some());
+    assert!(frame.store(None, true, |_| None).is_none());
+}
+
+#[test]
+fn sum_declarations_need_a_source_binding_and_a_primitive_accumulator() {
+    let mut doc = stored(true);
+    super::node(&mut doc, "state")["synthetic"] = json!(true);
+    check_stored(doc, true, true, None);
+
+    let mut doc = stored(true);
+    doc["unit"]["types"].as_array_mut().unwrap().push(json!({
+        "id":"letter", "key":"example:letter", "spelling":"letter", "kind":"char"
+    }));
+    super::node(&mut doc, "counter")["type"] = json!("letter");
+    let mut roles = super::guard_profile(true, true);
+    roles.types.insert("example:letter".into());
+    super::evaluate(doc, roles, None);
+}

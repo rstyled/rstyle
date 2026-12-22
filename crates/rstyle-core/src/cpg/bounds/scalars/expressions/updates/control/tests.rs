@@ -1,6 +1,7 @@
 mod examples;
 mod fixtures;
 mod guards;
+mod rejections;
 mod returning;
 
 use crate::cpg::bounds::scalars::expressions::{ExactValue, result, tests::profile};
@@ -173,4 +174,20 @@ fn no_partial_result_on_overflow_or_exhaustion() {
     node(&mut spin, "one")["value"]["value"] = json!("0");
     node(&mut spin, "amount")["value"]["value"] = json!("0");
     check(spin, true, None);
+}
+
+fn with_evaluator(
+    doc: Value,
+    roles: PureExpressions,
+    test: impl FnOnce(&mut super::Evaluator<'_, '_, '_>),
+) {
+    let doc: Document = serde_json::from_value(doc).unwrap();
+    with_facts(&doc, "top", |facts| {
+        test(&mut super::Evaluator {
+            facts,
+            profile: &roles,
+            locals: Default::default(),
+            parameters: Default::default(),
+        });
+    });
 }

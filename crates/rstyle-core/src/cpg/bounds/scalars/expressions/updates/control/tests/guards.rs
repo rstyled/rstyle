@@ -1,4 +1,5 @@
 mod fixtures;
+mod rejections;
 mod retry;
 mod stored;
 

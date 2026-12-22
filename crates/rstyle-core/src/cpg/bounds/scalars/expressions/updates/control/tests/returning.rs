@@ -82,8 +82,7 @@ fn bind(f: &mut Value) {
     ]);
 }
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
-    let doc: Document = serde_json::from_value(doc).unwrap();
+fn tuple_profile(enabled: bool) -> PureExpressions {
     let mut roles = PureExpressions {
         ordered_patterns: true,
         local_bindings: true,
@@ -101,6 +100,12 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         ..profile()
     };
     roles.types.insert("example:bool".to_owned());
+    roles
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let doc: Document = serde_json::from_value(doc).unwrap();
+    let roles = tuple_profile(enabled);
     with_facts(&doc, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &roles), want);
@@ -155,4 +160,83 @@ fn return_and_fallback_edges_are_independently_verified() {
     let mut doc = fixture(false);
     find_node(&mut doc, "give")["kind"] = json!("break");
     check(doc, true, None);
+}
+
+#[test]
+fn enclosing_a_returning_loop_preserves_the_selected_tuple_member() {
+    for (left, expected) in [(true, 1), (false, 2)] {
+        let mut doc = fixture(left);
+        find_node(&mut doc, "top.block")["children"] = json!(["wrapped"]);
+        edge(&mut doc, "fallback", "normal")["target"] = json!("wrapped");
+        wrap_loop(&mut doc["unit"]["functions"][1]);
+        check(doc, true, Some(expected));
+    }
+}
+
+fn wrap_loop(f: &mut Value) {
+    f["nodes"].as_array_mut().unwrap().push(node(
+        "wrapped",
+        "block",
+        NUMBER,
+        &["outer", "fallback"],
+    ));
+    f["cfg"]["edges"].as_array_mut().unwrap().push(json!({
+        "id":"wrap", "kind":"normal", "source":"wrapped", "target":"top.block"
+    }));
+}
+
+#[test]
+fn tuple_alternatives_need_one_binding_each_and_two_real_literal_operands() {
+    for (id, key, bad) in [
+        ("either", "kind", json!("pattern_tuple")),
+        ("two", "kind", json!("call")),
+        ("second", "kind", json!("pattern_or")),
+        ("rest", "kind", json!("pattern_literal")),
+        ("skip", "synthetic", json!(true)),
+    ] {
+        let mut doc = fixture(true);
+        find_node(&mut doc, id)[key] = bad;
+        check(doc, true, None);
+    }
+    let mut doc = fixture(true);
+    doc["unit"]["functions"][1]["symbols"] = json!([]);
+    check(doc, true, None);
+}
+
+#[test]
+fn a_tuple_return_proof_is_local_to_one_condition_and_one_transfer() {
+    use super::super::{Edge, Lowering, Program};
+    let mut doc = fixture(true);
+    doc["unit"]["functions"][1]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            node("other_test", "pattern_condition", BOOL, &[]),
+            node("other_return", "return", BOTTOM, &[]),
+        ]);
+    super::with_evaluator(doc, tuple_profile(true), |eval| {
+        let body = eval.facts.body;
+        let mut plan = Program::default();
+        assert_eq!(
+            eval.control_inputs(body.root().unwrap(), &mut plan),
+            Some("exit")
+        );
+        let mut lower = Lowering {
+            plan: &mut plan,
+            depth: 32,
+        };
+        let outcomes = (Edge::normal("value"), Edge::normal("repeat"));
+        let test = body.node("other_test").unwrap();
+        let jump = body.node("other_return").unwrap();
+        assert!(eval.tuple_test(test, outcomes, &mut lower).is_none());
+        assert!(eval.return_binding(jump, &mut lower).is_none());
+        assert!(
+            eval.tuple_test(body.node("test").unwrap(), outcomes, &mut lower)
+                .is_some()
+        );
+        assert!(
+            eval.return_binding(body.node("give").unwrap(), &mut lower)
+                .is_some()
+        );
+    });
 }

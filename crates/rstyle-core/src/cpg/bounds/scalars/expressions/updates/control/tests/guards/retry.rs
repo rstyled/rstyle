@@ -115,7 +115,7 @@ fn fixture(left: bool) -> Value {
     doc
 }
 
-fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+fn retry_profile(enabled: bool) -> PureExpressions {
     let mut roles = PureExpressions {
         node_observations: Some(crate::cpg::bounds::scalars::expressions::observations::roles()),
         tuple_patterns: true,
@@ -127,7 +127,11 @@ fn check(doc: Value, enabled: bool, expected: Option<i32>) {
         .unwrap()
         .tuple_guard_retries = enabled;
     roles.operators.insert("eq".into());
-    evaluate(doc, roles, expected);
+    roles
+}
+
+fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    evaluate(doc, retry_profile(enabled), expected);
 }
 
 fn count_read(doc: &mut Value, id: &str) {
@@ -216,4 +220,85 @@ fn a_retry_needs_two_irrefutable_forms_and_unambiguous_writes() {
         *doc["unit"]["functions"][1].pointer_mut(path).unwrap() = bad;
         check(doc, true, None);
     }
+}
+
+#[test]
+fn one_retry_dispatch_cannot_certify_a_second_match_or_another_subject_shape() {
+    for (id, kind) in [("either", "pattern_tuple"), ("test", "pattern_condition")] {
+        let mut doc = fixture(true);
+        find_node(&mut doc, id)["kind"] = json!(kind);
+        check(doc, true, None);
+    }
+    let mut doc = fixture(true);
+    doc["unit"]["functions"][1]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node("other_match", "match", NUMBER, &[]));
+    check(doc, true, None);
+}
+
+#[test]
+fn the_retry_alias_cannot_also_declare_a_distinct_local() {
+    let mut doc = fixture(true);
+    doc["unit"]["functions"][1]["symbols"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"another", "name":"another", "scope":"top", "kind":"local", "node":"b",
+            "type":NUMBER, "mutable":false
+        }));
+    check(doc, true, None);
+}
+
+#[test]
+fn clearing_guard_bindings_does_not_discard_the_pending_retry() {
+    use super::super::super::{Action, Edge, Frame};
+    super::super::with_evaluator(fixture(true), retry_profile(true), |eval| {
+        let retry = eval.retry_inputs().unwrap();
+        let mut frame = Frame::default();
+        let start = (Action::StartPair(retry), Edge::normal("a"));
+        assert!(eval.execute_retry(start, &mut frame, 32).is_some());
+        eval.leave_guards();
+        assert!(eval.locals.is_empty());
+        assert!(frame.pending.is_some());
+        assert!(eval.execute_retry(start, &mut frame, 32).is_none());
+    });
+}
+
+#[test]
+fn a_tuple_mismatch_takes_the_fallback_without_publishing_a_binding() {
+    use super::super::super::{Action, Edge, Frame};
+    let mut doc = fixture(true);
+    for id in ["skip", "rest"] {
+        let part = find_node(&mut doc, id);
+        part["kind"] = json!("pattern_literal");
+        part["value"] = json!({"kind":"integer","value":"7"});
+    }
+    super::super::with_evaluator(doc, retry_profile(true), |eval| {
+        let mut frame = Frame::default();
+        let body = eval.facts.body;
+        let either = body.node("either").unwrap();
+        let pair = body.node("pair").unwrap();
+        let scalar = body.node("left").unwrap();
+        let yes = Edge::normal("hit");
+        let no = Edge::normal("fallback");
+        let wrong = (Action::Tuple(either, scalar, yes), no);
+        assert!(eval.execute_pattern(wrong, &mut frame, 32).is_none());
+        let test = (Action::Tuple(either, pair, yes), no);
+        let edge = eval.execute_pattern(test, &mut frame, 32).unwrap();
+        assert_eq!(edge.target, "fallback");
+        assert!(eval.locals.is_empty());
+    });
+}
+
+#[test]
+fn an_ordinary_join_is_neither_a_binding_nor_a_retry() {
+    use super::super::super::{Action, Edge, Frame};
+    super::super::with_evaluator(fixture(true), retry_profile(true), |eval| {
+        let mut frame = Frame::default();
+        let join = (Action::Join, Edge::normal("choice"));
+        assert!(eval.execute_pattern(join, &mut frame, 32).is_none());
+        assert!(eval.execute_retry(join, &mut frame, 32).is_none());
+        assert!(eval.locals.is_empty());
+    });
 }
