@@ -1045,6 +1045,16 @@ pub fn syntax_gap(coverage: &Coverage, function: &Function) -> Option<&'static s
         .then_some(UNMODELED_SYNTAX)
 }
 
+/// Whether a frontend holds a function's whole tree with its children in the order they're
+/// evaluated, and gives its control flow. Like the flow facts, this accepts an approximated
+/// flow: an edge that is missing or wrong is for the reader to rule out.
+pub fn whole(coverage: &Coverage, function: &Function) -> bool {
+    let (layers, capabilities) = entries(coverage, function);
+    syntax_gap(coverage, function).is_none()
+        && usable(declared(layers, "cfg"))
+        && declared(capabilities, "evaluation-order") == Some(Status::Supported)
+}
+
 /// Why a function's tree isn't all of it, written as the reason's own text. Spelled as an
 /// alias, so deriving `Deserialize` doesn't borrow from what's read.
 pub type SyntaxGap = Option<&'static str>;

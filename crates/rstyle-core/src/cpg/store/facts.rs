@@ -141,7 +141,7 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
     if values {
         asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
-        asked.push_str(" interval-membership=1 storage=1");
+        asked.push_str(" interval-membership=1 storage=1 integer-outcomes=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -1021,8 +1021,12 @@ impl Write for Hashing {
 /// The rules that only queries for values read, in the bytes that a shared key takes in.
 fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
     let values = profiles.pure_expressions.map(|rules| {
-        serde_json::to_vec(&(&rules.interval_membership, &rules.argument_reads))
-            .expect("value rules serialize")
+        let rules = (
+            &rules.interval_membership,
+            &rules.argument_reads,
+            &rules.integer_outcomes,
+        );
+        serde_json::to_vec(&rules).expect("value rules serialize")
     });
     let storage = profiles.storage.map(|rules| {
         serde_json::to_vec(&(&rules.shared_write, &rules.section)).expect("storage rules serialize")

@@ -1,5 +1,6 @@
 use super::*;
 use crate::cpg::layout::{self, Parsed};
+use crate::runtime_bounds::contracts::{IntegerOutcomes, PureExpressions};
 use serde_json::Value;
 
 const ALL: Demand = Demand {
@@ -1057,18 +1058,31 @@ fn a_run_that_kept_no_document_does_not_answer_for_values() {
 }
 
 #[test]
-fn a_changed_interval_or_argument_rule_changes_only_the_keys_of_values_queries() {
+fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
     let mut doc = document(&example());
     doc.producer.name = "rstyle-driver".into();
     let unit = doc.unit.as_ref().unwrap();
     let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
     let profiles = contracts.profiles(&unit.language.name, &doc.producer);
     let rules = profiles.pure_expressions.unwrap().clone();
-    let mut edited = [rules.clone(), rules.clone(), rules];
+    let mut edited = vec![rules; 8];
     assert!(edited[1].interval_membership.take().is_some());
     assert!(edited[2].argument_reads.take().is_some());
-    let keys = |demand: Demand| {
-        edited.each_ref().map(|rules| {
+    assert!(edited[3].integer_outcomes.take().is_some());
+    let outcomes = |rules: &mut PureExpressions, edit: fn(&mut IntegerOutcomes)| {
+        edit(rules.integer_outcomes.as_mut().unwrap());
+    };
+    outcomes(&mut edited[4], |rules| {
+        let moved = rules.by_mode.pop_first().unwrap();
+        rules.always.insert(moved);
+    });
+    outcomes(&mut edited[5], |rules| rules.masked_distance = false);
+    outcomes(&mut edited[6], |rules| rules.transparent_modifiers.clear());
+    outcomes(&mut edited[7], |rules| {
+        rules.in_order.insert("and".into(), "&&".into());
+    });
+    let keys = |demand: Demand| -> Vec<_> {
+        let edited = edited.iter().map(|rules| {
             let selected = Profiles {
                 pure_expressions: Some(rules),
                 ..Default::default()
@@ -1076,17 +1090,263 @@ fn a_changed_interval_or_argument_rule_changes_only_the_keys_of_values_queries()
             let mut hashing = Hashing::default();
             hashing.analyses(unit, &selected, demand);
             hex(&hashing.0.finalize())
-        })
+        });
+        edited.collect()
     };
-    let [all, no_intervals, no_arguments] = keys(values_only());
-    assert_ne!(all, no_intervals);
-    assert_ne!(all, no_arguments);
-    assert_ne!(no_intervals, no_arguments);
-    let bounds = keys(Demand {
-        bounds: true,
-        ..Default::default()
-    });
-    assert!(bounds.iter().all(|key| *key == bounds[0]));
+    let values = keys(values_only());
+    assert_eq!(values.iter().collect::<BTreeSet<_>>().len(), values.len());
+    for unrelated in [
+        ALL,
+        Demand {
+            bounds: true,
+            ..Default::default()
+        },
+        Demand {
+            flow: true,
+            ..Default::default()
+        },
+    ] {
+        let kept = keys(unrelated);
+        assert!(kept.iter().all(|key| *key == kept[0]));
+    }
+}
+
+/// Each supported set of value queries before this one, as its scope named it.
+const EARLIER_VALUES: [&str; 6] = [
+    "",
+    " interval-membership=1",
+    " argument-type-pair=1",
+    " argument-type-pair=1 interval-membership=1",
+    " argument-type-pair=1 interval-membership=1 integer-outcomes=1",
+    " argument-type-pair=1 interval-membership=1 storage=1",
+];
+
+#[test]
+fn a_new_value_query_leaves_the_scope_of_every_other_demand() {
+    let named = |asked: &str| sha256(format!("{FACTS_SCHEMA}\nbuild\n{asked}").as_bytes());
+    let scope = |demand| analysis_scope("build", demand);
+    assert_eq!(
+        scope(ALL),
+        named("graphs=true bounds=true flow=true defects=true")
+    );
+    assert_eq!(
+        scope(Demand::default()),
+        named("graphs=false bounds=false flow=false defects=false")
+    );
+    let base = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    for queries in EARLIER_VALUES {
+        assert_ne!(scope(values_only()), named(&format!("{base}{queries}")));
+    }
+}
+
+/// A copy of a manifest that says it's of another build or under another scope's names.
+fn renamed(store: &Path, name: &str, (build, scope): (&str, &str)) -> String {
+    let objects = Objects::new(&store.join("objects"));
+    let mut manifest: Value = serde_json::from_slice(&objects.get(name).unwrap()).unwrap();
+    for map in [MAP, DOCUMENTS] {
+        let entries = manifest["maps"][map].as_object_mut().unwrap();
+        let old = std::mem::take(entries);
+        for (_, entry) in old {
+            let digest = if map == MAP {
+                entry["unit"].as_str().unwrap()
+            } else {
+                "sha256:a"
+            };
+            entries.insert(scoped_key(scope, digest), entry.clone());
+        }
+    }
+    manifest["build"] = build.into();
+    objects.put(manifest.to_string().as_bytes()).unwrap()
+}
+
+#[test]
+fn a_manifest_of_an_earlier_value_scope_is_history_but_no_answer() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let current = facts.finish().unwrap().manifest;
+    // The names are read back as written, so the refusals below are of the scope alone.
+    let same = renamed(store.path(), &current, ("build", &facts.scope));
+    assert!(records_and_demand_in_manifest(store.path(), &same, Some(values_only())).is_ok());
+
+    let base = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    for build in ["build", "another"] {
+        for queries in EARLIER_VALUES {
+            let asked = format!("{FACTS_SCHEMA}\n{build}\n{base}{queries}");
+            let scope = sha256(asked.as_bytes());
+            let stale = renamed(store.path(), &current, (build, &scope));
+            refused_values(store.path(), &stale);
+            let (kept, _) = records_in_manifest(store.path(), &stale).unwrap();
+            assert!(!kept.is_empty(), "{queries}");
+        }
+    }
+}
+
+/// A captured body the outcomes are read from, and its key when values are asked for.
+fn outcome_key(value: &Value, name: &str, demand: Demand) -> String {
+    let document = document(value);
+    let unit = document.unit.as_ref().unwrap();
+    let functions = unit.functions.as_deref().unwrap();
+    let function = functions.iter().find(|f| f.name == name).unwrap();
+    let keys = Keys::new(&document, unit, "scope", demand);
+    keys.key(function).unwrap()
+}
+
+fn captured_outcomes() -> Value {
+    serde_json::from_str(include_str!("../../testdata/integer-outcomes.cpg.json")).unwrap()
+}
+
+/// Puts a call in the text of `later` that no table has. Every span stays as it was.
+fn with_a_call_in_later(content: &mut Value) {
+    let before = content.as_str().unwrap().to_owned();
+    let after = before.replace("later() -> i32 { let x", "later() -> i32 { f();x");
+    assert_ne!(before, after);
+    assert_eq!(before.len(), after.len());
+    *content = json!(after);
+}
+
+fn place(doc: &Value, name: &str) -> usize {
+    let functions = doc["unit"]["functions"].as_array().unwrap();
+    functions.iter().position(|f| f["name"] == name).unwrap()
+}
+
+fn without_its_last_edge(doc: &mut Value, function: usize) {
+    let edges = &mut doc["unit"]["functions"][function]["cfg"]["edges"];
+    edges.as_array_mut().unwrap().pop();
+}
+
+type Edit<'e> = (&'e str, &'e dyn Fn(&mut Value));
+
+#[test]
+fn everything_an_outcome_is_read_from_is_in_its_key() {
+    let doc = captured_outcomes();
+    let later = place(&doc, "later");
+    let partial = json!({"status":"approximated","description":"stated"});
+    let edits: [Edit<'_>; 9] = [
+        ("overflow mode", &|d| {
+            d["unit"]["semantics"]["integer_overflow"] = json!("wrapping")
+        }),
+        ("tree layer", &|d| {
+            d["coverage"]["layers"]["ast"] = partial.clone()
+        }),
+        ("flow layer", &|d| {
+            d["coverage"]["layers"]["cfg"] = json!({"status":"unsupported","description":"no"});
+        }),
+        ("order capability", &|d| {
+            d["coverage"]["capabilities"]["evaluation-order"] = partial.clone();
+        }),
+        ("own coverage", &|d| {
+            d["unit"]["functions"][later]["coverage"] =
+                json!({"capabilities":{"evaluation-order":partial}});
+        }),
+        ("flow edge", &|d| without_its_last_edge(d, later)),
+        ("statement", &|d| {
+            with_a_call_in_later(&mut d["unit"]["files"][0]["content"]);
+        }),
+        ("comment language", &|d| {
+            d["producer"]["namespace"] = json!("another")
+        }),
+        ("producer", &|d| d["producer"]["version"] = json!("0.2.0")),
+    ];
+    let before = outcome_key(&doc, "later", values_only());
+    for (what, edit) in edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(
+            before,
+            outcome_key(&edited, "later", values_only()),
+            "{what}"
+        );
+    }
+}
+
+/// Values read callees' bodies too, so their keys do hold it.
+#[test]
+fn a_key_without_callees_leaves_out_another_functions_flow() {
+    let doc = captured_outcomes();
+    let mut other = doc.clone();
+    without_its_last_edge(&mut other, place(&doc, "guarded"));
+    let basic = Demand::default();
+    assert_eq!(
+        outcome_key(&doc, "later", basic),
+        outcome_key(&other, "later", basic)
+    );
+}
+
+fn outcome_records(
+    store: &Path,
+    (build, demand): (&str, Demand),
+    doc: &Value,
+) -> (Vec<Record>, Kept) {
+    let facts = FunctionFacts::new(store, build, demand, false);
+    let digest = sha256(doc.to_string().as_bytes());
+    let records = match facts.kept_document(&digest) {
+        Some(kept) => kept.records,
+        None => facts.records(&document(doc), Some(&digest)).unwrap(),
+    };
+    (records, facts.finish().unwrap())
+}
+
+/// The reach and ending of `later`'s operations, in the order of their names.
+fn endings(records: &[Record]) -> Vec<(String, String)> {
+    let record = records
+        .iter()
+        .find(|r| r.function.contains("later"))
+        .unwrap();
+    let facts = record.integer_outcomes.values();
+    let mut found: Vec<_> = facts
+        .map(|fact| {
+            (
+                fact.operation.clone(),
+                format!("{:?} {:?}", fact.reach, fact.status),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn an_edited_document_never_reads_the_outcomes_of_the_one_before() {
+    let store = tempfile::tempdir().unwrap();
+    let asked = ("build", values_only());
+    let doc = captured_outcomes();
+    let ends = |add: &str, div: &str| {
+        vec![
+            ("add".to_owned(), add.to_owned()),
+            ("div".to_owned(), div.to_owned()),
+        ]
+    };
+    let whole = ends("Never Unknown", "Always Raises");
+    let (cold, first) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((endings(&cold), first.reused), (whole.clone(), 0));
+    let (warm, again) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((texts(&warm), again.derived), (texts(&cold), 0));
+
+    let mut partial = doc.clone();
+    partial["coverage"]["capabilities"]["evaluation-order"]["status"] = json!("approximated");
+    let mut lost = doc.clone();
+    with_a_call_in_later(&mut lost["unit"]["files"][0]["content"]);
+    for edited in [partial, lost] {
+        let (records, _) = outcome_records(store.path(), asked, &edited);
+        assert_eq!(endings(&records), ends("Unknown Unknown", "Unknown Raises"));
+    }
+    let (back, kept) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((endings(&back), kept.derived), (whole, 0));
+}
+
+#[test]
+fn asking_for_values_leaves_the_other_demands_reusable() {
+    let store = tempfile::tempdir().unwrap();
+    let doc = captured_outcomes();
+    let (_, before) = outcome_records(store.path(), ("build", ALL), &doc);
+    let (_, values) = outcome_records(store.path(), ("build", values_only()), &doc);
+    assert_eq!(values.reused, 0);
+    let (_, after) = outcome_records(store.path(), ("build", ALL), &doc);
+    assert!(before.derived > 0);
+    assert_eq!((after.derived, after.reused), (0, before.derived));
 }
 
 #[test]
@@ -1125,11 +1385,7 @@ fn a_changed_storage_rule_changes_only_the_keys_of_values_queries() {
 
 #[test]
 fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
-    for old in [
-        "",
-        " interval-membership=1",
-        " argument-type-pair=1 interval-membership=1",
-    ] {
+    for old in EARLIER_VALUES {
         upgraded_once(old);
     }
 }

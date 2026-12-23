@@ -109,6 +109,9 @@ pub struct Record {
     /// Value-domain checks at recognized operations, conditional on their evaluation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub representations: BTreeMap<String, super::bounds::Representation>,
+    /// How each built-in integer operation ends if it's evaluated, and whether it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub integer_outcomes: BTreeMap<String, super::bounds::Outcome>,
     /// Ordered argument checks for a single direct invocation. No execution is implied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_reads: Option<Box<[super::argument_reads::Read]>>,
@@ -141,12 +144,12 @@ pub struct Record {
 /// What a run reads beyond a function's graph when it asks for graphs.
 fn with_requested_facts(
     record: Record,
-    (unit, function): (&super::model::Unit, &Function),
+    (document, function): (&Document, &Function),
     demand: Demand,
     (tables, sources): (&Tables<'_>, &Sources<'_>),
 ) -> Record {
     let record = if demand.values {
-        with_values(record, unit, function, (tables, sources))
+        with_values(record, document, function, (tables, sources))
     } else {
         record
     };
@@ -306,7 +309,7 @@ pub(super) fn read_some(
                 storage: storage.iter().flat_map(|q| q.inspect(function)).collect(),
                 test: sources.marks(located(function)).test,
                 syntax_gap: super::flow::syntax_gap(&document.coverage, function),
-                ..with_requested_facts(record, (unit, function), demand, (&tables, &sources))
+                ..with_requested_facts(record, (document, function), demand, (&tables, &sources))
             })
             .map_err(|reason| format!("{}: {reason}", function.name))
         })
@@ -317,11 +320,11 @@ pub(super) fn read_some(
 
 fn with_values(
     record: Record,
-    unit: &super::model::Unit,
+    document: &Document,
     function: &Function,
     (tables, sources): (&Tables<'_>, &Sources<'_>),
 ) -> Record {
-    let Ok(body) = super::tree::Body::new(function) else {
+    let (Ok(body), Some(unit)) = (super::tree::Body::new(function), &document.unit) else {
         return Record {
             exact_values: Some(BTreeMap::new()),
             ..record
@@ -334,10 +337,17 @@ fn with_values(
         pointer_bits: unit.target.pointer_width as u8,
         destructors_are_calls: false,
     };
-    let arithmetic = super::arithmetic(&unit.semantics.integer_overflow);
+    let overflow = &unit.semantics.integer_overflow;
+    let arithmetic = super::arithmetic(overflow);
+    let setting = super::bounds::Setting {
+        overflow,
+        whole: super::flow::whole(&document.coverage, function),
+        comments: super::comments::CommentSyntax::of(&document.producer.namespace),
+    };
     Record {
         exact_values: Some(super::bounds::exact_values(&facts, arithmetic)),
         representations: super::bounds::representations(&facts),
+        integer_outcomes: super::bounds::outcomes(&facts, setting),
         ..record
     }
 }
@@ -534,6 +544,7 @@ fn record(
         defects,
         exact_values: None,
         representations: BTreeMap::new(),
+        integer_outcomes: BTreeMap::new(),
         argument_reads: None,
         argument_type_pair: None,
         storage: Vec::new(),

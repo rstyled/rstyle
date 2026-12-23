@@ -13,6 +13,7 @@ mod magnitudes;
 mod methods;
 mod named;
 mod observations;
+pub(in crate::cpg::bounds) mod outcomes;
 mod patterns;
 mod projections;
 mod reals;

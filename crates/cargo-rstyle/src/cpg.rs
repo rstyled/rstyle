@@ -186,7 +186,24 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
             s.identity, s.need
         )
     });
-    exact.chain(checks).chain(reads).chain(pair).chain(storage)
+    exact
+        .chain(checks)
+        .chain(outcome_lines(record))
+        .chain(reads)
+        .chain(pair)
+        .chain(storage)
+}
+
+/// How each built-in integer operation of a function ends, one line each.
+fn outcome_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    record.integer_outcomes.iter().map(move |(node, fact)| {
+        let cause = fact.cause.map_or(String::new(), |c| format!(" ({c:?})"));
+        format!(
+            "{name}  {node}  integer {}  {:?}{cause}  reached {:?}",
+            fact.operation, fact.status, fact.reach
+        )
+    })
 }
 
 fn value_row(record: &Record) -> serde_json::Value {
@@ -195,11 +212,16 @@ fn value_row(record: &Record) -> serde_json::Value {
         "root": record.root, "name": record.name, "known": record.exact_values,
     });
     let checks = &record.representations;
+    let outcomes = &record.integer_outcomes;
     let storage = &record.storage;
     let optional = [
         (
             "representations",
             (!checks.is_empty()).then(|| json!(checks)),
+        ),
+        (
+            "integer_outcomes",
+            (!outcomes.is_empty()).then(|| json!(outcomes)),
         ),
         (
             "argument_reads",

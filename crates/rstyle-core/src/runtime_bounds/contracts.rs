@@ -16,6 +16,7 @@ mod iteration;
 mod iteration_roles;
 mod local_initialization;
 mod loops;
+mod outcomes;
 mod ranges;
 mod representations;
 mod scalar_rules;
@@ -39,6 +40,7 @@ pub use iteration::{
     Runs, StageEffect,
 };
 pub use loops::{Guard, LoopForm, OperatorRole};
+pub use outcomes::{Cause, IntegerOutcomes};
 pub use ranges::{RangeForm, Traversal};
 pub use representations::{BitDomain, Reinterpretation};
 
@@ -273,6 +275,8 @@ pub struct PureExpressions {
     pub float_bits: std::collections::BTreeSet<String>,
     /// Membership of a closed integer in a fresh, completely specified interval.
     pub interval_membership: Option<IntervalMembership>,
+    /// How a built-in integer operation without an ordinary result ends.
+    pub integer_outcomes: Option<IntegerOutcomes>,
     pub byte_reads: Option<ByteReads>,
     pub slice_metadata: Option<SliceMetadata>,
     pub layout: Option<LayoutQueries>,
@@ -705,6 +709,11 @@ impl Contracts {
             && let Some(intervals) = &profile.interval_membership
         {
             intervals.validate(profile, ns)?;
+        }
+        if let Some(profile) = pure
+            && let Some(outcomes) = &profile.integer_outcomes
+        {
+            outcomes.validate()?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }

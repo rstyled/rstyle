@@ -259,6 +259,36 @@ identity = "core::intrinsics::transmute"
 "rust:bool" = { kind = "bool", bits = 8, ranges = [[0, 1]] }
 "rust:char" = { kind = "char", bits = 32, ranges = [[0, 0xd7ff], [0xe000, 0x10ffff]] }
 
+# Division by zero, and dividing a signed minimum by -1, panic whatever the flags are.
+# The unit's overflow mode decides the rest. A wrapped shift masks its distance. An
+# inline `const` block runs while compiling, outside the unit's mode, so it isn't listed.
+[pure_expressions.integer_outcomes]
+always = ["zero_divisor", "quotient_out_of_range"]
+by_mode = ["result_out_of_range", "distance_out_of_range"]
+masked_distance = true
+transparent_modifiers = ["unsafe"]
+
+# `&&` and `||` might skip their second operand, so they aren't here.
+[pure_expressions.integer_outcomes.in_order]
+neg = "-"
+not = "!"
+add = "+"
+sub = "-"
+mul = "*"
+div = "/"
+rem = "%"
+bit_and = "&"
+bit_or = "|"
+bit_xor = "^"
+shl = "<<"
+shr = ">>"
+eq = "=="
+ne = "!="
+lt = "<"
+le = "<="
+gt = ">"
+ge = ">="
+
 [pure_expressions.constructors]
 identity = "rust:compiler-identity"
 nominal = "enum"

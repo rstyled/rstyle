@@ -831,6 +831,53 @@ fn a_frontend_that_emits_no_flow_leaves_every_function_unknown_not_empty() {
 }
 
 #[test]
+fn a_function_is_whole_when_its_tree_is_and_it_has_a_flow() {
+    let function = bare(DIAMOND);
+    let stated = |status: &str| {
+        let entry = json!({"status": status, "description": "stated"});
+        serde_json::from_value(entry).unwrap()
+    };
+    let covered = |ast: &str, cfg: &str, order: &str| {
+        let mut coverage = coverage(cfg, "supported");
+        coverage.layers.insert("ast".into(), stated(ast));
+        let order = stated(order);
+        coverage
+            .capabilities
+            .insert("evaluation-order".into(), order);
+        coverage
+    };
+    let whole =
+        |ast: &str, cfg: &str| super::flow::whole(&covered(ast, cfg, "supported"), &function);
+    assert!(whole("supported", "supported"));
+    assert!(whole("supported", "approximated"));
+    assert!(!whole("approximated", "supported"));
+    for absent in ["unsupported", "unknown", "not_applicable"] {
+        assert!(!whole("supported", absent));
+    }
+    assert!(!super::flow::whole(
+        &coverage("supported", "supported"),
+        &function
+    ));
+
+    for order in ["approximated", "unsupported", "unknown"] {
+        let coverage = covered("supported", "supported", order);
+        assert!(!super::flow::whole(&coverage, &function), "{order}");
+    }
+    let mut unstated = covered("supported", "supported", "supported");
+    unstated.capabilities.remove("evaluation-order");
+    assert!(!super::flow::whole(&unstated, &function));
+
+    // A function's own coverage comes before its unit's.
+    let mut own = function.clone();
+    let approximated = json!({"capabilities": {"evaluation-order":
+        {"status": "approximated", "description": "stated"}}});
+    own.coverage = serde_json::from_value(approximated).unwrap();
+    let coverage = covered("supported", "supported", "supported");
+    assert!(super::flow::whole(&coverage, &function));
+    assert!(!super::flow::whole(&coverage, &own));
+}
+
+#[test]
 fn flow_without_accesses_keeps_control_and_says_data_is_unknown() {
     let function = Shape {
         edges: DIAMOND,

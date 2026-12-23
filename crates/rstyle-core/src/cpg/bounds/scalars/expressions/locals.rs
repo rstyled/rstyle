@@ -26,7 +26,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         scope.value(tail, depth)
     }
 
-    fn declare(&mut self, node: &Node, depth: usize) -> Option<()> {
+    pub(super) fn declare(&mut self, node: &Node, depth: usize) -> Option<()> {
         if node.kind == NodeKind::ItemDeclaration {
             return self.inert_item(node).then_some(());
         }

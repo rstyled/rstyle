@@ -30,6 +30,7 @@ use crate::runtime_bounds::{Action, Arithmetic, Flow, Integer, Program, Value, V
 use crate::wording::Message;
 pub use canonical::canonical_bounds;
 use facts::Facts;
+pub use scalars::expressions::outcomes::{Outcome, Setting, outcomes};
 pub use scalars::expressions::representations::{Representation, Validity, representations};
 use std::collections::BTreeMap;
 

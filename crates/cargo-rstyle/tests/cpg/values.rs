@@ -247,3 +247,64 @@ fn stored(report: &Value) -> Vec<(&str, Value)> {
     answers.sort_by_key(|(name, _)| *name);
     answers
 }
+
+const INTEGERS: &str = r#"
+#![allow(arithmetic_overflow, unconditional_panic)]
+pub fn fits() -> u8 { 250u8 + 5u8 }
+pub fn zero() -> u8 { 7u8 / 0u8 }
+pub fn maybe(more: bool, x: u8) -> u8 { if more { x - 1 } else { 0 } }
+pub fn none(x: u8) -> u8 { x }
+"#;
+
+#[test]
+fn each_integer_operation_is_reported_with_its_end_cause_and_reach() {
+    let dir = one_crate(INTEGERS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for paths in [captured, emitted] {
+        let docs = parsed(&paths);
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let rows = report["functions"].as_array().unwrap();
+        let text = value_report(&paths, "text");
+        let lines: Vec<_> = text.lines().filter(|s| s.contains("  integer ")).collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.get("integer_outcomes").is_some())
+                .count(),
+            3
+        );
+        for (name, end, answer) in [
+            (
+                "fits",
+                "add  Completes  reached Always",
+                ["add", "completes", "", "always"],
+            ),
+            (
+                "zero",
+                "div  Raises (ZeroDivisor)  reached Always",
+                ["div", "raises", "zero_divisor", "always"],
+            ),
+            (
+                "maybe",
+                "sub  Unknown  reached Unknown",
+                ["sub", "unknown", "", "unknown"],
+            ),
+        ] {
+            let body = function(&docs, name);
+            let mut nodes = body["nodes"].as_array().unwrap().iter();
+            let node = nodes.find(|n| n["kind"] == "operator").unwrap()["id"]
+                .as_str()
+                .unwrap();
+            let line = format!("{name}  {node}  integer {end}");
+            assert!(lines.contains(&line.as_str()), "{line}\n{lines:?}");
+            let row = rows.iter().find(|r| r["function"] == body["id"]).unwrap();
+            let facts = row["integer_outcomes"].as_object().unwrap();
+            assert_eq!(facts.len(), 1);
+            let fields = ["operation", "status", "cause", "reach"];
+            assert_eq!(
+                fields.map(|f| facts[node][f].as_str().unwrap_or("")),
+                answer
+            );
+        }
+    }
+}
