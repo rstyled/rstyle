@@ -2,6 +2,8 @@
 use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
 
 mod assignments;
+mod fields;
+mod packed;
 mod patterns;
 
 const CASES: &str = r#"
@@ -221,13 +223,10 @@ fn excluded(documents: &[Value]) {
         "branch",
         "expression",
         "captured",
-        "recursive",
-        "mixed",
         "indirect",
         "abort_late",
         "alias",
         "skipped",
-        "wildcard",
         "annotated",
         "generic",
         "unsafe_body",
@@ -276,6 +275,7 @@ fn scope_calls_match_each_live_receiver_and_normal_or_return_exit() {
         assert_eq!(deep, ["_z", "_y", "_x", "_a"]);
         shadowed(unit, function(&documents, "shadow"));
         constructor_paths(unit, &documents);
+        fields::owners_of_any_type(unit, &documents);
         excluded(&documents);
     }
 }

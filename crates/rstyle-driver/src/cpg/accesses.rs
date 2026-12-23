@@ -2,7 +2,7 @@
 //! from what the tree resolves and what rustc reports of its places.
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The strongest thing a node does to a symbol. A read with a whole write at one node is a
 /// write: naming a place to overwrite it does not read it.
@@ -105,15 +105,20 @@ impl<'a> Accesses<'a> {
 
 /// Compiler-inserted borrows have no corresponding source place. An implicit
 /// exclusive receiver keeps the last definition visible at this use. A borrow of
-/// one field is recorded at the name of the binding that has the field.
+/// a part is recorded at the name of the binding or parameter that has the part.
 fn scope_borrows(nodes: &[Value]) -> HashSet<&str> {
+    let above: HashMap<_, _> = nodes
+        .iter()
+        .filter(|node| matches!(node["kind"].as_str(), Some("field_access" | "index_access")))
+        .filter_map(|node| Some((node["id"].as_str()?, node["children"][0].as_str()?)))
+        .collect();
     nodes
         .iter()
         .filter(|node| node["synthetic"] == true && node["original_kind"] == "scope_owner")
         .filter(|node| node["adjustments"][0]["mode"] == "exclusive")
-        .filter_map(|node| match node["kind"].as_str() {
-            Some("field_access") => node["children"][0].as_str(),
-            _ => node["id"].as_str(),
+        .filter_map(|node| {
+            let owner = node["id"].as_str()?;
+            std::iter::successors(Some(owner), |at| above.get(at).copied()).last()
         })
         .collect()
 }

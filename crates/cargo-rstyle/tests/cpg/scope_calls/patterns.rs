@@ -50,7 +50,6 @@ pub fn positional() { let Duo(_a, _b) = Duo(Mark(1), Mark(2)); }
 pub fn otherwise() { let (_a, _b) = (Mark(1), Mark(2)) else { return; }; }
 pub fn used() { let (_a, _b) = (Mark(1), Mark(2)); drop(_a); }
 pub fn rest_param((_a, ..): (Mark, Mark)) {}
-pub fn unnamed_param((_a, _): (Mark, Mark)) {}
 pub fn record_rest_param(Pair { left: _a, .. }: Pair) {}
 pub fn positional_param(Duo(_a, _b): Duo) {}
 pub fn used_param((_a, _b): (Mark, Mark)) { drop(_a); }
@@ -82,7 +81,8 @@ const LETS: [&str; 7] = [
 ];
 
 /// Every part must have one plain binding and one known constructor or argument.
-const WHOLE: [&str; 23] = [
+/// Only a parameter keeps the part of a wildcard, see `fields`.
+const WHOLE: [&str; 22] = [
     "rest",
     "unnamed",
     "borrowed",
@@ -102,7 +102,6 @@ const WHOLE: [&str; 23] = [
     "otherwise",
     "used",
     "rest_param",
-    "unnamed_param",
     "record_rest_param",
     "positional_param",
     "used_param",

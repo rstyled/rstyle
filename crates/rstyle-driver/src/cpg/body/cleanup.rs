@@ -1,54 +1,80 @@
 //! Direct, synchronous cleanup on completion of a fully recognized source body.
-//! Each owner must have the same closed local record type. The compiler resolves
-//! its one user destructor, and its only field needs no further drop glue.
-//! A flat pattern may split a tuple or record of such owners into bindings.
+//! Each binding or parameter holds owners of closed local types, alone or as the
+//! parts of a tuple, array, struct or enum. The compiler resolves the one user
+//! destructor of each owner. A whole value releases itself first and then its
+//! parts, in the order of the compiler's own drop glue.
+//! A flat pattern may split a tuple or record of owners into bindings. What it
+//! leaves in a parameter is released with the parameter.
 //! An assignment may move an owner into a binding, or into a field of a record
 //! binding. It first releases the value that is still there.
 
 mod emit;
 mod evidence;
+mod glue;
+mod owners;
 mod plan;
 
 use super::Builder;
-use rustc_abi::FieldIdx;
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{self as hir, HirId, PatKind};
-use rustc_middle::ty::{self, Ty, TyCtxt};
-use serde_json::Value;
-use std::collections::HashSet;
+use rustc_middle::ty::{Ty, TyCtxt};
+use rustc_span::Span;
+use serde_json::Value as Json;
+use std::collections::BTreeMap;
 
-struct Method<'tcx> {
-    owner: Ty<'tcx>,
-    field: Ty<'tcx>,
-    constructor: DefId,
-    target: DefId,
-    receiver: Ty<'tcx>,
-    callable: Ty<'tcx>,
+/// From a value to one of its direct parts. The order within one value is the
+/// order in which the language releases the parts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Field(FieldIdx),
+    Variant(VariantIdx, FieldIdx),
+    Element(u64),
 }
 
-/// A binding that holds one owner, or one field of a binding that holds several.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+impl Step {
+    fn variant(self) -> Option<VariantIdx> {
+        match self {
+            Step::Variant(index, _) => Some(index),
+            Step::Field(_) | Step::Element(_) => None,
+        }
+    }
+}
+
+/// A shorter path sorts before the paths that extend it, as an own destructor
+/// runs before those of the parts.
+type Path = Vec<Step>;
+
+fn join(above: &[Step], below: &[Step]) -> Path {
+    [above, below].concat()
+}
+
+/// A place with a destructor of its own. The root is a binding, or the pattern of
+/// a parameter that takes the parameter apart.
+#[derive(Clone, PartialEq, Eq)]
 struct Holder {
-    binding: HirId,
-    field: Option<FieldIdx>,
+    root: HirId,
+    path: Path,
 }
 
 impl Holder {
-    fn whole(binding: HirId) -> Self {
-        Self {
-            binding,
-            field: None,
-        }
-    }
-
-    fn part(binding: HirId, field: FieldIdx) -> Self {
-        Self {
-            binding,
-            field: Some(field),
-        }
+    fn whole(root: HirId) -> Self {
+        let path = Path::new();
+        Self { root, path }
     }
 }
+
+/// Where the value of such a place came from: a constructor call, a literal, or a
+/// parameter.
+#[derive(Clone, PartialEq, Eq)]
+enum Value {
+    Built(Span),
+    Given(HirId, Path),
+}
+
+/// The places inside one value that hold something to release, by their paths.
+type Held = BTreeMap<Path, Value>;
 
 /// What releases a value: the end of a block, a bare return, or an assignment
 /// to the place that still holds it.
@@ -68,113 +94,57 @@ struct Release {
     exit: Exit,
 }
 
-fn method<'tcx>(tcx: TyCtxt<'tcx>, owner: Ty<'tcx>) -> Option<Method<'tcx>> {
-    let ty::Adt(adt, args) = *owner.kind() else {
-        return None;
-    };
-    if !adt.did().is_local() || !adt.is_struct() || !args.is_empty() {
-        return None;
-    }
-    let variant = adt.non_enum_variant();
-    let [member] = variant.fields.raw.as_slice() else {
-        return None;
-    };
-    let field = member.ty(tcx, args).skip_norm_wip();
-    if !field.is_integral() || adt.async_destructor(tcx).is_some() {
-        return None;
-    }
-    let target = adt.destructor(tcx)?.did;
-    let implemented = tcx.opt_associated_item(target)?.trait_item_def_id()?;
-    if tcx.parent(implemented) != tcx.lang_items().drop_trait()?
-        || !target.is_local()
-        || tcx.generics_of(target).count() != 0
-    {
-        return None;
-    }
-    let signature = tcx.fn_sig(target).instantiate_identity().skip_binder();
-    let &[receiver] = signature.inputs() else {
-        return None;
-    };
-    let ty::Ref(_, inner, mode) = *receiver.kind() else {
-        return None;
-    };
-    if !mode.is_mut() || inner != owner || !signature.output().is_unit() {
-        return None;
-    }
-    Some(Method {
-        owner,
-        field,
-        constructor: variant.ctor_def_id()?,
-        target,
-        receiver,
-        callable: tcx.type_of(target).instantiate_identity().skip_norm_wip(),
-    })
-}
-
-/// The number of parts, if every part is an owner and the whole has no
-/// destructor. Once each part is moved out, the whole has nothing to release.
-fn parts<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, owner: Ty<'tcx>) -> Option<usize> {
-    match *whole.kind() {
-        ty::Tuple(items) => {
-            (!items.is_empty() && items.iter().all(|item| item == owner)).then_some(items.len())
-        }
-        ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
-            if adt.destructor(tcx).is_some() || adt.async_destructor(tcx).is_some() {
-                return None;
-            }
-            let fields = &adt.non_enum_variant().fields.raw;
-            let owned = fields
-                .iter()
-                .all(|field| field.ty(tcx, args).skip_norm_wip() == owner);
-            (!fields.is_empty() && owned).then_some(fields.len())
-        }
-        _ => None,
-    }
+/// One symbol of the function with the pattern that introduces it.
+struct Root<'tcx> {
+    id: HirId,
+    symbol: String,
+    ty: Ty<'tcx>,
 }
 
 impl<'tcx> Builder<'_, 'tcx> {
     /// Each destructured parameter also has one unnamed symbol for its whole value.
-    fn split_parameters(&self, body: &hir::Body<'tcx>) -> HashSet<String> {
+    fn split_parameters(&self, body: &hir::Body<'tcx>) -> Option<Vec<Root<'tcx>>> {
         let params = body.params.iter().enumerate();
         params
             .filter(|(_, param)| !matches!(param.pat.kind, PatKind::Binding(..)))
-            .map(|(position, _)| format!("s{}.param{position}", self.prefix))
+            .map(|(position, param)| {
+                let id = param.pat.hir_id;
+                let ty = self.typeck.node_type_opt(id)?;
+                let symbol = format!("s{}.param{position}", self.prefix);
+                Some(Root { id, symbol, ty })
+            })
             .collect()
     }
 
-    /// Every binding is one owner, or a tuple or record of such owners. A type
-    /// of the second kind has no destructor, so the owner is the same whichever
-    /// binding is looked at first.
-    fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Method<'tcx>> {
-        if self.bound.iter().any(|id| id.owner.def_id != self.owner) {
-            return None;
-        }
-        let types = self
-            .bound
+    fn bindings(&self) -> Option<Vec<Root<'tcx>>> {
+        self.bound
             .iter()
-            .map(|&id| Some((self.symbol_id(id), self.typeck.node_type_opt(id)?)))
-            .collect::<Option<Vec<_>>>()?;
-        let method = types.iter().find_map(|&(_, ty)| method(self.tcx, ty))?;
-        let mut owners = HashSet::new();
-        let mut others = self.split_parameters(body);
-        for (symbol, ty) in types {
-            if ty == method.owner {
-                owners.insert(symbol);
-            } else {
-                parts(self.tcx, ty, method.owner)?;
-                others.insert(symbol);
-            }
-        }
-        let known = self.symbols.iter().all(|s| {
-            let Some(id) = s["id"].as_str() else {
+            .map(|&id| {
+                let ty = self.typeck.node_type_opt(id)?;
+                let symbol = self.symbol_id(id);
+                (id.owner.def_id == self.owner).then_some(Root { id, symbol, ty })
+            })
+            .collect()
+    }
+
+    /// Every symbol of the function stands for a binding or a parameter, and
+    /// every one of them holds owners and nothing else.
+    fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Vec<Root<'tcx>>> {
+        let mut roots = self.bindings()?;
+        roots.extend(self.split_parameters(body)?);
+        let known = |root: &Root<'tcx>| {
+            let mut symbols = self.symbols.iter().filter(|s| s["id"] == root.symbol);
+            let (Some(symbol), None) = (symbols.next(), symbols.next()) else {
                 return false;
             };
-            let released = s["type"]
+            let released = symbol["type"]
                 .as_str()
-                .is_some_and(|t| self.unit.has_workspace_destructor(t));
-            others.contains(id) || owners.contains(id) && released
-        });
-        (known && owners.len() + others.len() == self.symbols.len()).then_some(method)
+                .is_some_and(|ty| self.unit.has_workspace_destructor(ty));
+            owners::supported(self.tcx, root.ty)
+                && (released || !owners::dropped(self.tcx, root.ty))
+        };
+        (!roots.is_empty() && roots.len() == self.symbols.len() && roots.iter().all(known))
+            .then_some(roots)
     }
 
     fn cleanup_source(&self, root: HirId) -> bool {
@@ -195,14 +165,14 @@ impl<'tcx> Builder<'_, 'tcx> {
     pub(in crate::cpg) fn add_scope_calls(
         &mut self,
         body: &hir::Body<'tcx>,
-        (places, nested): (&[Value], &[Value]),
+        (places, nested): (&[Json], &[Json]),
     ) {
         if nested.is_empty()
             && self.cleanup_source(body.value.hir_id)
-            && let Some(method) = self.direct_owners(body)
-            && let Some(releases) = plan::releases(self, body, &method, places)
+            && let Some(roots) = self.direct_owners(body)
+            && let Some(releases) = plan::releases(self, body, places)
         {
-            emit::append(self, method, releases);
+            emit::append(self, &roots, releases);
         }
     }
 }
@@ -216,7 +186,7 @@ fn ordinary(tcx: TyCtxt<'_>, id: DefId) -> bool {
         && !tcx.def_span(id).from_expansion()
 }
 
-fn written(node: &Value) -> bool {
+fn written(node: &Json) -> bool {
     node["provenance"]["origin"] == "source"
         && node.get("synthetic").is_none()
         && node.get("span").is_some()

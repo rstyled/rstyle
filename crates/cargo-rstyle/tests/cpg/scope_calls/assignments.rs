@@ -79,6 +79,9 @@ pub fn numbered() {
     _z = _p.1;
 }
 pub fn itself() { let mut _x = Mark(1); _x = _x; }
+pub fn whole_closed() { let _o = Mark(5); let mut _p = (Mark(1), Mark(2)); _p.1 = Mark(3); }
+pub fn half_closed() { let _p = (Mark(1), Mark(2)); let _x; _x = _p.0; }
+pub fn whole_param(mut _p: (Mark, Mark), _o: Mark) { _p.1 = Mark(3); }
 
 pub fn let_moved() { let mut _x = Mark(1); let _y = _x; _x = Mark(2); }
 pub fn let_typed() { let _x: Mark; _x = Mark(1); }
@@ -90,15 +93,12 @@ pub fn through() { let mut _x = Mark(1); *&mut _x = Mark(2); }
 pub fn payload() { let mut _x = Mark(1); _x.0 = 2; }
 pub fn unpacked() { let _a; let _b; (_a, _b) = (Mark(1), Mark(2)); }
 pub fn whole_again() { let _o = Mark(5); let mut _p = (Mark(1), Mark(2)); _p = (Mark(3), Mark(4)); }
-pub fn whole_closed() { let _o = Mark(5); let mut _p = (Mark(1), Mark(2)); _p.1 = Mark(3); }
-pub fn half_closed() { let _p = (Mark(1), Mark(2)); let _x; _x = _p.0; }
-pub fn whole_param(mut _p: (Mark, Mark), _o: Mark) { _p.1 = Mark(3); }
 pub fn deeper() { let _o = Mark(5); let mut _p = ((Mark(1), Mark(2)), Mark(3)); (_p.0).1 = Mark(4); }
 pub fn tail() { let mut _x = Mark(1); _x = Mark(2) }
 "#;
 
 /// The releases on the normal path. One at an assignment starts with `=`.
-const ASSIGNED: [(&str, bool, &[&str]); 19] = [
+const ASSIGNED: [(&str, bool, &[&str]); 22] = [
     ("again", false, &["=_x", "_x"]),
     ("late", false, &["_x"]),
     ("later", false, &["=_x", "_x"]),
@@ -118,11 +118,13 @@ const ASSIGNED: [(&str, bool, &[&str]); 19] = [
     ("right_moved", false, &["=_p.left", "_z", "_y", "_x"]),
     ("numbered", false, &["=_p.1", "_z", "_y"]),
     ("itself", false, &["_x"]),
+    ("whole_closed", false, &["=_p.1", "_p.0", "_p.1", "_o"]),
+    ("half_closed", false, &["_x", "_p.1"]),
+    ("whole_param", false, &["=_p.1", "_o", "_p.0", "_p.1"]),
 ];
 
-/// Every value, target and step must have its closed form, and a record must be
-/// empty when it closes.
-const OPEN: [&str; 15] = [
+/// Every value, target and step must have its closed form.
+const OPEN: [&str; 12] = [
     "let_moved",
     "let_typed",
     "made",
@@ -133,14 +135,39 @@ const OPEN: [&str; 15] = [
     "payload",
     "unpacked",
     "whole_again",
-    "whole_closed",
-    "half_closed",
-    "whole_param",
     "deeper",
     "tail",
 ];
 
-/// The place that a generated call releases: a name, or a name and its field.
+/// The name of the root and the steps to a place in it, with each variant.
+fn spelled(body: &Value, place: &Value) -> String {
+    let children = &place["children"];
+    if place["kind"] == "identifier" {
+        assert_eq!(children, &json!([]));
+        let symbol = find(&body["symbols"], "id", &target(body, place)["id"]);
+        assert_eq!(place["type"], symbol["type"]);
+        let access = find(&body["accesses"], "node", &place["id"]);
+        assert_eq!(access["symbol"], symbol["id"]);
+        assert_eq!(access["mode"], "read_write");
+        return symbol["name"].as_str().unwrap().to_owned();
+    }
+    let base = spelled(body, find(&body["nodes"], "id", &children[0]));
+    if place["kind"] == "index_access" {
+        let index = find(&body["nodes"], "id", &children[1]);
+        assert_eq!(index["type"], "type:usize");
+        return format!("{base}[{}]", index["value"]["value"].as_str().unwrap());
+    }
+    assert_eq!(place["kind"], "field_access");
+    let id = place["id"].as_str().unwrap();
+    let variant = &body["extensions"]["rust:node-observations"][id]["variant"];
+    let member = place["member"].as_str().unwrap();
+    match variant["name"].as_str() {
+        Some(variant) => format!("{base}.{variant}.{member}"),
+        None => format!("{base}.{member}"),
+    }
+}
+
+/// The place that a generated call releases, borrowed as its destructor asks.
 fn released(unit: &Value, body: &Value, call: &Value) -> String {
     assert_eq!(call["provenance"]["origin"], "desugaring");
     assert_eq!(call["provenance"]["construct"], "scope");
@@ -153,25 +180,7 @@ fn released(unit: &Value, body: &Value, call: &Value) -> String {
         "kind":"auto_ref", "mode":"exclusive", "target":method["callable"]["receiver"]
     });
     assert_eq!(place["adjustments"], json!([adjustment]));
-    let field = place["kind"] == "field_access";
-    let name = if field {
-        find(&body["nodes"], "id", &place["children"][0])
-    } else {
-        place
-    };
-    assert_eq!(name["kind"], "identifier");
-    assert_eq!(name["children"], json!([]));
-    let symbol = find(&body["symbols"], "id", &target(body, name)["id"]);
-    assert_eq!(name["type"], symbol["type"]);
-    let access = find(&body["accesses"], "node", &name["id"]);
-    assert_eq!(access["symbol"], symbol["id"]);
-    assert_eq!(access["mode"], "read_write");
-    let name = symbol["name"].as_str().unwrap();
-    if field {
-        format!("{name}.{}", place["member"].as_str().unwrap())
-    } else {
-        name.to_owned()
-    }
+    spelled(body, place)
 }
 
 /// The nodes that run on the only path of a body, in order.
@@ -220,7 +229,7 @@ fn check_assignment(steps: &[&Value], assignment: &Value, call: &Value) {
     assert!(at(&children[0]) < at(&assignment["id"]));
 }
 
-fn releases(unit: &Value, body: &Value, returning: bool) -> Vec<String> {
+pub(super) fn releases(unit: &Value, body: &Value, returning: bool) -> Vec<String> {
     check_children(body);
     let steps = path(body, returning);
     let nodes = body["nodes"].as_array().unwrap();

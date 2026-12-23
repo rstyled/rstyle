@@ -5,9 +5,10 @@
 //! so neither equal payloads nor equal types can stand in for it. A place must be
 //! empty when a value enters it, and holds nothing after a move or a drop.
 
-use super::{Builder, Holder, Method, parts};
-use rustc_abi::FieldIdx;
+use super::{Builder, Held, Holder, Path, Step, Value, glue, join, owners};
+use rustc_abi::{FIRST_VARIANT, VariantIdx};
 use rustc_hir::{self as hir, HirId};
+use rustc_middle::middle::region::{Scope, ScopeData};
 use rustc_middle::mir::{
     AggregateKind, BasicBlock, Body, Local, LocalDecl, Operand, Place, ProjectionElem,
     RETURN_PLACE, Rvalue, START_BLOCK, Statement, Terminator, TerminatorKind, VarDebugInfo,
@@ -17,28 +18,20 @@ use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::Span;
 use std::collections::{HashMap, HashSet};
 
-/// Where an owner came from: a constructor call, a parameter, or a part of one.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum Value {
-    Built(Span),
-    Whole(HirId),
-    Part(HirId, FieldIdx),
-}
-
-/// A group lists its values by field index, whatever order they were built in.
-/// A release ends the scope of its holder. A replacement drops the old value at
+/// A group lists its values by their paths, whatever order they were built in.
+/// A release ends the scope of its root. A replacement drops the old value at
 /// the target of an assignment, whose span it has.
 #[derive(PartialEq, Eq)]
 pub(super) enum Event {
     Construct(Span),
-    Group(Span, Vec<Value>),
+    Group(Span, Held),
     Bind(Holder, Value),
     Release(Holder),
     Replace(Holder, Span),
 }
 
 struct Receiver {
-    binding: HirId,
+    root: HirId,
     mutable: bool,
     scope_end: Span,
 }
@@ -49,7 +42,6 @@ fn direct_local<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     var: &VarDebugInfo<'tcx>,
-    owner: ty::Ty<'tcx>,
 ) -> Option<Local> {
     let VarDebugInfoContents::Place(place) = &var.value else {
         return None;
@@ -60,16 +52,20 @@ fn direct_local<'tcx>(
         return None;
     }
     let ty = body.local_decls.get(slot)?.ty;
-    (slot != RETURN_PLACE
-        && var.composite.is_none()
-        && (ty == owner || parts(tcx, ty, owner).is_some()))
-    .then_some(slot)
+    (slot != RETURN_PLACE && var.composite.is_none() && owners::supported(tcx, ty)).then_some(slot)
 }
 
 /// A binding has its own local, or shares the one of a temporary that only ever
 /// moved into it. The second kind has the declaration of the temporary.
 fn declares(decl: &LocalDecl<'_>, var: &VarDebugInfo<'_>, mutable: bool) -> bool {
     decl.source_info.span != var.source_info.span || decl.mutability.is_mut() == mutable
+}
+
+/// The last position of a region, where the compiler places its drops.
+fn scope_end(builder: &Builder<'_, '_>, scope: Scope) -> Span {
+    let tree = builder.tcx.region_scope_tree(builder.owner);
+    let whole = scope.span(builder.tcx, tree);
+    builder.tcx.sess.source_map().end_point(whole)
 }
 
 fn receiver(builder: &Builder<'_, '_>, id: HirId, var: &VarDebugInfo<'_>) -> Option<Receiver> {
@@ -84,20 +80,43 @@ fn receiver(builder: &Builder<'_, '_>, id: HirId, var: &VarDebugInfo<'_>) -> Opt
         return None;
     }
     let tree = tcx.region_scope_tree(builder.owner);
-    let scope = tree.var_scope(id.local_id)?;
-    let scope_end = tcx.sess.source_map().end_point(scope.span(tcx, tree));
     Some(Receiver {
-        binding: id,
+        root: id,
         mutable: mode.1.is_mut(),
-        scope_end,
+        scope_end: scope_end(builder, tree.var_scope(id.local_id)?),
     })
+}
+
+/// The arguments that a pattern takes apart have no name in the debug
+/// information. Each keeps what its pattern leaves in it until the call ends.
+fn unnamed(
+    builder: &Builder<'_, '_>,
+    source: &hir::Body<'_>,
+    body: &Body<'_>,
+) -> Vec<(Local, Receiver)> {
+    let arguments = Scope {
+        local_id: source.value.hir_id.local_id,
+        data: ScopeData::Arguments,
+    };
+    let params = body.args_iter().zip(source.params);
+    params
+        .filter(|(_, param)| !matches!(param.pat.kind, hir::PatKind::Binding(..)))
+        .map(|(slot, param)| {
+            let receiver = Receiver {
+                root: param.pat.hir_id,
+                mutable: false,
+                scope_end: scope_end(builder, arguments),
+            };
+            (slot, receiver)
+        })
+        .collect()
 }
 
 /// Join by declaration, never by spelling alone or an assumed allocation order.
 /// Both debug information and actual places must have a one-to-one mapping.
 fn slots<'tcx>(
     builder: &Builder<'_, 'tcx>,
-    owner: ty::Ty<'tcx>,
+    source: &hir::Body<'tcx>,
     body: &Body<'tcx>,
 ) -> Option<Slots> {
     let mut declarations: HashMap<_, _> = builder
@@ -111,132 +130,146 @@ fn slots<'tcx>(
     let mut slots = Slots::new();
     for var in &body.var_debug_info {
         let id = declarations.remove(&var.source_info.span)?;
-        let slot = direct_local(builder.tcx, body, var, owner)?;
+        let slot = direct_local(builder.tcx, body, var)?;
         let found = receiver(builder, id, var)?;
         let decl = body.local_decls.get(slot)?;
         if !declares(decl, var, found.mutable) || slots.insert(slot, found).is_some() {
             return None;
         }
     }
+    for (slot, found) in unnamed(builder, source, body) {
+        slots.insert(slot, found).is_none().then_some(())?;
+    }
     declarations.is_empty().then_some(slots)
 }
 
-/// A constructor call with a literal payload.
-fn constructor<'tcx>(
-    kind: &AggregateKind<'tcx>,
-    fields: &[Operand<'tcx>],
-    method: &Method<'tcx>,
-) -> Option<()> {
-    let AggregateKind::Adt(id, _, args, _, None) = kind else {
-        return None;
-    };
-    let [Operand::Constant(value)] = fields else {
-        return None;
-    };
-    let ty::Adt(adt, _) = *method.owner.kind() else {
-        return None;
-    };
-    (*id == adt.did() && args.is_empty() && value.ty() == method.field).then_some(())
+/// The variant that an aggregate builds, if it builds a value of this type.
+fn built(kind: &AggregateKind<'_>, whole: ty::Ty<'_>) -> Option<VariantIdx> {
+    match (kind, whole.kind()) {
+        (AggregateKind::Tuple, ty::Tuple(_)) | (AggregateKind::Array(_), ty::Array(..)) => {
+            Some(FIRST_VARIANT)
+        }
+        (AggregateKind::Adt(id, variant, args, _, None), ty::Adt(adt, _))
+            if *id == adt.did() && args.is_empty() =>
+        {
+            Some(*variant)
+        }
+        _ => None,
+    }
 }
 
-fn builds(kind: &AggregateKind<'_>, whole: ty::Ty<'_>) -> bool {
-    matches!((kind, whole.kind()), (AggregateKind::Tuple, ty::Tuple(_)))
-        || matches!((kind, whole.kind()),
-            (AggregateKind::Adt(id, _, args, _, None), ty::Adt(adt, _))
-                if *id == adt.did() && args.is_empty())
+/// From a local to a place inside it, through named parts only.
+fn path(place: Place<'_>) -> Option<Path> {
+    let mut path = Path::new();
+    let mut inner = place.as_ref().projection;
+    loop {
+        inner = match inner {
+            [] => return Some(path),
+            [
+                ProjectionElem::Downcast(_, variant),
+                ProjectionElem::Field(field, _),
+                rest @ ..,
+            ] => {
+                path.push(Step::Variant(*variant, *field));
+                rest
+            }
+            [ProjectionElem::Field(field, _), rest @ ..] => {
+                path.push(Step::Field(*field));
+                rest
+            }
+            _ => return None,
+        };
+    }
 }
 
 struct Reader<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
-    method: &'a Method<'tcx>,
     slots: Slots,
-    /// The places that hold an owner now, with or without a source name.
-    held: HashMap<Place<'tcx>, Value>,
+    /// What each local holds now, with or without a source name.
+    held: HashMap<Local, Held>,
     assigned: HashSet<Local>,
     events: Vec<Event>,
 }
 
 impl<'tcx> Reader<'_, 'tcx> {
-    fn part(&self, whole: Local, index: usize) -> Place<'tcx> {
-        let field = FieldIdx::from_usize(index);
-        self.tcx
-            .mk_place_field(Place::from(whole), field, self.method.owner)
-    }
-
-    /// A simple parameter is its binding. Any other owns its parts at entry.
+    /// Every parameter is full at entry, whether it has a name or a pattern.
     fn arguments(&mut self, source: &hir::Body<'_>) -> Option<()> {
         let body = self.body;
         (body.arg_count == source.params.len()).then_some(())?;
         for (arg, param) in body.args_iter().zip(source.params) {
-            let id = param.pat.hir_id;
+            let root = param.pat.hir_id;
+            (self.slots.get(&arg)?.root == root).then_some(())?;
             self.assigned.insert(arg);
             let whole = body.local_decls.get(arg)?.ty;
-            if matches!(param.pat.kind, hir::PatKind::Binding(..)) {
-                let named = self.slots.get(&arg)?.binding == id;
-                (named && whole == self.method.owner).then_some(())?;
-                self.held.insert(Place::from(arg), Value::Whole(id));
-                continue;
-            }
-            for index in 0..parts(self.tcx, whole, self.method.owner)? {
-                let value = Value::Part(id, FieldIdx::from_usize(index));
-                self.held.insert(self.part(arg, index), value);
-            }
+            self.held.insert(arg, owners::given(self.tcx, whole, root)?);
         }
         Some(())
     }
 
-    /// The source name of a place, if it has one.
-    fn holder(&self, place: Place<'tcx>) -> Option<Holder> {
-        let binding = self.slots.get(&place.local)?.binding;
-        match place.as_ref().projection {
-            [] => Some(Holder::whole(binding)),
-            [ProjectionElem::Field(field, _)] => Some(Holder::part(binding, *field)),
-            _ => None,
+    /// A value leaves its exact place once, with all of its parts. The optimizer
+    /// may spell the last move of an owner as a copy, so the place counts as
+    /// empty after either. Part of an owner is unknown.
+    fn take(&mut self, place: Place<'tcx>) -> Option<Held> {
+        let path = path(place)?;
+        let all = self.held.get_mut(&place.local)?;
+        let mut taken = Held::new();
+        for (at, value) in std::mem::take(all) {
+            match at.strip_prefix(path.as_slice()) {
+                Some(below) => taken.insert(below.to_vec(), value),
+                None => all.insert(at, value),
+            };
         }
-    }
-
-    /// A value leaves its exact place once. The optimizer may spell the last
-    /// move of an owner as a copy, so the place counts as empty after either.
-    /// Anything larger or smaller than one owner is unknown.
-    fn take(&mut self, operand: &Operand<'tcx>) -> Option<Value> {
-        self.held.remove(&operand.place()?)
+        (!taken.is_empty()).then_some(taken)
     }
 
     /// A value enters an empty place. Only a place with a source name is an event.
-    fn store(&mut self, place: Place<'tcx>, value: Value) -> Option<()> {
-        if let Some(holder) = self.holder(place) {
-            self.events.push(Event::Bind(holder, value.clone()));
+    fn store(&mut self, place: Place<'tcx>, value: Held) -> Option<()> {
+        let path = path(place)?;
+        let root = self.slots.get(&place.local).map(|slot| slot.root);
+        let all = self.held.entry(place.local).or_default();
+        let empty = !all.keys().any(|at| at.starts_with(&path));
+        for (below, value) in value {
+            let at = join(&path, &below);
+            if let Some(root) = root {
+                let path = at.clone();
+                self.events
+                    .push(Event::Bind(Holder { root, path }, value.clone()));
+            }
+            all.insert(at, value);
         }
-        self.held.insert(place, value).is_none().then_some(())
+        empty.then_some(())
     }
 
     /// One owner moves into a local, or into a field of a named one.
     fn transfer(&mut self, target: Place<'tcx>, operand: &Operand<'tcx>) -> Option<()> {
-        let direct = target.as_local().is_some() || self.holder(target).is_some();
+        let direct = target.as_local().is_some() || self.slots.contains_key(&target.local);
         let ty = target.ty(self.body, self.tcx).ty;
-        (direct && ty == self.method.owner).then_some(())?;
-        let value = self.take(operand)?;
+        (direct && owners::leaf(self.tcx, ty).is_some()).then_some(())?;
+        let value = self.take(operand.place()?)?;
         self.store(target, value)
     }
 
-    /// An owner is built in its binding, or in a temporary that it then leaves.
-    fn construct(&mut self, target: Local, span: Span) -> Option<()> {
-        self.events.push(Event::Construct(span));
-        self.store(Place::from(target), Value::Built(span))
-    }
-
-    fn group(&mut self, target: Local, fields: &[Operand<'tcx>], span: Span) -> Option<()> {
-        let mut values = Vec::new();
-        for field in fields {
-            values.push(self.take(field)?);
+    /// The parts move into their whole by position. A whole with a destructor of
+    /// its own becomes one more owner.
+    fn group(
+        &mut self,
+        whole: ty::Ty<'tcx>,
+        (variant, fields): (VariantIdx, &[Operand<'tcx>]),
+        span: Span,
+    ) -> Option<Held> {
+        let parts = owners::members(self.tcx, whole, Some(variant))?;
+        (parts.len() == fields.len()).then_some(())?;
+        let mut held = Held::new();
+        for ((step, _), field) in parts.into_iter().zip(fields) {
+            for (below, value) in self.take(field.place()?)? {
+                held.insert(join(&[step], &below), value);
+            }
         }
-        self.events.push(Event::Group(span, values.clone()));
-        for (index, value) in values.into_iter().enumerate() {
-            let part = self.part(target, index);
-            self.store(part, value)?;
+        if owners::dropped(self.tcx, whole) {
+            held.insert(Path::new(), Value::Built(span));
         }
-        Some(())
+        Some(held)
     }
 
     /// The compiler marks which owners to drop if a later step unwinds. No step
@@ -248,6 +281,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         (unnamed && flag && value.constant().is_some()).then_some(())
     }
 
+    /// An owner takes one literal, and any other value takes only its parts.
     fn aggregate(
         &mut self,
         target: Local,
@@ -255,13 +289,20 @@ impl<'tcx> Reader<'_, 'tcx> {
         span: Span,
     ) -> Option<()> {
         let ty = self.body.local_decls.get(target)?.ty;
-        if ty == self.method.owner {
-            constructor(kind, fields, self.method)?;
-            return self.construct(target, span);
-        }
-        let size = parts(self.tcx, ty, self.method.owner)?;
-        (builds(kind, ty) && size == fields.len()).then_some(())?;
-        self.group(target, fields, span)
+        let variant = built(kind, ty)?;
+        let (event, held) = if let Some(owner) = owners::leaf(self.tcx, ty) {
+            let [Operand::Constant(value)] = fields else {
+                return None;
+            };
+            (value.ty() == owner.field).then_some(())?;
+            let held = Held::from([(Path::new(), Value::Built(span))]);
+            (Event::Construct(span), held)
+        } else {
+            let held = self.group(ty, (variant, fields), span)?;
+            (Event::Group(span, held.clone()), held)
+        };
+        self.events.push(event);
+        self.store(Place::from(target), held)
     }
 
     fn assign(&mut self, statement: &Statement<'tcx>) -> Option<()> {
@@ -279,9 +320,10 @@ impl<'tcx> Reader<'_, 'tcx> {
         }
     }
 
-    /// The scope of a binding closes at its own span. Any other drop is taken
-    /// for the replacement at the target of an assignment. The source plan must
-    /// have that target, at the same step.
+    /// A root releases what it still holds at the end of its region. Any other
+    /// drop is taken for the replacement at the target of an assignment. The
+    /// source plan must have that target, at the same step. One drop of a larger
+    /// value releases its parts in the order of its glue.
     fn release(&mut self, term: &Terminator<'tcx>) -> Option<BasicBlock> {
         let TerminatorKind::Drop {
             place,
@@ -293,15 +335,21 @@ impl<'tcx> Reader<'_, 'tcx> {
         else {
             return None;
         };
-        let holder = self.holder(*place)?;
-        self.held.remove(place)?;
-        let span = term.source_info.span;
-        let ending = self.slots.get(&place.local)?.scope_end == span;
-        self.events.push(if ending && holder.field.is_none() {
-            Event::Release(holder)
-        } else {
-            Event::Replace(holder, span)
-        });
+        let slot = self.slots.get(&place.local)?;
+        let (root, span) = (slot.root, term.source_info.span);
+        let ending = slot.scope_end == span;
+        let above = path(*place)?;
+        let held: Vec<_> = self.take(*place)?.into_keys().collect();
+        let ty = place.ty(self.body, self.tcx).ty;
+        for below in glue::order(self.tcx, ty, &held)? {
+            let path = join(&above, &below);
+            let holder = Holder { root, path };
+            self.events.push(if ending {
+                Event::Release(holder)
+            } else {
+                Event::Replace(holder, span)
+            });
+        }
         Some(*target)
     }
 
@@ -310,7 +358,7 @@ impl<'tcx> Reader<'_, 'tcx> {
     fn finish(self) -> Option<Vec<Event>> {
         let complete = self.assigned.len() + 1 == self.body.local_decls.len()
             && !self.assigned.contains(&RETURN_PLACE)
-            && self.held.is_empty();
+            && self.held.values().all(Held::is_empty);
         complete.then_some(self.events)
     }
 
@@ -318,7 +366,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         let body = self.body;
         let mut seen = HashSet::new();
         let mut block = START_BLOCK;
-        // Each step must end in a whole-owner drop or the unique normal return.
+        // Each step must end in the drop of a full place or the unique normal return.
         // Optimizations or instrumentation can erase evidence. Omit the entire plan.
         loop {
             seen.insert(block).then_some(())?;
@@ -339,7 +387,6 @@ impl<'tcx> Reader<'_, 'tcx> {
 pub(super) fn observed<'tcx>(
     builder: &Builder<'_, 'tcx>,
     source: &hir::Body<'tcx>,
-    method: &Method<'tcx>,
 ) -> Option<Vec<Event>> {
     let id = builder.owner.to_def_id();
     if !builder.tcx.is_mir_available(id) {
@@ -353,8 +400,7 @@ pub(super) fn observed<'tcx>(
     let mut reader = Reader {
         tcx: builder.tcx,
         body,
-        method,
-        slots: slots(builder, method.owner, body)?,
+        slots: slots(builder, source, body)?,
         held: HashMap::new(),
         assigned: HashSet::new(),
         events: Vec::new(),
