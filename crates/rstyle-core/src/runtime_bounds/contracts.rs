@@ -5,6 +5,7 @@
 //! up and instantiates the contract's step expression with the call's argument sizes.
 //! The same files declare each operation's iteration and extent roles, so a frontend
 //! recognizes traversals by key instead of carrying its own method tables.
+mod accesses;
 mod allocation;
 mod argument_reads;
 mod call_roles;
@@ -22,6 +23,7 @@ mod representations;
 mod scalar_rules;
 mod state;
 
+pub use accesses::{ElementAccesses, Lookup, Overflow, RequiredConstants};
 pub use allocation::{Allocation, Storage};
 pub use argument_reads::ArgumentReads;
 pub(crate) use argument_reads::{ArgumentScalar, FunctionPointer, UnnamedType};
@@ -277,6 +279,10 @@ pub struct PureExpressions {
     pub interval_membership: Option<IntervalMembership>,
     /// How a built-in integer operation without an ordinary result ends.
     pub integer_outcomes: Option<IntegerOutcomes>,
+    /// How an access to one element of a sequence ends.
+    pub element_accesses: Option<ElementAccesses>,
+    /// Blocks evaluated while compiling.
+    pub required_constants: Option<RequiredConstants>,
     pub byte_reads: Option<ByteReads>,
     pub slice_metadata: Option<SliceMetadata>,
     pub layout: Option<LayoutQueries>,
@@ -314,6 +320,26 @@ pub struct PureExpressions {
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,
+}
+
+impl PureExpressions {
+    /// The accesses and the constants share the proof of what is reached with the outcomes.
+    fn validate_accesses(&self, namespace: &str) -> Result<(), String> {
+        let (accesses, constants) = (&self.element_accesses, &self.required_constants);
+        let Some(outcomes) = &self.integer_outcomes else {
+            return match (accesses, constants) {
+                (None, None) => Ok(()),
+                _ => Err("accesses and constants need the integer outcomes".into()),
+            };
+        };
+        if let Some(accesses) = accesses {
+            accesses.validate(namespace)?;
+        }
+        match constants {
+            Some(constants) => constants.validate(outcomes),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The producer links sum constructors to their variant and nominal declarations.
@@ -714,6 +740,9 @@ impl Contracts {
             && let Some(outcomes) = &profile.integer_outcomes
         {
             outcomes.validate()?;
+        }
+        if let Some(profile) = pure {
+            profile.validate_accesses(ns)?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }

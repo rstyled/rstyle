@@ -2,9 +2,11 @@
 //! A flow that lost an edge still looks like a straight line, and a tree that lost a statement
 //! still looks whole. The text between the nodes shows either loss, so the line ends at the
 //! first construct whose text holds anything the tree doesn't account for.
-use super::{Facts, IntegerOutcomes, Node, NodeKind};
+use super::{Facts, IntegerOutcomes, Node, NodeKind, Part};
 use crate::cpg::comments::CommentSyntax;
 use crate::cpg::model::{FileSpan, Origin};
+
+mod elements;
 
 /// Nesting past this ends the line.
 const NESTING: usize = 256;
@@ -18,15 +20,18 @@ pub(super) fn line<'a>(
     facts: &Facts<'_, 'a>,
     contract: &IntegerOutcomes,
     comments: &CommentSyntax,
+    part: Part<'_, 'a>,
 ) -> Vec<&'a str> {
     let mut line = Line {
         facts,
         contract,
         comments,
+        part,
         found: Vec::new(),
     };
     if line.holds_the_body() {
-        line.enter(&facts.body.function.root, NESTING);
+        let body = &facts.body.function.root;
+        line.enter(part.constant.map_or(body, |block| &block.id), NESTING);
     }
     line.found
 }
@@ -35,6 +40,7 @@ struct Line<'b, 'f, 'a> {
     facts: &'b Facts<'f, 'a>,
     contract: &'b IntegerOutcomes,
     comments: &'b CommentSyntax,
+    part: Part<'b, 'a>,
     found: Vec<&'a str>,
 }
 
@@ -75,8 +81,12 @@ impl<'a> Line<'_, '_, 'a> {
             return None;
         }
         let (first, last) = match node.kind {
-            // The initializer comes first, and the pattern is bound after it.
-            NodeKind::LocalDeclaration => (&node.children[1..], &node.children[..1]),
+            // The initializer comes first, and the pattern is bound after it. A written type
+            // between them isn't evaluated.
+            NodeKind::LocalDeclaration => {
+                let last = node.children.len() - 1;
+                (&node.children[last..], &node.children[..1])
+            }
             _ => (&node.children[..], &node.children[..0]),
         };
         for child in first {
@@ -122,7 +132,7 @@ impl<'a> Line<'_, '_, 'a> {
                 });
                 separates(first) && rest.iter().all(|gap| separates(gap))
             }
-            _ => false,
+            _ => self.accounts_for_elements(node, gaps),
         }
     }
 
@@ -130,10 +140,11 @@ impl<'a> Line<'_, '_, 'a> {
     /// without the parentheses each child is written in.
     fn written(&self, node: &Node) -> Option<Vec<String>> {
         let known = &self.contract.transparent_modifiers;
+        let constant = self.part.constant.is_some_and(|block| block.id == node.id);
         if node.synthetic
             || node.provenance.origin != Origin::Source
             || node.label.is_some()
-            || node.modifiers.iter().any(|name| !known.contains(name))
+            || (!constant && node.modifiers.iter().any(|name| !known.contains(name)))
         {
             return None;
         }

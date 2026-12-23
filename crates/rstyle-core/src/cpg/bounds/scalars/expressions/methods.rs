@@ -1,6 +1,6 @@
 //! Pure calls must resolve to specific operations, not just a matching name.
 use super::{Evaluator, Kind, Node, NodeKind, Scalar};
-use crate::cpg::model::{DefinitionKind, Dispatch, RefStatus, Scope, TargetKind};
+use crate::cpg::model::{DefinitionKind, Dispatch, Id, RefStatus, Scope, TargetKind};
 
 impl<'a> Evaluator<'_, '_, 'a> {
     pub(super) fn call(&self, node: &Node, depth: usize) -> Option<Scalar> {
@@ -28,13 +28,19 @@ impl<'a> Evaluator<'_, '_, 'a> {
         representation(number, width).map(Scalar::Int)
     }
 
-    /// Require the instantiated signature. A generic declaration alone does not
-    /// identify the element type seen by this call.
     pub(super) fn unary_method(&self, node: &Node) -> Option<(&'a str, &'a Node)> {
         let [receiver] = node.children.as_slice() else {
             return None;
         };
         let receiver = self.facts.body.node(receiver).ok()?;
+        let operation = self.library_method(node, std::slice::from_ref(&receiver.ty))?;
+        Some((operation, receiver))
+    }
+
+    /// The standard library's operation behind a method call. Require the instantiated
+    /// signature: a generic declaration alone does not identify the element type seen by
+    /// this call.
+    pub(super) fn library_method(&self, node: &Node, parameters: &[Option<Id>]) -> Option<&'a str> {
         let reference = self.facts.reference(node)?;
         let signature = reference.signature.as_ref()?;
         let (kind, definition) = self.facts.resolved(node)?;
@@ -54,12 +60,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
             || definition.kind != DefinitionKind::Method
             || definition.scope != Scope::Library
             || !definition.standard
-            || signature.parameters.as_slice() != std::slice::from_ref(&receiver.ty)
+            || signature.parameters.as_slice() != parameters
             || signature.result != node.ty
         {
             return None;
         }
-        Some((definition.operation.as_deref()?, receiver))
+        definition.operation.as_deref()
     }
 }
 

@@ -27,6 +27,7 @@ mod wide;
 use super::operations::{compare, integers, narrow};
 use super::{Facts, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::bounds::ExactValue;
+use crate::cpg::model::Type;
 use crate::runtime_bounds::Integer;
 use crate::runtime_bounds::contracts::PureExpressions;
 
@@ -77,8 +78,7 @@ pub(in crate::cpg::bounds) fn result(
 impl Evaluator<'_, '_, '_> {
     fn kind(&self, node: &Node) -> Option<Kind> {
         let ty = self.facts.ty(node)?;
-        if !self.profile.types.contains(ty.key.as_ref()?)
-            || self.facts.adjusted_of(node)
+        if self.facts.adjusted_of(node)
             || (!matches!(
                 node.kind,
                 NodeKind::Identifier | NodeKind::PatternLiteral | NodeKind::Call
@@ -89,7 +89,13 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
+        self.primitive(ty)
+    }
 
+    fn primitive(&self, ty: &Type) -> Option<Kind> {
+        if !self.profile.types.contains(ty.key.as_ref()?) {
+            return None;
+        }
         match ty.kind {
             TypeKind::Bool => Some(Kind::Bool),
             TypeKind::Char => Some(Kind::Char),

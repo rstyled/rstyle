@@ -308,3 +308,77 @@ fn each_integer_operation_is_reported_with_its_end_cause_and_reach() {
         }
     }
 }
+
+const ELEMENTS: &str = r#"
+#![allow(unconditional_panic)]
+pub fn either(n: usize) -> u8 { [1, 2][n] }
+pub fn inside() -> u8 { [1, 2][1] }
+pub fn needed() -> i32 { const { 1 + 2 } }
+pub fn outside() -> u8 { [1, 2][2] }
+pub fn none(x: u8) -> u8 { x }
+"#;
+
+#[test]
+fn each_access_and_each_constant_is_reported_with_how_it_ends() {
+    let dir = one_crate(ELEMENTS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    let expected = [
+        (
+            "either",
+            "element Index  Unknown  reached Always",
+            ["index", "unknown", "", "always", "2", ""],
+        ),
+        (
+            "inside",
+            "element Index  Completes (Element)  reached Always",
+            ["index", "completes", "element", "always", "2", "1"],
+        ),
+        (
+            "needed",
+            "constant  Completes",
+            ["", "completes", "", "", "", ""],
+        ),
+        (
+            "outside",
+            "element Index  Raises  reached Always",
+            ["index", "raises", "", "always", "2", "2"],
+        ),
+    ];
+    for paths in [captured, emitted] {
+        let text = value_report(&paths, "text");
+        let ours = |s: &&str| s.contains("  element ") || s.contains("  constant  ");
+        let mut lines: Vec<_> = text.lines().filter(ours).collect();
+        lines.sort_unstable();
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let rows = report["functions"].as_array().unwrap().iter();
+        let mut facts: Vec<_> = rows.flat_map(element_facts).collect();
+        facts.sort_by_key(|(name, ..)| *name);
+        assert_eq!((lines.len(), facts.len()), (expected.len(), expected.len()));
+        for ((line, (name, node, fact)), (own, end, answer)) in
+            lines.iter().zip(&facts).zip(&expected)
+        {
+            assert_eq!(*line, format!("{own}  {node}  {end}"));
+            assert_eq!((name, fact), (own, answer));
+        }
+    }
+}
+
+/// Each access and each constant of a report's row: its function, its node, and how it ends.
+fn element_facts(row: &Value) -> Vec<(&str, &str, [&str; 6])> {
+    let name = row["name"].as_str().unwrap();
+    let kinds = ["element_accesses", "required_constants"].into_iter();
+    let facts = kinds.filter_map(|kind| row.get(kind)?.as_object());
+    let parts = [
+        "/form",
+        "/status",
+        "/result",
+        "/reach",
+        "/sequence/length",
+        "/index/value",
+    ];
+    let ends = facts.flatten().map(|(node, fact)| {
+        let part = |at| fact.pointer(at).and_then(Value::as_str).unwrap_or("");
+        (name, node.as_str(), parts.map(part))
+    });
+    ends.collect()
+}

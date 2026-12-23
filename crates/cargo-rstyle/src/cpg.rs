@@ -189,6 +189,7 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
     exact
         .chain(checks)
         .chain(outcome_lines(record))
+        .chain(access_lines(record))
         .chain(reads)
         .chain(pair)
         .chain(storage)
@@ -206,6 +207,22 @@ fn outcome_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// How each access to an element ends, and each block evaluated while compiling.
+fn access_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    let accesses = record.element_accesses.iter().map(move |(node, fact)| {
+        let gives = fact.result.map_or(String::new(), |r| format!(" ({r:?})"));
+        format!(
+            "{name}  {node}  element {:?}  {:?}{gives}  reached {:?}",
+            fact.form, fact.status, fact.reach
+        )
+    });
+    let constants = record.required_constants.iter();
+    let constants =
+        constants.map(move |(node, fact)| format!("{name}  {node}  constant  {:?}", fact.status));
+    accesses.chain(constants)
+}
+
 fn value_row(record: &Record) -> serde_json::Value {
     let mut row = json!({
         "compilation": record.compilation, "function": record.function,
@@ -213,6 +230,8 @@ fn value_row(record: &Record) -> serde_json::Value {
     });
     let checks = &record.representations;
     let outcomes = &record.integer_outcomes;
+    let accesses = &record.element_accesses;
+    let constants = &record.required_constants;
     let storage = &record.storage;
     let optional = [
         (
@@ -222,6 +241,14 @@ fn value_row(record: &Record) -> serde_json::Value {
         (
             "integer_outcomes",
             (!outcomes.is_empty()).then(|| json!(outcomes)),
+        ),
+        (
+            "element_accesses",
+            (!accesses.is_empty()).then(|| json!(accesses)),
+        ),
+        (
+            "required_constants",
+            (!constants.is_empty()).then(|| json!(constants)),
         ),
         (
             "argument_reads",

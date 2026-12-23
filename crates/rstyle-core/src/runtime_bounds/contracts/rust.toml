@@ -289,6 +289,23 @@ le = "<="
 gt = ">"
 ge = ">="
 
+# `a[i]` on an array or a slice compares `i` with the length in every build and panics when it
+# isn't less. `get` compares the same and gives `None` instead.
+[pure_expressions.element_accesses]
+checked_index = true
+index = "rust:usize"
+view = "rust:slice"
+borrow = "&"
+
+[pure_expressions.element_accesses.lookups]
+"rust:slice.get" = { written = "get", result = "rust:Option" }
+
+# A `const { … }` block is evaluated while compiling, if it's evaluated at all. An operation in
+# it that would panic is an error then, and overflow is checked whatever the flags are.
+[pure_expressions.required_constants]
+modifiers = ["const"]
+overflow = "checked"
+
 [pure_expressions.constructors]
 identity = "rust:compiler-identity"
 nominal = "enum"

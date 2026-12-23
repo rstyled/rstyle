@@ -97,7 +97,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         Some(())
     }
 
-    fn binding_symbol(&self, sites: &[&Node]) -> Option<&'a Symbol> {
+    pub(super) fn binding_symbol(&self, sites: &[&Node]) -> Option<&'a Symbol> {
         let (pattern, alternatives) = sites.split_first()?;
         if !self.profile.local_bindings
             || self.locals.len() >= MAX_LOCALS

@@ -1,6 +1,6 @@
 use super::super::tests::{STEPS, contract, edge, flows, laid_out, placed, sequence, surveyed};
 use super::super::{Reach, Setting, Status, outcomes};
-use super::{Facts, line};
+use super::{Facts, Part, line};
 use crate::cpg::bounds::scalars::expressions::tests::expression;
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::comments::CommentSyntax;
@@ -483,7 +483,13 @@ fn a_root_that_names_no_node_ends_the_line() {
                 body: &body,
                 ..*facts
             };
-            let line = line(&facts, &contract(), CommentSyntax::of("rust"));
+            let comments = CommentSyntax::of("rust");
+            let setting = Setting {
+                overflow: "checked",
+                whole: true,
+                comments,
+            };
+            let line = line(&facts, &contract(), comments, Part::body(setting));
             line.into_iter().map(String::from).collect::<Vec<_>>()
         };
         assert_eq!(ordered(facts.body.function), PATH);

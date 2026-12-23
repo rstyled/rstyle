@@ -112,6 +112,13 @@ pub struct Record {
     /// How each built-in integer operation ends if it's evaluated, and whether it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub integer_outcomes: BTreeMap<String, super::bounds::Outcome>,
+    /// The same for each access to one element of a sequence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub element_accesses: BTreeMap<String, super::bounds::Access>,
+    /// How each block evaluated while compiling ends if a program needs it. What's in one is
+    /// only here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required_constants: BTreeMap<String, super::bounds::Constant>,
     /// Ordered argument checks for a single direct invocation. No execution is implied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_reads: Option<Box<[super::argument_reads::Read]>>,
@@ -344,10 +351,13 @@ fn with_values(
         whole: super::flow::whole(&document.coverage, function),
         comments: super::comments::CommentSyntax::of(&document.producer.namespace),
     };
+    let elements = super::bounds::elements(&facts, setting);
     Record {
         exact_values: Some(super::bounds::exact_values(&facts, arithmetic)),
         representations: super::bounds::representations(&facts),
         integer_outcomes: super::bounds::outcomes(&facts, setting),
+        element_accesses: elements.accesses,
+        required_constants: elements.constants,
         ..record
     }
 }
@@ -504,6 +514,13 @@ fn flow_of(
     })
 }
 
+fn take_graph(measured: &mut Measured) -> Option<Pdg> {
+    match measured {
+        Measured::Known(facts) | Measured::Body(facts) => facts.pdg.take(),
+        _ => None,
+    }
+}
+
 fn record(
     function: &Function,
     (identity, compilation): (String, String),
@@ -518,10 +535,7 @@ fn record(
     let at = located(function);
     let source = sources.between(at, at)?;
     let mut measured = measure(function, facts, sources)?;
-    let graph = match &mut measured {
-        Measured::Known(facts) | Measured::Body(facts) => facts.pdg.take(),
-        _ => None,
-    };
+    let graph = take_graph(&mut measured);
     let failures = flow
         .as_ref()
         .and_then(|flow| super::failures::of(function, flow, tables));
@@ -545,6 +559,8 @@ fn record(
         exact_values: None,
         representations: BTreeMap::new(),
         integer_outcomes: BTreeMap::new(),
+        element_accesses: BTreeMap::new(),
+        required_constants: BTreeMap::new(),
         argument_reads: None,
         argument_type_pair: None,
         storage: Vec::new(),

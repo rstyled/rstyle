@@ -170,7 +170,7 @@ impl ArgumentReads {
     }
 }
 
-fn qualified(namespace: &str, key: &str) -> bool {
+pub(super) fn qualified(namespace: &str, key: &str) -> bool {
     key.split_once(':')
         .is_some_and(|(prefix, name)| prefix == namespace && !name.trim().is_empty())
 }

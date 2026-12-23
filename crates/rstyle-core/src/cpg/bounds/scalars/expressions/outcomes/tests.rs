@@ -5,13 +5,15 @@ use crate::cpg::model::Document;
 use crate::runtime_bounds::contracts::PureExpressions;
 use serde_json::{Value, json};
 
+mod body;
 mod layout;
 mod limits;
+pub(super) use body::{Body, from_borrow, from_list, from_view};
 pub(super) use layout::{laid_out, placed};
 
 pub(super) type Found = BTreeMap<String, Outcome>;
 
-fn roles() -> PureExpressions {
+pub(super) fn roles() -> PureExpressions {
     let mut roles = profile();
     let more = ["sub", "mul", "bit_and", "gt"].map(String::from);
     roles.operators.extend(more);
@@ -74,7 +76,9 @@ pub(super) fn surveyed(
             locals: Default::default(),
             parameters: Default::default(),
         };
-        found = Survey::new(eval, contract, setting).collect();
+        let mut survey = Survey::new(eval, contract, Part::body(setting), setting);
+        survey.follow();
+        found = survey.outcomes();
     });
     found
 }

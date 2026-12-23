@@ -1,6 +1,8 @@
 use super::*;
 use crate::cpg::layout::{self, Parsed};
-use crate::runtime_bounds::contracts::{IntegerOutcomes, PureExpressions};
+use crate::runtime_bounds::contracts::{
+    ElementAccesses, IntegerOutcomes, Overflow, PureExpressions, RequiredConstants,
+};
 use serde_json::Value;
 
 const ALL: Demand = Demand {
@@ -1057,15 +1059,9 @@ fn a_run_that_kept_no_document_does_not_answer_for_values() {
     refused_values(store.path(), &facts.finish().unwrap().manifest);
 }
 
-#[test]
-fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
-    let mut doc = document(&example());
-    doc.producer.name = "rstyle-driver".into();
-    let unit = doc.unit.as_ref().unwrap();
-    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
-    let profiles = contracts.profiles(&unit.language.name, &doc.producer);
-    let rules = profiles.pure_expressions.unwrap().clone();
-    let mut edited = vec![rules; 8];
+/// The value rules as they are, then a copy for each single change to one of them.
+fn changed_value_rules(rules: &PureExpressions) -> Vec<PureExpressions> {
+    let mut edited = vec![rules.clone(); 14];
     assert!(edited[1].interval_membership.take().is_some());
     assert!(edited[2].argument_reads.take().is_some());
     assert!(edited[3].integer_outcomes.take().is_some());
@@ -1081,6 +1077,29 @@ fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
     outcomes(&mut edited[7], |rules| {
         rules.in_order.insert("and".into(), "&&".into());
     });
+    assert!(edited[8].element_accesses.take().is_some());
+    assert!(edited[9].required_constants.take().is_some());
+    let accesses = |rules: &mut PureExpressions, edit: fn(&mut ElementAccesses)| {
+        edit(rules.element_accesses.as_mut().unwrap());
+    };
+    accesses(&mut edited[10], |rules| rules.checked_index = false);
+    accesses(&mut edited[11], |rules| rules.lookups.clear());
+    let constants = |rules: &mut PureExpressions, edit: fn(&mut RequiredConstants)| {
+        edit(rules.required_constants.as_mut().unwrap());
+    };
+    constants(&mut edited[12], |rules| rules.overflow = Overflow::Wrapping);
+    constants(&mut edited[13], |rules| rules.modifiers.clear());
+    edited
+}
+
+#[test]
+fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles(&unit.language.name, &doc.producer);
+    let edited = changed_value_rules(profiles.pure_expressions.unwrap());
     let keys = |demand: Demand| -> Vec<_> {
         let edited = edited.iter().map(|rules| {
             let selected = Profiles {
@@ -1112,13 +1131,14 @@ fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
 }
 
 /// Each supported set of value queries before this one, as its scope named it.
-const EARLIER_VALUES: [&str; 6] = [
+const EARLIER_VALUES: [&str; 7] = [
     "",
     " interval-membership=1",
     " argument-type-pair=1",
     " argument-type-pair=1 interval-membership=1",
     " argument-type-pair=1 interval-membership=1 integer-outcomes=1",
     " argument-type-pair=1 interval-membership=1 storage=1",
+    " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
 ];
 
 #[test]

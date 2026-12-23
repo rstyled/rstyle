@@ -72,7 +72,9 @@ impl Writer<'_> {
         let (before, between, after) = around(node, id);
         self.text += &before;
         for (at, child) in children.iter().enumerate() {
-            if at > 0 {
+            if at == 1 && node["kind"] == "local_declaration" && children.len() == 3 {
+                self.text += ": ";
+            } else if at > 0 {
                 self.text += &between;
             }
             self.write(child);
@@ -101,6 +103,11 @@ fn around(node: &Value, id: &str) -> (String, String, String) {
         "local_declaration" => ("local ", " = ", ";"),
         "return" => ("leave ", "", ""),
         "cast" => ("", "", " to number"),
+        "array" => ("[", ", ", "]"),
+        "index_access" => ("", "[", "]"),
+        "reference" => ("&", "", ""),
+        "type_annotation" => ("[number]", "", ""),
+        "call" if node["children"].as_array().unwrap().len() == 2 => ("", ".find(", ")"),
         "operator" => {
             let name = node["operator"].as_str().unwrap();
             let token = contract().in_order.get(name).cloned();

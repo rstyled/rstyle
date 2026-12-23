@@ -42,15 +42,17 @@ impl IntegerOutcomes {
                 "{cause:?} both follows and ignores the unit's mode"
             ));
         }
-        let written = |token: &str| {
-            let blank = |c: char| c.is_alphanumeric() || c.is_whitespace();
-            !token.is_empty() && !token.contains(blank)
-        };
-        if let Some((name, token)) = self.in_order.iter().find(|(_, token)| !written(token)) {
+        if let Some((name, token)) = self.in_order.iter().find(|(_, text)| !token(text)) {
             return Err(format!("{name} is written as {token:?}, which is no token"));
         }
         Ok(())
     }
+}
+
+/// Whether `text` can be a token between operands.
+pub(super) fn token(text: &str) -> bool {
+    let blank = |c: char| c.is_alphanumeric() || c.is_whitespace();
+    !text.is_empty() && !text.contains(blank)
 }
 
 #[cfg(test)]

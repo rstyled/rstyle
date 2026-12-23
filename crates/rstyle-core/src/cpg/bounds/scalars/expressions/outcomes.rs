@@ -5,12 +5,18 @@ use super::{Evaluator, Facts, Kind, Node, NodeKind, Scalar, narrow};
 use crate::cpg::comments::CommentSyntax;
 use crate::cpg::model::{CfgEdge, Function};
 use crate::runtime_bounds::Integer;
-use crate::runtime_bounds::contracts::{Cause, IntegerOutcomes};
+use crate::runtime_bounds::contracts::{Cause, ElementAccesses, IntegerOutcomes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod accesses;
 mod arithmetic;
+mod constants;
 mod order;
+mod sequences;
+
+pub use accesses::Access;
+pub use constants::{Constant, elements};
 
 const DEPTH: usize = 32;
 
@@ -99,26 +105,59 @@ pub struct Setting<'s> {
 
 /// Keyed by operation.
 pub fn outcomes(facts: &Facts<'_, '_>, setting: Setting<'_>) -> BTreeMap<String, Outcome> {
-    let Some(profile) = facts.tables.pure_expressions() else {
+    let Some((eval, contract)) = rules(facts) else {
         return BTreeMap::new();
     };
-    let Some(contract) = &profile.integer_outcomes else {
-        return BTreeMap::new();
-    };
+    let mut survey = Survey::new(eval, contract, Part::body(setting), setting);
+    survey.follow();
+    survey.outcomes()
+}
+
+/// An evaluator with no locals bound, and the language's contract if it has one.
+fn rules<'b, 'f, 'a>(
+    facts: &'b Facts<'f, 'a>,
+) -> Option<(Evaluator<'b, 'f, 'a>, &'b IntegerOutcomes)> {
+    let profile = facts.tables.pure_expressions()?;
+    let contract = profile.integer_outcomes.as_ref()?;
     let eval = Evaluator {
         facts,
         profile,
         locals: Default::default(),
         parameters: Default::default(),
     };
-    Survey::new(eval, contract, setting).collect()
+    Some((eval, contract))
+}
+
+/// What a survey is of.
+#[derive(Clone, Copy)]
+struct Part<'b, 'a> {
+    /// The rules for accesses to elements, in a survey that follows those too.
+    elements: Option<&'b ElementAccesses>,
+    /// A block evaluated while compiling. Otherwise the survey is of the body, outside those.
+    constant: Option<&'a Node>,
+    mode: Mode,
+    /// What decides the mode.
+    policy: Policy,
+}
+
+impl Part<'_, '_> {
+    fn body(setting: Setting<'_>) -> Self {
+        Self {
+            elements: None,
+            constant: None,
+            mode: mode(setting.overflow),
+            policy: Policy::UnitMode,
+        }
+    }
 }
 
 /// The operations every run evaluates, in order, with the locals they leave bound.
 struct Survey<'b, 'f, 'a> {
     eval: Evaluator<'b, 'f, 'a>,
     contract: &'b IntegerOutcomes,
-    mode: Mode,
+    part: Part<'b, 'a>,
+    /// The lengths of the views that locals hold, by the pattern that binds each.
+    views: BTreeMap<&'a str, u64>,
     /// Nodes that run elsewhere, such as while compiling, or later than their turn.
     apart: BTreeSet<&'a str>,
     /// What the tree and the text say is evaluated first, in order.
@@ -134,18 +173,20 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
     fn new(
         eval: Evaluator<'b, 'f, 'a>,
         contract: &'b IntegerOutcomes,
+        part: Part<'b, 'a>,
         setting: Setting<'_>,
     ) -> Self {
-        let apart = apart(eval.facts, contract);
+        let apart = apart(eval.facts, contract, part.constant);
         let line = if setting.whole {
-            order::line(eval.facts, contract, setting.comments)
+            order::line(eval.facts, contract, setting.comments, part)
         } else {
             Vec::new()
         };
         Self {
             eval,
             contract,
-            mode: mode(setting.overflow),
+            part,
+            views: BTreeMap::new(),
             apart,
             line,
             forced: BTreeSet::new(),
@@ -153,8 +194,7 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
         }
     }
 
-    fn collect(mut self) -> BTreeMap<String, Outcome> {
-        self.follow();
+    fn outcomes(&self) -> BTreeMap<String, Outcome> {
         let nodes = self.eval.facts.body.function.nodes.iter();
         nodes
             .filter_map(|node| Some((node.id.clone(), self.outcome(node)?)))
@@ -184,12 +224,17 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
     /// holds wherever its local is read.
     fn walk(&mut self, flow: &Flow<'a>) -> BTreeMap<&'a str, usize> {
         let mut path = BTreeMap::new();
-        let mut at = self.eval.facts.body.function.cfg.entry.as_str();
-        while let Some(id) = flow.only_way(at) {
+        let entry = &self.eval.facts.body.function.cfg.entry;
+        let mut next = match self.part.constant {
+            // A constant doesn't wait for what the body does before it.
+            Some(_) => self.line.first().copied(),
+            None => flow.only_way(entry),
+        };
+        while let Some(id) = next {
             let Ok(node) = self.eval.facts.body.node(id) else {
                 break;
             };
-            if self.apart.contains(id) || path.contains_key(id) || !in_turn(node, &path) {
+            if self.apart.contains(id) || path.contains_key(id) || !self.in_turn(node, &path) {
                 break;
             }
             path.insert(id, path.len());
@@ -197,29 +242,50 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
             if !matches!(self.completion(node), Status::Completes | Status::Wraps) {
                 break;
             }
-            at = id;
+            next = flow.only_way(id);
         }
         path
     }
 
+    /// Whether the flow has already evaluated what the tree says a node needs. If it hasn't,
+    /// the flow is missing something that comes first.
+    fn in_turn(&self, node: &Node, seen: &BTreeMap<&str, usize>) -> bool {
+        let needed = match node.kind {
+            // The initializer comes last, and the pattern is bound after it.
+            NodeKind::LocalDeclaration => node.children.get(1..).unwrap_or_default(),
+            _ => &node.children,
+        };
+        let body = self.eval.facts.body;
+        let written = |id: &str| body.node(id).is_ok_and(sequences::written_type);
+        needed.iter().all(|id| {
+            seen.contains_key(id.as_str()) || (self.part.elements.is_some() && written(id))
+        })
+    }
+
     fn raises(&self, id: &str) -> bool {
         let node = self.eval.facts.body.node(id).ok();
-        node.and_then(|node| self.outcome(node))
-            .is_some_and(|outcome| outcome.status == Status::Raises)
+        node.and_then(|node| self.ending(node)) == Some(Status::Raises)
+    }
+
+    /// How a node that might raise ends if it's evaluated.
+    fn ending(&self, node: &Node) -> Option<Status> {
+        let integer = self.outcome(node).map(|outcome| outcome.status);
+        integer.or_else(|| Some(self.access(node)?.status))
     }
 
     /// Whether a node on the way ends. Values here are primitive, so leaving a scope runs
     /// nothing.
     fn completion(&mut self, node: &'a Node) -> Status {
-        if let Some(outcome) = self.outcome(node) {
-            return outcome.status;
+        if let Some(status) = self.ending(node) {
+            return status;
+        }
+        if self.holds(node) {
+            return Status::Completes;
         }
         let primitive = self.eval.kind(node).is_some();
         let ends = match node.kind {
-            NodeKind::Literal
-            | NodeKind::Identifier
-            | NodeKind::PatternBinding
-            | NodeKind::PatternWildcard => primitive,
+            NodeKind::Literal | NodeKind::PatternBinding | NodeKind::PatternWildcard => primitive,
+            NodeKind::Identifier => primitive && self.settled(node),
             NodeKind::Cast => primitive && self.primitive_operands(node),
             NodeKind::Operator => {
                 primitive
@@ -239,6 +305,14 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
         } else {
             Status::Unknown
         }
+    }
+
+    /// Reading a named constant evaluates it, so a constant that reads one whose value isn't
+    /// known might not complete. A body reads it only once compiling has given it a value.
+    fn settled(&self, node: &Node) -> bool {
+        self.part.constant.is_none()
+            || self.eval.facts.local(node).is_some()
+            || self.eval.value(node, DEPTH).is_some()
     }
 
     fn primitive_operands(&self, node: &Node) -> bool {
@@ -367,8 +441,8 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
             Cause::DistanceOutOfRange => self.contract.masked_distance,
             Cause::ZeroDivisor | Cause::QuotientOutOfRange => false,
         };
-        let policy = Some(Policy::UnitMode);
-        match self.mode {
+        let policy = Some(self.part.policy);
+        match self.part.mode {
             Mode::Checked => (Status::Raises, Some(cause), policy, None),
             Mode::Wrapping if defined => {
                 let result = wrapped.map(|n| n.to_string());
@@ -377,17 +451,6 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
             Mode::Wrapping | Mode::Unknown => (Status::Unknown, Some(cause), policy, None),
         }
     }
-}
-
-/// Whether the flow has already evaluated what the tree says a node needs. If it hasn't,
-/// the flow is missing something that comes first.
-fn in_turn(node: &Node, seen: &BTreeMap<&str, usize>) -> bool {
-    let needed = match node.kind {
-        // The initializer comes last, and the pattern is bound after it.
-        NodeKind::LocalDeclaration => node.children.get(1..).unwrap_or_default(),
-        _ => &node.children,
-    };
-    needed.iter().all(|id| seen.contains_key(id.as_str()))
 }
 
 /// A literal the evaluator's signed values can't hold.
@@ -445,20 +508,37 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// What a block with an unlisted modifier holds.
-fn apart<'a>(facts: &Facts<'_, 'a>, contract: &IntegerOutcomes) -> BTreeSet<&'a str> {
-    let mut found = BTreeSet::new();
-    let mut waiting: Vec<&'a Node> = facts
-        .body
-        .function
-        .nodes
+/// What a block with an unlisted modifier holds. Around a constant, everything else too.
+fn apart<'a>(
+    facts: &Facts<'_, 'a>,
+    contract: &IntegerOutcomes,
+    constant: Option<&'a Node>,
+) -> BTreeSet<&'a str> {
+    let nodes = &facts.body.function.nodes;
+    let part = constant.map(|block| below(facts, vec![block]));
+    let blocks = nodes
         .iter()
         .filter(|node| matches!(node.kind, NodeKind::Block | NodeKind::Closure))
         .filter(|node| {
             let known = &contract.transparent_modifiers;
             node.modifiers.iter().any(|name| !known.contains(name))
         })
-        .collect();
+        .filter(|node| constant.is_none_or(|block| block.id != node.id))
+        .filter(|node| {
+            part.as_ref()
+                .is_none_or(|part| part.contains(node.id.as_str()))
+        });
+    let mut found = below(facts, blocks.collect());
+    if let Some(part) = part {
+        let ids = nodes.iter().map(|node| node.id.as_str());
+        found.extend(ids.filter(|id| !part.contains(id)));
+    }
+    found
+}
+
+/// These nodes and everything they hold.
+fn below<'a>(facts: &Facts<'_, 'a>, mut waiting: Vec<&'a Node>) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::new();
     while let Some(node) = waiting.pop() {
         if found.insert(node.id.as_str()) {
             let children = node.children.iter();

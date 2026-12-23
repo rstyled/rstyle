@@ -142,6 +142,7 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     if values {
         asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
         asked.push_str(" interval-membership=1 storage=1 integer-outcomes=1");
+        asked.push_str(" element-accesses=1 required-constants=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -1025,6 +1026,8 @@ fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
             &rules.interval_membership,
             &rules.argument_reads,
             &rules.integer_outcomes,
+            &rules.element_accesses,
+            &rules.required_constants,
         );
         serde_json::to_vec(&rules).expect("value rules serialize")
     });
