@@ -23,6 +23,14 @@ producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 extension = "rust:node-observations"
 writes = "resource_writes"
 
+# `UnsafeCell` is the one type whose own bytes may change behind a shared reference.
+# `Atomic` holds one, in a private field a graph does not record. A library record that is
+# neither recorded nor listed stays unknown.
+[storage]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+shared_write = ["rust:unsafe_cell", "rust:Atomic"]
+section = "rust:link-section"
+
 # A typed expression block yields its tail. Primitive operators have no
 # dispatch reference. Literal values have already been decoded by rustc.
 [pure_expressions]

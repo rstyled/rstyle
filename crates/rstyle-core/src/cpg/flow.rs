@@ -937,14 +937,14 @@ fn each_reached<'f>(
 }
 
 /// The status a document or the function itself declares of a coverage entry.
-fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
+pub(super) fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
     function
         .and_then(|declarations| declarations.get(name))
         .or_else(|| document.get(name))
         .map(|capability| capability.status)
 }
 
-fn usable(status: Option<Status>) -> bool {
+pub(super) fn usable(status: Option<Status>) -> bool {
     matches!(status, Some(Status::Supported | Status::Approximated))
 }
 
@@ -998,10 +998,13 @@ fn written_in_part<'f>(function: &'f Function, flow: &Flow<'f>) -> BTreeSet<&'f 
 }
 
 /// A coverage table and the function's own override of it.
-type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
+pub(super) type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
 
 /// The layers and capabilities a function is covered by.
-fn entries<'c>(coverage: &'c Coverage, function: &'c Function) -> (Entries<'c>, Entries<'c>) {
+pub(super) fn entries<'c>(
+    coverage: &'c Coverage,
+    function: &'c Function,
+) -> (Entries<'c>, Entries<'c>) {
     let own = function.coverage.as_ref();
     let layers = (&coverage.layers, own.and_then(|own| own.layers.as_ref()));
     let capabilities = (

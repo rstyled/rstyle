@@ -27,6 +27,7 @@ pub mod records;
 mod run;
 mod shapes;
 pub mod source;
+pub mod storage;
 pub mod store;
 mod stream;
 pub mod transport;

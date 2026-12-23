@@ -106,6 +106,7 @@ struct File {
     pure_expressions: Option<PureExpressions>,
     flow: Option<FlowProfile>,
     resources: Option<ResourceProfile>,
+    storage: Option<crate::cpg::storage::Profile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -518,6 +519,7 @@ pub(crate) struct Profiles<'a> {
     pub pure_expressions: Option<&'a PureExpressions>,
     pub flow: Option<&'a FlowProfile>,
     pub resources: Option<&'a ResourceProfile>,
+    pub storage: Option<&'a crate::cpg::storage::Profile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -528,6 +530,7 @@ pub struct Contracts {
     pure_expressions: BTreeMap<String, PureExpressions>,
     flow: BTreeMap<String, FlowProfile>,
     resources: BTreeMap<String, ResourceProfile>,
+    storage: BTreeMap<String, crate::cpg::storage::Profile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -600,6 +603,10 @@ impl Contracts {
         self.resources.get(namespace)
     }
 
+    pub(crate) fn storage(&self, namespace: &str) -> Option<&crate::cpg::storage::Profile> {
+        self.storage.get(namespace)
+    }
+
     /// Select the same optional analyses for computation and cache invalidation.
     pub(crate) fn profiles(
         &self,
@@ -619,6 +626,9 @@ impl Contracts {
             flow: self.flow(language).filter(|p| p.producer.accepts(producer)),
             resources: self
                 .resources(language)
+                .filter(|p| p.producer.accepts(producer)),
+            storage: self
+                .storage(language)
                 .filter(|p| p.producer.accepts(producer)),
         }
     }
@@ -668,6 +678,12 @@ impl Contracts {
         let ns = file.namespace.as_str();
         declare_profile(&mut self.scalar, (ns, "scalar"), file.scalar.as_ref())?;
         declare_profile(&mut self.flow, (ns, "flow"), file.flow.as_ref())?;
+        declare_profile(&mut self.storage, (ns, "storage"), file.storage.as_ref())
+    }
+
+    /// The rules for pure expressions, once each one fits the others.
+    fn extend_expressions(&mut self, file: &File) -> Result<(), String> {
+        let ns = file.namespace.as_str();
         let role = (ns, "pure_expressions");
         let pure = file.pure_expressions.as_ref();
         if let Some(profile) = pure
@@ -695,6 +711,7 @@ impl Contracts {
 
     fn extend_operations(&mut self, file: &File) -> Result<(), String> {
         self.extend_profiles(file)?;
+        self.extend_expressions(file)?;
         let namespace = file.namespace.as_str();
         let steps = file.contract.iter().map(|entry| {
             let contract = Contract {

@@ -140,7 +140,8 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     } = demand;
     let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
     if values {
-        asked.push_str(" values=true argument-reads=1 argument-type-pair=1 interval-membership=1");
+        asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
+        asked.push_str(" interval-membership=1 storage=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -978,9 +979,8 @@ impl Hashing {
                 .expect("declaration values serialize");
         }
         let queries = pure.filter(|_| demand.values);
-        if let Some(rules) = queries {
-            self.write(&(&rules.interval_membership, &rules.argument_reads))
-                .expect("value rules serialize");
+        if demand.values {
+            self.0.update(value_rules(profiles));
         }
         let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
         if invokes
@@ -1016,6 +1016,18 @@ impl Write for Hashing {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// The rules that only queries for values read, in the bytes that a shared key takes in.
+fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
+    let values = profiles.pure_expressions.map(|rules| {
+        serde_json::to_vec(&(&rules.interval_membership, &rules.argument_reads))
+            .expect("value rules serialize")
+    });
+    let storage = profiles.storage.map(|rules| {
+        serde_json::to_vec(&(&rules.shared_write, &rules.section)).expect("storage rules serialize")
+    });
+    [values, storage].into_iter().flatten().flatten().collect()
 }
 
 /// What every function of a document reads of the document beyond its tables and functions:

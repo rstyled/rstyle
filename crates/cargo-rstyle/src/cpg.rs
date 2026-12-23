@@ -179,7 +179,14 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
             p.call, p.operand, p.body, p.request_site, p.compatibility
         )
     });
-    exact.chain(checks).chain(reads).chain(pair)
+    let storage = record.storage.iter().map(move |s| {
+        let section = s.section.as_deref().unwrap_or("-");
+        format!(
+            "{name}  {}  storage {:?}  section {section}",
+            s.identity, s.need
+        )
+    });
+    exact.chain(checks).chain(reads).chain(pair).chain(storage)
 }
 
 fn value_row(record: &Record) -> serde_json::Value {
@@ -187,14 +194,27 @@ fn value_row(record: &Record) -> serde_json::Value {
         "compilation": record.compilation, "function": record.function,
         "root": record.root, "name": record.name, "known": record.exact_values,
     });
-    if !record.representations.is_empty() {
-        row["representations"] = json!(record.representations);
-    }
-    if let Some(reads) = &record.argument_reads {
-        row["argument_reads"] = json!(reads);
-    }
-    if let Some(pair) = &record.argument_type_pair {
-        row["argument_type_pair"] = json!(pair);
+    let checks = &record.representations;
+    let storage = &record.storage;
+    let optional = [
+        (
+            "representations",
+            (!checks.is_empty()).then(|| json!(checks)),
+        ),
+        (
+            "argument_reads",
+            record.argument_reads.as_ref().map(|reads| json!(reads)),
+        ),
+        (
+            "argument_type_pair",
+            record.argument_type_pair.as_ref().map(|pair| json!(pair)),
+        ),
+        ("storage", (!storage.is_empty()).then(|| json!(storage))),
+    ];
+    for (name, value) in optional {
+        if let Some(value) = value {
+            row[name] = value;
+        }
     }
     row
 }

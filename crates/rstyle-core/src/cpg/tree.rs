@@ -23,6 +23,7 @@ pub struct Tables<'a> {
     resource_profile: Option<&'a ResourceProfile>,
     scalar_profile: Option<&'a ScalarProfile>,
     pure_expressions: Option<&'a PureExpressions>,
+    storage_profile: Option<&'a super::storage::Profile>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
@@ -50,6 +51,7 @@ impl<'a> Tables<'a> {
                 pure_expressions: contracts.pure_expressions(&unit.language.name),
                 flow: contracts.flow(&unit.language.name),
                 resources: contracts.resources(&unit.language.name),
+                storage: contracts.storage(&unit.language.name),
             },
         )
     }
@@ -83,6 +85,7 @@ impl<'a> Tables<'a> {
             resource_profile: profiles.resources,
             scalar_profile: profiles.scalar,
             pure_expressions: profiles.pure_expressions,
+            storage_profile: profiles.storage,
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -107,6 +110,10 @@ impl<'a> Tables<'a> {
 
     pub(crate) fn pure_expressions(&self) -> Option<&'a PureExpressions> {
         self.pure_expressions
+    }
+
+    pub(crate) fn storage_profile(&self) -> Option<&'a super::storage::Profile> {
+        self.storage_profile
     }
 
     /// Only an unambiguous declaration fact can supply a constant at its uses.

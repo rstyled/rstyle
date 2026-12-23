@@ -1090,8 +1090,46 @@ fn a_changed_interval_or_argument_rule_changes_only_the_keys_of_values_queries()
 }
 
 #[test]
+fn a_changed_storage_rule_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    doc.producer.version = "0.1.0".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles("rust", &doc.producer);
+    let rules = profiles.storage.unwrap().clone();
+    let mut edited = [rules.clone(), rules.clone(), rules];
+    assert!(edited[1].shared_write.pop().is_some());
+    edited[2].section.push('x');
+    let keys = |demand: Demand| {
+        edited.each_ref().map(|rules| {
+            let selected = Profiles {
+                storage: Some(rules),
+                ..Default::default()
+            };
+            let mut hashing = Hashing::default();
+            hashing.analyses(unit, &selected, demand);
+            hex(&hashing.0.finalize())
+        })
+    };
+    let [all, fewer_types, other_section] = keys(values_only());
+    assert_ne!(all, fewer_types);
+    assert_ne!(all, other_section);
+    assert_ne!(fewer_types, other_section);
+    let bounds = keys(Demand {
+        bounds: true,
+        ..Default::default()
+    });
+    assert!(bounds.iter().all(|key| *key == bounds[0]));
+}
+
+#[test]
 fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
-    for old in ["", " interval-membership=1"] {
+    for old in [
+        "",
+        " interval-membership=1",
+        " argument-type-pair=1 interval-membership=1",
+    ] {
         upgraded_once(old);
     }
 }

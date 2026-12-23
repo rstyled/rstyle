@@ -165,3 +165,85 @@ fn check_calls(docs: &[Value], reports: &[&Value], lines: &[&str]) {
         }
     }
 }
+
+const STATICS: &str = r#"
+use core::sync::atomic::AtomicU8;
+static PLAIN: u8 = 1;
+static SLOT: AtomicU8 = AtomicU8::new(2);
+static mut OPEN: u8 = 3;
+pub fn plain() -> u8 { PLAIN }
+pub fn slot() -> &'static AtomicU8 { &SLOT }
+pub unsafe fn open() -> u8 { unsafe { OPEN } }
+pub fn none() -> u8 { 5 }
+"#;
+
+#[test]
+fn each_static_of_a_body_is_reported_with_its_need_and_section() {
+    let dir = one_crate(STATICS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    let atomic = serde_json::json!({"shared": {"path": [], "key": "rust:Atomic"}});
+    let expected = [
+        (
+            "open",
+            "OPEN",
+            "Write(Declared)",
+            serde_json::json!({"needs": "write", "because": "declared"}),
+        ),
+        (
+            "plain",
+            "PLAIN",
+            "None",
+            serde_json::json!({"needs": "none"}),
+        ),
+        (
+            "slot",
+            "SLOT",
+            r#"Write(Shared { path: [], key: "rust:Atomic" })"#,
+            serde_json::json!({"needs": "write", "because": atomic}),
+        ),
+    ];
+    for paths in [captured, emitted] {
+        let text = value_report(&paths, "text");
+        let mut lines: Vec<_> = text.lines().filter(|s| s.contains("  storage ")).collect();
+        lines.sort_unstable();
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let stored = stored(&report);
+        assert_eq!(
+            (lines.len(), stored.len()),
+            (expected.len(), expected.len())
+        );
+        for ((line, found), (name, own, need, answer)) in lines.iter().zip(&stored).zip(&expected) {
+            let mut answer = answer.clone();
+            let section = answer["section"].as_str().unwrap_or("-");
+            assert_eq!(
+                *line,
+                format!("{name}  single::{own}  storage {need}  section {section}")
+            );
+            answer["identity"] = Value::from(format!("single::{own}"));
+            assert_eq!(*found, (*name, answer));
+        }
+    }
+}
+
+/// The one static each function names, without the document's own number for its type.
+fn stored(report: &Value) -> Vec<(&str, Value)> {
+    let rows = report["functions"].as_array().unwrap().iter();
+    let answers = rows.filter_map(|row| {
+        let [answer] = &row.get("storage")?.as_array().unwrap()[..] else {
+            panic!("{row}");
+        };
+        let mut answer = answer.clone();
+        assert!(
+            answer
+                .as_object_mut()
+                .unwrap()
+                .remove("type")
+                .unwrap()
+                .is_string()
+        );
+        Some((row["name"].as_str().unwrap(), answer))
+    });
+    let mut answers: Vec<_> = answers.collect();
+    answers.sort_by_key(|(name, _)| *name);
+    answers
+}
