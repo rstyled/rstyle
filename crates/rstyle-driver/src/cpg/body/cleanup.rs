@@ -2,12 +2,15 @@
 //! Each owner must have the same closed local record type. The compiler resolves
 //! its one user destructor, and its only field needs no further drop glue.
 //! A flat pattern may split a tuple or record of such owners into bindings.
+//! An assignment may move an owner into a binding, or into a field of a record
+//! binding. It first releases the value that is still there.
 
 mod emit;
 mod evidence;
 mod plan;
 
 use super::Builder;
+use rustc_abi::FieldIdx;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_hir::{self as hir, HirId, PatKind};
@@ -24,13 +27,45 @@ struct Method<'tcx> {
     callable: Ty<'tcx>,
 }
 
-/// The acquisition is a parameter or a binding initialized by the actual
-/// constructor, directly or as one part of a destructured value. The only
-/// operation on the bound value is an implicit cleanup.
-struct Release {
+/// A binding that holds one owner, or one field of a binding that holds several.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Holder {
     binding: HirId,
+    field: Option<FieldIdx>,
+}
+
+impl Holder {
+    fn whole(binding: HirId) -> Self {
+        Self {
+            binding,
+            field: None,
+        }
+    }
+
+    fn part(binding: HirId, field: FieldIdx) -> Self {
+        Self {
+            binding,
+            field: Some(field),
+        }
+    }
+}
+
+/// What releases a value: the end of a block, a bare return, or an assignment
+/// to the place that still holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Block,
+    Return,
+    Assignment,
+}
+
+/// The value came from a parameter or the actual constructor, directly, as one
+/// part of a larger value, or through assignments. Its owner is only moved
+/// before this implicit cleanup.
+struct Release {
+    holder: Holder,
     site: HirId,
-    returning: bool,
+    exit: Exit,
 }
 
 fn method<'tcx>(tcx: TyCtxt<'tcx>, owner: Ty<'tcx>) -> Option<Method<'tcx>> {
@@ -107,29 +142,39 @@ impl<'tcx> Builder<'_, 'tcx> {
             .collect()
     }
 
+    /// Every binding is one owner, or a tuple or record of such owners. A type
+    /// of the second kind has no destructor, so the owner is the same whichever
+    /// binding is looked at first.
     fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Method<'tcx>> {
         if self.bound.iter().any(|id| id.owner.def_id != self.owner) {
             return None;
         }
-        let first = *self.bound.iter().next()?;
-        let owner = self.typeck.node_type_opt(first)?;
-        let split = self.split_parameters(body);
-        if self.bound.len() + split.len() != self.symbols.len()
-            || !self
-                .bound
-                .iter()
-                .all(|&id| self.typeck.node_type_opt(id) == Some(owner))
-            || !self.symbols.iter().all(|s| {
-                s["mutable"] == false
-                    && (s["id"].as_str().is_some_and(|id| split.contains(id))
-                        || s["type"]
-                            .as_str()
-                            .is_some_and(|t| self.unit.has_workspace_destructor(t)))
-            })
-        {
-            return None;
+        let types = self
+            .bound
+            .iter()
+            .map(|&id| Some((self.symbol_id(id), self.typeck.node_type_opt(id)?)))
+            .collect::<Option<Vec<_>>>()?;
+        let method = types.iter().find_map(|&(_, ty)| method(self.tcx, ty))?;
+        let mut owners = HashSet::new();
+        let mut others = self.split_parameters(body);
+        for (symbol, ty) in types {
+            if ty == method.owner {
+                owners.insert(symbol);
+            } else {
+                parts(self.tcx, ty, method.owner)?;
+                others.insert(symbol);
+            }
         }
-        method(self.tcx, owner)
+        let known = self.symbols.iter().all(|s| {
+            let Some(id) = s["id"].as_str() else {
+                return false;
+            };
+            let released = s["type"]
+                .as_str()
+                .is_some_and(|t| self.unit.has_workspace_destructor(t));
+            others.contains(id) || owners.contains(id) && released
+        });
+        (known && owners.len() + others.len() == self.symbols.len()).then_some(method)
     }
 
     fn cleanup_source(&self, root: HirId) -> bool {
@@ -146,17 +191,16 @@ impl<'tcx> Builder<'_, 'tcx> {
             && self.nodes.iter().all(written)
     }
 
-    /// Keep the source tree intact if any binding or transfer is unsupported.
+    /// Keep the source tree intact if any binding, transfer or write is unsupported.
     pub(in crate::cpg) fn add_scope_calls(
         &mut self,
         body: &hir::Body<'tcx>,
         (places, nested): (&[Value], &[Value]),
     ) {
-        if places.is_empty()
-            && nested.is_empty()
+        if nested.is_empty()
             && self.cleanup_source(body.value.hir_id)
             && let Some(method) = self.direct_owners(body)
-            && let Some(releases) = plan::releases(self, body, &method)
+            && let Some(releases) = plan::releases(self, body, &method, places)
         {
             emit::append(self, method, releases);
         }

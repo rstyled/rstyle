@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use rstyle_core::cpg::model::{
-    Document, Function, Node, NodeKind, RefStatus, RefTarget, TargetKind, TypeKind, Unit,
+    CfgEdge, Document, Function, Node, NodeKind, RefStatus, RefTarget, TargetKind, TypeKind, Unit,
 };
 use rstyle_datalog::{CpgEngine, EmitLayers};
 use serde_json::{Value, json};
@@ -19,12 +19,11 @@ fn query(name: &str, source: &str) -> Value {
 }
 
 // Every call that receives an Open result, and the *particular* Open it received.
+const DESCRIPTORS: &str = r#"value_pass($fn, Call, _, "call", Origin, _),
+    value_call($fn, Origin, "go::example.org/handles.Open")"#;
+
 fn descriptors(name: &str) -> Value {
-    query(
-        name,
-        r#"value_pass($fn, Call, _, "call", Origin, _),
-           value_call($fn, Origin, "go::example.org/handles.Open")"#,
-    )
+    query(name, DESCRIPTORS)
 }
 
 #[test]
@@ -471,4 +470,45 @@ fn trailing_scope_calls_do_not_replace_explicit_operands() {
         "value_return($fn, Entry, Node)",
     );
     assert_eq!(rows, json!([["f43aa7fb8.n5.entry", "f43aa7fb8.n1"]]));
+}
+
+/// Runs the appended call after a step that has one successor.
+fn run_scope_call_after(f: &mut Function, step: &str) {
+    let mut edges = f.cfg.edges.iter_mut();
+    let edge = edges.find(|edge| edge.source == step).unwrap();
+    let within = CfgEdge {
+        id: "cleanup.within".into(),
+        source: "cleanup.callee".into(),
+        target: "cleanup".into(),
+        ..edge.clone()
+    };
+    let after = CfgEdge {
+        id: "cleanup.after".into(),
+        source: "cleanup".into(),
+        ..edge.clone()
+    };
+    edge.target = "cleanup.callee".into();
+    f.cfg.edges.extend([within, after]);
+}
+
+#[test]
+fn a_scope_call_after_an_assigned_value_is_not_stored() {
+    let named = ["f8c2eba5c.n0", "f8c2eba5c.n1", "f8c2eba5c.n3"];
+    let field = ["fd0258c29.n17", "fd0258c29.n18", "fd0258c29.n21"];
+    for (name, query, sites) in [
+        ("Named", "value_result($fn, _, Kind, Origin)", named),
+        ("Replace", DESCRIPTORS, field),
+    ] {
+        let control = adapted(name, |_| (), query);
+        assert!(control.to_string().contains(sites[1]), "{control}");
+        let rows = adapted(
+            name,
+            |f| {
+                append_scope_call(f, sites);
+                run_scope_call_after(f, sites[1]);
+            },
+            query,
+        );
+        assert_eq!(rows, control, "{name}");
+    }
 }

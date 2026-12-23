@@ -1,6 +1,7 @@
 //! Ordinary capture and emission must agree on direct owner cleanup.
 use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
 
+mod assignments;
 mod patterns;
 
 const CASES: &str = r#"
@@ -43,7 +44,6 @@ pub fn skipped(_a: Mark) { let _b = Mark(1); { let _c = Mark(3); }; drop(_a); }
 pub fn temporary(_a: Mark) { Mark(10); }
 pub fn ignored(_a: Mark) { let _ = Mark(20); }
 pub fn moved(_a: Mark) { let _x = _a; }
-pub fn replace(mut _a: Mark) { _a = Mark(20); }
 pub fn explicit(_a: Mark) { drop(_a); }
 pub fn branch(_a: Mark) { if true { return; } }
 pub fn expression(_a: Mark) -> Mark { return _a; }
@@ -217,7 +217,6 @@ fn excluded(documents: &[Value]) {
         "temporary",
         "ignored",
         "moved",
-        "replace",
         "explicit",
         "branch",
         "expression",

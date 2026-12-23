@@ -108,20 +108,20 @@ const WHOLE: [&str; 23] = [
     "used_param",
 ];
 
-fn scheduled(documents: &[Value], name: &str) -> bool {
+pub(super) fn scheduled(documents: &[Value], name: &str) -> bool {
     let nodes = function(documents, name)["nodes"].as_array().unwrap();
     nodes
         .iter()
         .any(|n| n["provenance"]["construct"] == "scope")
 }
 
-fn unscheduled(documents: &[Value], name: &str) {
+pub(super) fn unscheduled(documents: &[Value], name: &str) {
     assert!(!scheduled(documents, name), "{name}");
 }
 
-/// The captured and the emitted documents of the source under one compiler flag.
-fn built_with(flag: &str) -> [Vec<Value>; 2] {
-    let dir = one_crate(SOURCE);
+/// The captured and the emitted documents of a source under one compiler flag.
+pub(super) fn built_with(source: &str, flag: &str) -> [Vec<Value>; 2] {
+    let dir = one_crate(source);
     let cargo = dir.path().join(".cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     let config = format!("[build]\nrustflags=['{flag}']\n");
@@ -148,7 +148,7 @@ fn each_part_of_a_flat_pattern_closes_in_reverse_written_order() {
 
 #[test]
 fn parts_without_local_identities_are_not_scheduled() {
-    for documents in built_with("-Zmir-strip-debuginfo=all-locals") {
+    for documents in built_with(SOURCE, "-Zmir-strip-debuginfo=all-locals") {
         // A part of a parameter is an ordinary local, unlike a plain parameter.
         for (name, ..) in SPLIT {
             unscheduled(&documents, name);
@@ -160,12 +160,12 @@ fn parts_without_local_identities_are_not_scheduled() {
 /// nothing about ownership. The order must be exact, or absent.
 #[test]
 fn optimized_bodies_are_scheduled_exactly_or_not_at_all() {
-    for documents in built_with("-Copt-level=2") {
+    for documents in built_with(SOURCE, "-Copt-level=2") {
         for name in SPLIT.map(|(name, ..)| name).iter().chain(&WHOLE) {
             unscheduled(&documents, name);
         }
     }
-    for documents in built_with("-Zmir-opt-level=3") {
+    for documents in built_with(SOURCE, "-Zmir-opt-level=3") {
         let unit = &documents[0]["unit"];
         for (name, returning, expected) in SPLIT {
             if scheduled(&documents, name) {

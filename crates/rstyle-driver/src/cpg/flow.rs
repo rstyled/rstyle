@@ -630,17 +630,27 @@ impl<'a> Walk<'_, 'a> {
         joined(bound, failed)
     }
 
-    /// The value of an assignment is evaluated before the place it is written to.
+    /// The value of an assignment is evaluated before the place it is written to. A
+    /// generated release of the old value follows them in the tree and runs between them:
+    /// the node of the place stands for the write.
     fn assignment(
         &mut self,
         id: &'a str,
         children: &[&'a str],
         incoming: Transfers<'a>,
     ) -> Transfers<'a> {
-        let order: Vec<&'a str> = children.iter().take(2).rev().copied().collect();
+        let order: Vec<&'a str> = match *children {
+            [target, value, release] if self.is_release(release) => vec![value, release, target],
+            _ => children.iter().take(2).rev().copied().collect(),
+        };
         let evaluated = self.sequence(&order, incoming);
 
         self.vertex(id, evaluated)
+    }
+
+    fn is_release(&self, id: &str) -> bool {
+        let node = self.nodes[id];
+        node["synthetic"] == true && node["original_kind"] == "scope_call"
     }
 
     /// A built-in compound assignment evaluates its value first; an overloaded one is a

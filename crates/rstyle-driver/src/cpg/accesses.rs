@@ -104,13 +104,17 @@ impl<'a> Accesses<'a> {
 }
 
 /// Compiler-inserted borrows have no corresponding source place. An implicit
-/// exclusive receiver keeps the last definition visible at this use.
+/// exclusive receiver keeps the last definition visible at this use. A borrow of
+/// one field is recorded at the name of the binding that has the field.
 fn scope_borrows(nodes: &[Value]) -> HashSet<&str> {
     nodes
         .iter()
         .filter(|node| node["synthetic"] == true && node["original_kind"] == "scope_owner")
         .filter(|node| node["adjustments"][0]["mode"] == "exclusive")
-        .filter_map(|node| node["id"].as_str())
+        .filter_map(|node| match node["kind"].as_str() {
+            Some("field_access") => node["children"][0].as_str(),
+            _ => node["id"].as_str(),
+        })
         .collect()
 }
 
