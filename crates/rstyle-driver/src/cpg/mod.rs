@@ -464,7 +464,7 @@ fn signature<'tcx>(
     let mut signature = json!({"parameters": parameters, "result": builder.unit.ty(fn_sig.output()),
                                "generics": generics(builder.unit, id), "lifetimes": lifetimes(builder.unit, id),
                                "constants": constants(builder.unit, id),
-                               "outlives": [], "modifiers": fn_modifiers(sig)});
+                               "outlives": [], "modifiers": fn_modifiers(tcx, id, sig)});
     if let Some(provenance) = declared_provenance(builder, sig.span) {
         signature["provenance"] = provenance;
     }
@@ -615,7 +615,7 @@ fn generics(unit: &mut unit::Unit<'_>, id: LocalDefId) -> Vec<Value> {
         .collect()
 }
 
-fn fn_modifiers(sig: &rustc_hir::FnSig<'_>) -> Vec<&'static str> {
+fn fn_modifiers(tcx: TyCtxt<'_>, id: LocalDefId, sig: &rustc_hir::FnSig<'_>) -> Vec<&'static str> {
     let header = sig.header;
     [
         (header.is_async(), "async"),
@@ -623,6 +623,7 @@ fn fn_modifiers(sig: &rustc_hir::FnSig<'_>) -> Vec<&'static str> {
         (sig.decl.c_variadic(), "variadic"),
         (header.constness != rustc_hir::Constness::NotConst, "const"),
         (header.abi != rustc_abi::ExternAbi::Rust, "rust:foreign-abi"),
+        unit::replaceable::entry(tcx, id.to_def_id()),
     ]
     .into_iter()
     .filter_map(|(present, modifier)| present.then_some(modifier))

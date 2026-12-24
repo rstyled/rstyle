@@ -3,6 +3,7 @@
 
 mod discriminants;
 mod function_pointers;
+pub mod replaceable;
 
 use crate::ids;
 use rustc_hir::def::DefKind;
@@ -477,6 +478,7 @@ impl<'tcx> Unit<'tcx> {
                 signature.abi() != rustc_abi::ExternAbi::Rust,
                 "rust:foreign-abi",
             ),
+            replaceable::entry(tcx, def_id),
         ]
         .into_iter()
         .filter_map(|(present, modifier)| present.then_some(modifier))
@@ -1199,6 +1201,7 @@ fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str>
                 (signature.safety().is_unsafe(), "unsafe"),
                 (signature.c_variadic(), "variadic"),
                 (without_body, "abstract"),
+                replaceable::entry(tcx, def_id),
             ]
             .into_iter()
             .filter_map(|(holds, modifier)| holds.then_some(modifier))
