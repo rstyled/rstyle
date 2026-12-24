@@ -21,6 +21,8 @@ macro_rules! runtime_symbol {
 runtime_symbol!(written);
 #[rustc_intrinsic]
 pub const fn ub_checks() -> bool { false }
+#[export_name = "llvm.bswap.i32"]
+pub fn swapped(_: u32) -> u32 { 3 + 4 }
 #[eii(chosen)]
 pub fn chosen() -> u8 { 3 + 4 }
 #[eii(wanted)]
@@ -40,18 +42,22 @@ pub struct Owner;
 impl Owner {
     #[linkage = "external"]
     pub fn method() -> u8 { 3 + 4 }
+    #[export_name = "llvm.bswap.i16"]
+    pub fn associated(_: u16) -> u16 { 3 + 4 }
 }
 
 pub fn calls_weak() -> u8 { weak() }
 pub fn calls_runtime() -> u8 { runtime() }
 pub fn calls_written() -> u8 { written() }
 pub fn calls_ub_checks() -> bool { ub_checks() }
+pub fn calls_swapped() -> u32 { swapped(1) }
 pub fn calls_given() -> u8 { given() }
 pub fn calls_placed() -> u8 { placed() }
 pub fn calls_named() -> u8 { named() }
 pub fn calls_exported() -> u8 { exported() }
 pub fn calls_plain() -> u8 { plain() }
 pub fn calls_method() -> u8 { Owner::method() }
+pub fn calls_associated() -> u16 { Owner::associated(1) }
 "#;
 
 /// The compiler writes functions with `#[rustc_std_internal_symbol]` for both of the allocator's
@@ -112,6 +118,8 @@ fn a_call_of_a_replaceable_function_has_no_value() {
             ("_::chosen", json!("7")),
             ("given", json!("7")),
             ("ub_checks", json!(false)),
+            ("swapped", json!("7")),
+            ("Owner::associated", json!("7")),
         ] {
             let marks = modifiers(&documents, name);
             for marks in marks.as_array().unwrap() {

@@ -13,19 +13,27 @@ use rustc_span::def_id::DefId;
 ///   provide it.
 /// - It is a compiler intrinsic. Its body is a fallback, and the compiler may compute the result
 ///   of a call without it.
+/// - Its symbol name starts with `llvm.`. A call may then be the code generator's intrinsic of
+///   that name and never reach the body. The compiler decides that for a free function, and the
+///   code generator, which goes by the name alone, for every other one.
 ///
 /// Readers look at different records, so the function's definition, its callable record and the
 /// signature of its body must all have the modifier.
 ///
-/// `#[no_mangle]` and `#[export_name]` do not count. They choose a name, and a second definition
-/// with that name is a collision, for which the Reference promises nothing. `#[link_section]`
-/// does not count either, because it moves the same body. A panic handler and a global allocator
-/// do not count, because a program has one of each. The attributes of a function in another crate
-/// are not all in its metadata, so only the unit that has the body states the modifier.
+/// `#[no_mangle]` and any other `#[export_name]` do not count. They choose a name, and a second
+/// definition with that name is a collision, for which the Reference promises nothing.
+/// `#[link_section]` does not count either, because it moves the same body. A panic handler and a
+/// global allocator do not count, because a program has one of each. The attributes of a function
+/// in another crate are not all in its metadata, so only the unit that has the body states the
+/// modifier.
 pub fn entry(tcx: TyCtxt<'_>, def_id: DefId) -> (bool, &'static str) {
     let replaceable = def_id.is_local()
         && !tcx.is_foreign_item(def_id)
         && (tcx.intrinsic(def_id).is_some()
+            || tcx
+                .codegen_fn_attrs(def_id)
+                .symbol_name
+                .is_some_and(|name| name.as_str().starts_with("llvm."))
             || find_attr!(tcx, def_id, Linkage(..) | EiiImpl(..))
             || find_attr!(tcx, def_id, RustcStdInternalSymbol) && !generated(tcx, def_id));
     (replaceable, "rust:replaceable")
