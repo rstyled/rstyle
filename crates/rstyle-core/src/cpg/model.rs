@@ -402,6 +402,25 @@ pub struct Literal {
     pub variant: Option<Id>,
 }
 
+impl Literal {
+    /// A scalar payload cannot also describe aggregate fields or a variant.
+    pub(crate) fn scalar_text(&self) -> Option<&str> {
+        if self.items.is_some() || self.fields.is_some() || self.variant.is_some() {
+            return None;
+        }
+        self.value.as_deref()
+    }
+
+    /// A source magnitude precedes any sign or conversion to the target width.
+    pub(crate) fn integer_magnitude(&self) -> Option<u128> {
+        let text = self.scalar_text()?;
+        if self.kind != "integer" || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiteralField {

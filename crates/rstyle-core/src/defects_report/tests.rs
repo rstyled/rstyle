@@ -388,7 +388,10 @@ fn a_test_file_has_no_defects_and_its_calls_do_not_count() {
 
 /// What a frontend wrote of `a.go`, `a.cpp` or `a.py`, and each function a value reached a sink in.
 fn taint_in(document: &str) -> Vec<(String, usize)> {
-    let document: Value = serde_json::from_str(document).unwrap();
+    taint_of(serde_json::from_str(document).unwrap())
+}
+
+fn taint_of(document: Value) -> Vec<(String, usize)> {
     let report = report_of(vec![document], &Config::default());
     assert!(report.unknown.is_empty(), "{:?}", report.unknown);
 
@@ -415,6 +418,81 @@ fn input_is_followed_in_what_a_go_frontend_writes() {
         ],
         "overwritten, parameterized, onlyDecides, number, argv, viaIgnoring and fields are clean"
     );
+}
+
+/// `overwritten` with its two values exchanged, so that input replaces a safe text.
+fn overwritten_by_input(document: &mut Value) {
+    let function = &mut document["unit"]["functions"][1];
+    let steps = [
+        (0, "target", "f1.n5"),
+        (3, "source", "f1.n5"),
+        (5, "target", "f1.n0"),
+        (6, "source", "f1.n2"),
+    ];
+    for (edge, end, step) in steps {
+        function["cfg"]["edges"][edge][end] = json!(step);
+    }
+    for (store, value) in [(4, "f1.n5"), (7, "f1.n2")] {
+        function["nodes"][store]["children"][1] = json!(value);
+    }
+}
+
+/// Destroys what `q` held as `overwritten` replaces it. The call follows the assignment's children
+/// and runs between its value and its target.
+fn destroy_the_overwritten(document: &mut Value) {
+    let function = &mut document["unit"]["functions"][1];
+    let span = function["nodes"][7]["span"].clone();
+    let added = [
+        ("callee", "identifier", "t0", json!([])),
+        ("held", "identifier", "t3", json!([])),
+        ("destroy", "call", "t0", json!(["callee", "held"])),
+    ];
+    let nodes = added.map(|(id, kind, ty, children)| {
+        json!({
+            "id": id, "kind": kind, "original_kind": "Added", "type": ty, "span": span,
+            "synthetic": true, "children": children,
+            "provenance": {"origin": "desugaring", "construct": "scope"},
+        })
+    });
+    let refs = [
+        json!({"node": "held", "status": "resolved", "target": {"kind": "symbol", "id": "f1.s1"}}),
+        json!({"node": "destroy", "status": "unresolved", "dispatch": "function_value",
+               "reason": "stands in for a destructor"}),
+    ];
+    let access = json!({"node": "held", "symbol": "f1.s1", "mode": "read_write"});
+    let last = function["cfg"]["edges"][6]["source"].clone();
+    function["cfg"]["edges"][6]["source"] = json!("destroy");
+    let edges = [
+        json!({"id": "a0", "source": last, "target": "callee", "kind": "normal"}),
+        json!({"id": "a1", "source": "callee", "target": "held", "kind": "normal"}),
+        json!({"id": "a2", "source": "held", "target": "destroy", "kind": "normal"}),
+    ];
+
+    let mut append = |at: &str, rows: &[Value]| {
+        let list = function.pointer_mut(at).unwrap();
+        list.as_array_mut().unwrap().extend_from_slice(rows);
+    };
+    append("/nodes", &nodes);
+    append("/nodes/7/children", &[json!("destroy")]);
+    append("/refs", &refs);
+    append("/accesses", &[access]);
+    append("/cfg/edges", &edges);
+}
+
+#[test]
+fn input_is_the_assigned_value_and_not_what_an_assignment_destroys() {
+    let go = include_str!("../cpg/testdata/taint-go.cpg.json");
+    let clean: Value = serde_json::from_str(go).unwrap();
+    let mut input = clean.clone();
+    overwritten_by_input(&mut input);
+
+    for (mut document, tainted) in [(clean, false), (input, true)] {
+        let control = taint_of(document.clone());
+        let found = control.contains(&("overwritten".to_owned(), 20));
+        assert_eq!(found, tainted, "{control:?}");
+        destroy_the_overwritten(&mut document);
+        assert_eq!(taint_of(document), control);
+    }
 }
 
 #[test]

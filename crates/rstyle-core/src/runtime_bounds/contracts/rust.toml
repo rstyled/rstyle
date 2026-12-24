@@ -17,6 +17,387 @@
 schema = "rstyle.library-contracts/1"
 namespace = "rust"
 
+# Only canonical independent output identities on closed opaque operations.
+[resources]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+extension = "rust:node-observations"
+writes = "resource_writes"
+
+# `UnsafeCell` is the one type whose own bytes may change behind a shared reference.
+# `Atomic` holds one, in a private field a graph does not record. A library record that is
+# neither recorded nor listed stays unknown.
+[storage]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+shared_write = ["rust:unsafe_cell", "rust:Atomic"]
+section = "rust:link-section"
+
+# A typed expression block yields its tail. Primitive operators have no
+# dispatch reference. Literal values have already been decoded by rustc.
+[pure_expressions]
+producer = { name = "rstyle-driver", versions = ["0.1.0"] }
+types = [
+    "rust:bool", "rust:char", "rust:f32", "rust:f64",
+    "rust:i8", "rust:i16", "rust:i32", "rust:i64", "rust:i128", "rust:isize",
+    "rust:u8", "rust:u16", "rust:u32", "rust:u64", "rust:u128", "rust:usize",
+]
+operators = [
+    "neg", "not", "add", "sub", "mul", "div", "rem",
+    "bit_and", "bit_or", "bit_xor", "shl", "shr",
+    "eq", "ne", "lt", "le", "gt", "ge", "and", "or",
+]
+projections = ["record_field", "tuple_field", "array_index", "array_repeat"]
+local_bindings = true
+mutable_locals = true
+inert_items = true
+ordered_patterns = true
+tuple_patterns = true
+tuple_locals = true
+unit_tuple = true
+record_locals = true
+named_constants = true
+modular_literals = true
+float_bits = ["rust:f32.to_bits", "rust:f64.to_bits"]
+casts = [
+    "integer_to_integer", "tag_to_integer", "bool_to_integer", "char_to_integer", "byte_to_char",
+    "integer_to_float", "float_to_float", "float_to_saturating_integer",
+]
+
+# Each `contains` below compares an integer with the stated ends by the integer's
+# own order, runs no user code and changes nothing. `RangeInclusive::new` returns
+# a new range with those ends, which no iteration has exhausted yet. The full
+# range inherits the default method of `RangeBounds`; the others have their own.
+# Pointer-sized and 128-bit integers are outside the evaluator.
+[pure_expressions.interval_membership]
+result = "rust:bool"
+callable_modifiers = ["const"]
+
+[pure_expressions.interval_membership.domains]
+"rust:i8" = { bits = 8, signed = true }
+"rust:u8" = { bits = 8, signed = false }
+"rust:i16" = { bits = 16, signed = true }
+"rust:u16" = { bits = 16, signed = false }
+"rust:i32" = { bits = 32, signed = true }
+"rust:u32" = { bits = 32, signed = false }
+"rust:i64" = { bits = 64, signed = true }
+"rust:u64" = { bits = 64, signed = false }
+
+[pure_expressions.interval_membership.forms."rust:Range"]
+identity = "core::ops::range::Range"
+arguments = ["element"]
+modifiers = []
+layout = "fields"
+lower = { member = "start", inclusive = true }
+upper = { member = "end", inclusive = false }
+
+[pure_expressions.interval_membership.forms."rust:Range".operation]
+key = "rust:Range.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeFrom"]
+identity = "core::ops::range::RangeFrom"
+arguments = ["element"]
+modifiers = []
+layout = "fields"
+lower = { member = "start", inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeFrom".operation]
+key = "rust:RangeFrom.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeTo"]
+identity = "core::ops::range::RangeTo"
+arguments = ["element"]
+modifiers = ["rust:copy"]
+layout = "fields"
+upper = { member = "end", inclusive = false }
+
+[pure_expressions.interval_membership.forms."rust:RangeTo".operation]
+key = "rust:RangeTo.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeFull"]
+identity = "core::ops::range::RangeFull"
+arguments = []
+modifiers = ["rust:copy"]
+layout = "empty"
+
+[pure_expressions.interval_membership.forms."rust:RangeFull".operation]
+key = "rust:RangeBounds.contains"
+owner = { trait = { identity = "core::ops::range::RangeBounds", receiver = 0 } }
+generics = 1
+arguments = ["record", "element", "element"]
+point = 2
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive"]
+identity = "core::ops::range::RangeInclusive"
+arguments = ["element"]
+modifiers = []
+layout = "constructor"
+lower = { argument = 0, inclusive = true }
+upper = { argument = 1, inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive".operation]
+key = "rust:RangeInclusive.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."rust:RangeInclusive".constructor]
+key = "rust:RangeInclusive.new"
+owner = { kind = "other", parameters = [0], modifiers = [] }
+generics = 0
+arguments = ["element"]
+
+[pure_expressions.interval_membership.forms."rust:RangeToInclusive"]
+identity = "core::ops::range::RangeToInclusive"
+arguments = ["element"]
+modifiers = ["rust:copy"]
+layout = "fields"
+upper = { member = "end", inclusive = true }
+
+[pure_expressions.interval_membership.forms."rust:RangeToInclusive".operation]
+key = "rust:RangeToInclusive.contains"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+# Local declarations have no implicit initializer. Only these primitive
+# Copy types are admissible in the separate all-path initialization query.
+[pure_expressions.local_initialization]
+declaration = "explicit_value"
+
+[pure_expressions.local_initialization.types]
+"rust:bool" = { kind = "bool" }
+"rust:i8" = { kind = "integer", bits = 8, signed = true }
+"rust:u8" = { kind = "integer", bits = 8, signed = false }
+"rust:i16" = { kind = "integer", bits = 16, signed = true }
+"rust:u16" = { kind = "integer", bits = 16, signed = false }
+"rust:i32" = { kind = "integer", bits = 32, signed = true }
+"rust:u32" = { kind = "integer", bits = 32, signed = false }
+"rust:i64" = { kind = "integer", bits = 64, signed = true }
+"rust:u64" = { kind = "integer", bits = 64, signed = false }
+"rust:i128" = { kind = "integer", bits = 128, signed = true }
+"rust:u128" = { kind = "integer", bits = 128, signed = false }
+
+# Only direct calls to a local definition with a linear, exclusive cursor.
+# This reports conditional read preconditions. Calls stay opaque to ordinary values.
+[pure_expressions.argument_reads]
+language_version = "2024"
+compiler = "rustc"
+target = "aarch64-unknown-linux-gnu"
+pointer_width = 64
+modifiers = ["unsafe", "variadic", "rust:foreign-abi"]
+declaration = ["unsafe", "variadic"]
+caller = ["unsafe"]
+method = ["unsafe", "const"]
+method_declaration = ["unsafe"]
+blocks = ["unsafe"]
+stream_modifiers = ["rust:needs-drop", "rust:lifetime-arguments"]
+result_index = 1
+stream = "rust:va_list"
+operation = "rust:va_list.next_arg"
+
+[pure_expressions.argument_reads.scalars]
+"rust:i32"   = { kind = "integer", bits = 32, signed = true }
+"rust:u32"   = { kind = "integer", bits = 32, signed = false }
+"rust:i64"   = { kind = "integer", bits = 64, signed = true }
+"rust:u64"   = { kind = "integer", bits = 64, signed = false }
+"rust:isize" = { kind = "integer", bits = 64, signed = true,  pointer_sized = true }
+"rust:usize" = { kind = "integer", bits = 64, signed = false, pointer_sized = true }
+"rust:f64"   = { kind = "float", bits = 64 }
+
+# Raw pointer arguments use these additional integer types only below an indirection.
+[pure_expressions.argument_reads.pointers]
+raw = "raw"
+opaque = "rust:c_void"
+identity = "core::ffi::c_void"
+modifiers = ["rust:fieldless-variants", "rust:unit-or-record-variant"]
+
+[pure_expressions.argument_reads.pointers.narrow]
+"rust:i8"  = { kind = "integer", bits = 8, signed = true }
+"rust:u8"  = { kind = "integer", bits = 8, signed = false }
+"rust:i16" = { kind = "integer", bits = 16, signed = true }
+"rust:u16" = { kind = "integer", bits = 16, signed = false }
+
+# `next_arg` accepts a pointer only when the pointed-to types are compatible, and
+# distinct function types are not. A function type whose input holds for every
+# lifetime differs from one whose input has a fixed lifetime, so each class agrees
+# with itself alone. The compiler erases a fixed lifetime in a body, never a
+# quantified one. No key authorizes a callback or a read from the stream.
+[pure_expressions.argument_reads.pointers.functions."rust:const_ptr_fn_shared_unit_free"]
+parameters = [{ kind = "reference", mode = "shared", target = { kind = "unit" } }]
+result = { kind = "unit" }
+readable_as = ["rust:const_ptr_fn_shared_unit_free"]
+erased_in_bodies = true
+
+[pure_expressions.argument_reads.pointers.functions."rust:const_ptr_fn_shared_unit_bound"]
+parameters = [{ kind = "reference", mode = "shared", target = { kind = "unit" } }]
+result = { kind = "unit" }
+readable_as = ["rust:const_ptr_fn_shared_unit_bound"]
+erased_in_bodies = false
+
+# A direct transmute preserves all bits. Only initialized unsigned words
+# of the same width are sources here. Restrict bool and char to valid encodings.
+[pure_expressions.reinterpretation]
+operation = "rust:core::intrinsics::transmute"
+identity = "core::intrinsics::transmute"
+
+[pure_expressions.reinterpretation.domains]
+"rust:u8" = { kind = "integer", bits = 8, ranges = [[0, 255]] }
+"rust:u32" = { kind = "integer", bits = 32, ranges = [[0, 0xffffffff]] }
+"rust:bool" = { kind = "bool", bits = 8, ranges = [[0, 1]] }
+"rust:char" = { kind = "char", bits = 32, ranges = [[0, 0xd7ff], [0xe000, 0x10ffff]] }
+
+# Division by zero, and dividing a signed minimum by -1, panic whatever the flags are.
+# The unit's overflow mode decides the rest. A wrapped shift masks its distance. An
+# inline `const` block runs while compiling, outside the unit's mode, so it isn't listed.
+[pure_expressions.integer_outcomes]
+always = ["zero_divisor", "quotient_out_of_range"]
+by_mode = ["result_out_of_range", "distance_out_of_range"]
+masked_distance = true
+transparent_modifiers = ["unsafe"]
+
+# `&&` and `||` might skip their second operand, so they aren't here.
+[pure_expressions.integer_outcomes.in_order]
+neg = "-"
+not = "!"
+add = "+"
+sub = "-"
+mul = "*"
+div = "/"
+rem = "%"
+bit_and = "&"
+bit_or = "|"
+bit_xor = "^"
+shl = "<<"
+shr = ">>"
+eq = "=="
+ne = "!="
+lt = "<"
+le = "<="
+gt = ">"
+ge = ">="
+
+# `a[i]` on an array or a slice compares `i` with the length in every build and panics when it
+# isn't less. `get` compares the same and gives `None` instead.
+[pure_expressions.element_accesses]
+checked_index = true
+index = "rust:usize"
+view = "rust:slice"
+borrow = "&"
+
+[pure_expressions.element_accesses.lookups]
+"rust:slice.get" = { written = "get", result = "rust:Option" }
+
+# A `const { … }` block is evaluated while compiling, if it's evaluated at all. An operation in
+# it that would panic is an error then, and overflow is checked whatever the flags are.
+[pure_expressions.required_constants]
+modifiers = ["const"]
+overflow = "checked"
+
+[pure_expressions.constructors]
+identity = "rust:compiler-identity"
+nominal = "enum"
+variant = "variant_definition"
+single_payload = ["rust:Option"]
+
+[pure_expressions.tuple_payloads]
+kind = "def_kind"
+empty = "Ctor(Variant, Const)"
+occupied = "Ctor(Variant, Fn)"
+
+[pure_expressions.structured_control]
+guarded_patterns = true
+conditional_bindings = true
+local_sum_guards = true
+tuple_guard_returns = true
+tuple_guard_retries = true
+modifiers = ["const"]
+bottom_coercion = "rust:never-to-any"
+while_lowering = "while"
+
+[pure_expressions.leaf_calls]
+modifiers = ["const"]
+bottom_coercion = "rust:never-to-any"
+
+[pure_expressions.node_observations]
+extension = "rust:node-observations"
+discriminant = "discriminant"
+pattern_literal = "pattern_literal"
+assignment_transfers = "assignment_transfers"
+binary_literal = "binary_literal"
+type_layout = "type_layout"
+
+[pure_expressions.tagged_payloads]
+nominal = "Enum"
+unsigned = { "rust:repr-u8" = 8 }
+
+[pure_expressions.field_patterns]
+fields = "pattern_fields"
+sequence_rest = "rest"
+identity = "rust:compiler-identity"
+kind = "def_kind"
+product = "Struct"
+overlay = "Union"
+product_constructor = "Ctor(Struct, Fn)"
+variant_constructor = "Ctor(Variant, Fn)"
+
+# The separate extension keys below are for replay of older archived graphs.
+[pure_expressions.layout]
+facts = "rust:type-layouts"
+size = "rust:core::mem::size_of"
+alignment = "rust:core::mem::align_of"
+borrowed_size = "rust:core::mem::size_of_val"
+
+# The driver's place escape bit marks a dereference across the root reference.
+[pure_expressions.exclusive_alias]
+modifiers = ["const"]
+reference_mode = "exclusive"
+borrow_modifier = "mutable"
+dereference = "deref"
+
+[pure_expressions.discarded_aggregates]
+modifiers = ["const"]
+runtime_repeat = "expr_repeat"
+
+[pure_expressions.projected_writes]
+indexed_compound = true
+modifiers = ["const"]
+identity = "rust:compiler-identity"
+declaration_kind = "def_kind"
+disjoint_record = "Struct"
+shared_field_read = "deref"
+
+# Slice pointer casts preserve element count. This grants no access to the pointee.
+[pure_expressions.slice_metadata]
+length = "rust:const_slice_ptr.len"
+count_type = "rust:usize"
+slice_type = "rust:slice"
+cast = "expr_cast"
+borrow = "expr_addr_of"
+repeat = "expr_repeat"
+
+[pure_expressions.byte_reads]
+byte_constants = "rust:exact-constants"
+text_type = "rust:str"
+terminated_type = "rust:cstr_type"
+text_length = "rust:str.len"
+text_bytes = "rust:str.as_bytes"
+sequence_length = "rust:slice.len"
+without_terminator = "rust:cstr_type.to_bytes"
+with_terminator = "rust:cstr_type.to_bytes_with_nul"
+
 # Callback-free roles do not declare costs, purity, or callable invocation behavior.
 # Cleanup positions include the receiver at 0; arity counts only arguments after it.
 
@@ -135,6 +516,7 @@ operations = [
   "Vec.is_empty",
   "Vec.len",
   "Vec.new",
+  "const_slice_ptr.len",
   "slice.first",
   "slice.is_empty",
   "slice.last",

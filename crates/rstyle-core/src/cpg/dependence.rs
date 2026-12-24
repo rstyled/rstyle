@@ -821,12 +821,14 @@ impl<'a> Graph<'_, 'a> {
     fn generic(&mut self, node: &'a Node) -> Result<usize, String> {
         let index = self.graph.add(self.generic_node(node)?);
         let mut operands = self.body.children(node)?;
-        // An assignment's value is evaluated before the place it writes.
+        // An assignment's value is evaluated before the place it writes. What a lowering adds
+        // follows both, and isn't an operand to exchange with them.
         if matches!(
             node.kind,
             NodeKind::Assignment | NodeKind::CompoundAssignment
-        ) {
-            operands.reverse();
+        ) && operands.len() > 1
+        {
+            operands.swap(0, 1);
         }
         self.operands(index, &operands, 0)?;
 

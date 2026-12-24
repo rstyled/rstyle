@@ -587,6 +587,24 @@ fn a_run_refuses_a_function_it_cannot_read() {
 }
 
 #[test]
+fn a_broken_body_has_no_exact_values_even_when_requested() {
+    let mut document = layout::bundle(vec![example()]).unwrap();
+    let unit = document.unit.as_mut().unwrap();
+    let function = &mut unit.functions.as_mut().unwrap()[0];
+    function.root = "missing".into();
+    let demand = Demand {
+        values: true,
+        ..Demand::default()
+    };
+    let records = super::records::records_with_gaps(&document, demand).unwrap();
+    let first = &records[0];
+    assert_eq!(first.root, "missing");
+    assert!(first.exact_values.as_ref().unwrap().is_empty());
+    assert!(first.representations.is_empty());
+    assert!(records[1..].iter().all(|r| r.exact_values.is_some()));
+}
+
+#[test]
 fn a_capture_reports_a_function_it_cannot_read_and_keeps_the_rest() {
     let document = layout::bundle(vec![with_an_unreadable_function()]).unwrap();
 

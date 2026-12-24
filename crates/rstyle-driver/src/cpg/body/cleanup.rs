@@ -1,0 +1,194 @@
+//! Direct, synchronous cleanup on completion of a fully recognized source body.
+//! Each binding or parameter holds owners of closed local types, alone or as the
+//! parts of a tuple, array, struct or enum. The compiler resolves the one user
+//! destructor of each owner. A whole value releases itself first and then its
+//! parts, in the order of the compiler's own drop glue.
+//! A flat pattern may split a tuple or record of owners into bindings. What it
+//! leaves in a parameter is released with the parameter.
+//! An assignment may move an owner into a binding, or into a field of a record
+//! binding. It first releases the value that is still there.
+
+mod emit;
+mod evidence;
+mod glue;
+mod owners;
+mod plan;
+
+use super::Builder;
+use rustc_abi::{FieldIdx, VariantIdx};
+use rustc_hir::def::DefKind;
+use rustc_hir::def_id::DefId;
+use rustc_hir::{self as hir, HirId, PatKind};
+use rustc_middle::ty::{Ty, TyCtxt};
+use rustc_span::Span;
+use serde_json::Value as Json;
+use std::collections::BTreeMap;
+
+/// From a value to one of its direct parts. The order within one value is the
+/// order in which the language releases the parts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Field(FieldIdx),
+    Variant(VariantIdx, FieldIdx),
+    Element(u64),
+}
+
+impl Step {
+    fn variant(self) -> Option<VariantIdx> {
+        match self {
+            Step::Variant(index, _) => Some(index),
+            Step::Field(_) | Step::Element(_) => None,
+        }
+    }
+}
+
+/// A shorter path sorts before the paths that extend it, as an own destructor
+/// runs before those of the parts.
+type Path = Vec<Step>;
+
+fn join(above: &[Step], below: &[Step]) -> Path {
+    [above, below].concat()
+}
+
+/// A place with a destructor of its own. The root is a binding, or the pattern of
+/// a parameter that takes the parameter apart.
+#[derive(Clone, PartialEq, Eq)]
+struct Holder {
+    root: HirId,
+    path: Path,
+}
+
+impl Holder {
+    fn whole(root: HirId) -> Self {
+        let path = Path::new();
+        Self { root, path }
+    }
+}
+
+/// Where the value of such a place came from: a constructor call, a literal, or a
+/// parameter.
+#[derive(Clone, PartialEq, Eq)]
+enum Value {
+    Built(Span),
+    Given(HirId, Path),
+}
+
+/// The places inside one value that hold something to release, by their paths.
+type Held = BTreeMap<Path, Value>;
+
+/// What releases a value: the end of a block, a bare return, or an assignment
+/// to the place that still holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Block,
+    Return,
+    Assignment,
+}
+
+/// The value came from a parameter or the actual constructor, directly, as one
+/// part of a larger value, or through assignments. Its owner is only moved
+/// before this implicit cleanup.
+struct Release {
+    holder: Holder,
+    site: HirId,
+    exit: Exit,
+}
+
+/// One symbol of the function with the pattern that introduces it.
+struct Root<'tcx> {
+    id: HirId,
+    symbol: String,
+    ty: Ty<'tcx>,
+}
+
+impl<'tcx> Builder<'_, 'tcx> {
+    /// Each destructured parameter also has one unnamed symbol for its whole value.
+    fn split_parameters(&self, body: &hir::Body<'tcx>) -> Option<Vec<Root<'tcx>>> {
+        let params = body.params.iter().enumerate();
+        params
+            .filter(|(_, param)| !matches!(param.pat.kind, PatKind::Binding(..)))
+            .map(|(position, param)| {
+                let id = param.pat.hir_id;
+                let ty = self.typeck.node_type_opt(id)?;
+                let symbol = format!("s{}.param{position}", self.prefix);
+                Some(Root { id, symbol, ty })
+            })
+            .collect()
+    }
+
+    fn bindings(&self) -> Option<Vec<Root<'tcx>>> {
+        self.bound
+            .iter()
+            .map(|&id| {
+                let ty = self.typeck.node_type_opt(id)?;
+                let symbol = self.symbol_id(id);
+                (id.owner.def_id == self.owner).then_some(Root { id, symbol, ty })
+            })
+            .collect()
+    }
+
+    /// Every symbol of the function stands for a binding or a parameter, and
+    /// every one of them holds owners and nothing else.
+    fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Vec<Root<'tcx>>> {
+        let mut roots = self.bindings()?;
+        roots.extend(self.split_parameters(body)?);
+        let known = |root: &Root<'tcx>| {
+            let mut symbols = self.symbols.iter().filter(|s| s["id"] == root.symbol);
+            let (Some(symbol), None) = (symbols.next(), symbols.next()) else {
+                return false;
+            };
+            let released = symbol["type"]
+                .as_str()
+                .is_some_and(|ty| self.unit.has_workspace_destructor(ty));
+            owners::supported(self.tcx, root.ty)
+                && (released || !owners::dropped(self.tcx, root.ty))
+        };
+        (!roots.is_empty() && roots.len() == self.symbols.len() && roots.iter().all(known))
+            .then_some(roots)
+    }
+
+    fn cleanup_source(&self, root: HirId) -> bool {
+        let id = self.owner.to_def_id();
+        self.node_observations
+            .get(&self.id(root))
+            .and_then(|v| v.get("drop_scopes"))
+            .is_some()
+            && self.tcx.def_kind(id) == DefKind::Fn
+            && self.tcx.generics_of(id).count() == 0
+            && !self.tcx.is_const_fn(id)
+            && !self.tcx.asyncness(id).is_async()
+            && ordinary(self.tcx, id)
+            && self.nodes.iter().all(written)
+    }
+
+    /// Keep the source tree intact if any binding, transfer or write is unsupported.
+    pub(in crate::cpg) fn add_scope_calls(
+        &mut self,
+        body: &hir::Body<'tcx>,
+        (places, nested): (&[Json], &[Json]),
+    ) {
+        if nested.is_empty()
+            && self.cleanup_source(body.value.hir_id)
+            && let Some(roots) = self.direct_owners(body)
+            && let Some(releases) = plan::releases(self, body, places)
+        {
+            emit::append(self, &roots, releases);
+        }
+    }
+}
+
+fn ordinary(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    let sig = tcx.fn_sig(id).instantiate_identity().skip_binder();
+    sig.output().is_unit()
+        && sig.abi() == rustc_abi::ExternAbi::Rust
+        && !sig.safety().is_unsafe()
+        && !sig.c_variadic()
+        && !tcx.def_span(id).from_expansion()
+}
+
+fn written(node: &Json) -> bool {
+    node["provenance"]["origin"] == "source"
+        && node.get("synthetic").is_none()
+        && node.get("span").is_some()
+        && node["children"].is_array()
+}

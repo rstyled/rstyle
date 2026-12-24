@@ -2,7 +2,7 @@
 //! from what the tree resolves and what rustc reports of its places.
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The strongest thing a node does to a symbol. A read with a whole write at one node is a
 /// write: naming a place to overwrite it does not read it.
@@ -28,6 +28,7 @@ pub struct Records<'a> {
     pub nodes: &'a [Value],
     pub symbols: &'a [Value],
     pub refs: &'a [Value],
+    pub unread: &'a HashSet<String>,
     pub places: &'a [Value],
 }
 
@@ -49,17 +50,24 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    /// A name reads its symbol, and an alternative of an or-pattern writes the symbol its
-    /// first alternative declares.
+    /// A value use reads its symbol. An alternative of an or-pattern writes
+    /// the symbol its first alternative declares.
     fn references(&mut self, records: &Records<'a>, patterns: &HashSet<&'a str>) {
+        let borrowed = scope_borrows(records.nodes);
         for reference in records.refs {
             if reference["target"]["kind"] != "symbol" {
                 continue;
             }
             let node = reference["node"].as_str();
-            let mode = match node.is_some_and(|node| patterns.contains(node)) {
-                true => Mode::Write,
-                false => Mode::Read,
+            if node.is_some_and(|id| records.unread.contains(id)) {
+                continue;
+            }
+            let mode = if node.is_some_and(|id| patterns.contains(id)) {
+                Mode::Write
+            } else if node.is_some_and(|id| borrowed.contains(id)) {
+                Mode::ReadWrite
+            } else {
+                Mode::Read
             };
             self.note(node, reference["target"]["id"].as_str(), mode);
         }
@@ -93,6 +101,26 @@ impl<'a> Accesses<'a> {
             self.note(node, place["root"]["symbol"].as_str(), mode);
         }
     }
+}
+
+/// Compiler-inserted borrows have no corresponding source place. An implicit
+/// exclusive receiver keeps the last definition visible at this use. A borrow of
+/// a part is recorded at the name of the binding or parameter that has the part.
+fn scope_borrows(nodes: &[Value]) -> HashSet<&str> {
+    let above: HashMap<_, _> = nodes
+        .iter()
+        .filter(|node| matches!(node["kind"].as_str(), Some("field_access" | "index_access")))
+        .filter_map(|node| Some((node["id"].as_str()?, node["children"][0].as_str()?)))
+        .collect();
+    nodes
+        .iter()
+        .filter(|node| node["synthetic"] == true && node["original_kind"] == "scope_owner")
+        .filter(|node| node["adjustments"][0]["mode"] == "exclusive")
+        .filter_map(|node| {
+            let owner = node["id"].as_str()?;
+            std::iter::successors(Some(owner), |at| above.get(at).copied()).last()
+        })
+        .collect()
 }
 
 /// The nodes that are patterns, and the targets of compound assignments.

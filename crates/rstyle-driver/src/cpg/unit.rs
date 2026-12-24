@@ -1,6 +1,9 @@
 //! Unit tables of an emitted `compat.cpg` document: files, definitions and types,
 //! interned as functions reference them.
 
+mod discriminants;
+mod function_pointers;
+
 use crate::ids;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
@@ -467,6 +470,7 @@ impl<'tcx> Unit<'tcx> {
         let modifiers: Vec<&str> = [
             (tcx.asyncness(def_id).is_async(), "async"),
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (tcx.is_const_fn(def_id), "const"),
             (foreign, "foreign"),
             (
@@ -551,25 +555,50 @@ impl<'tcx> Unit<'tcx> {
         id
     }
 
+    /// Only concrete types with a direct destructor defined in this workspace.
+    pub(super) fn has_workspace_destructor(&self, id: &str) -> bool {
+        let Some(ty) = self.types.get(id) else {
+            return false;
+        };
+        let Some(def) = ty["definition"]
+            .as_str()
+            .and_then(|key| self.definitions.get(key))
+        else {
+            return false;
+        };
+        def["destructor"] == true
+            && matches!(def["scope"].as_str(), Some("unit" | "workspace"))
+            && ty["modifiers"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag == "rust:needs-drop"))
+    }
+
     /// The type ID of `ty`, recording a structured type on first use.
     pub fn ty(&mut self, ty: Ty<'tcx>) -> String {
-        let spelling = ty.to_string();
-        let id = type_id(self.tcx, &spelling, ty);
-        if !self.types.contains_key(&id) {
-            self.types.insert(id.clone(), json!({}));
-            // One spelling reaches here with its lifetimes bound by a signature in one function
-            // and free or erased in another, and its record must not depend on which came
-            // first. No record reads a lifetime, only whether there are lifetime arguments.
-            let erased = ty::fold_regions(self.tcx, ty, |_, _| self.tcx.lifetimes.re_erased);
-            let mut record = self.type_record(erased);
-            record["id"] = json!(id);
-            record["spelling"] = json!(spelling);
-            if let Some(key) = super::sysroot::type_key(self.tcx, ty) {
-                record["key"] = json!(format!("rust:{key}"));
-            }
-            self.types.insert(id.clone(), record);
+        let id = type_id(self.tcx, &ty.to_string(), ty);
+        let class = function_pointers::key(self.tcx, ty);
+        if let Some(previous) = self.types.get_mut(&id) {
+            function_pointers::retain(previous, class);
+        } else {
+            self.record_type(&id, ty, class);
         }
         id
+    }
+
+    fn record_type(&mut self, id: &str, ty: Ty<'tcx>, class: Option<&str>) {
+        self.types.insert(id.to_owned(), json!({}));
+        // One spelling reaches here with its lifetimes bound by a signature in one function
+        // and free or erased in another, and its record must not depend on which came
+        // first. A function pointer's own quantified input survives this fold.
+        let erased = ty::fold_regions(self.tcx, ty, |_, _| self.tcx.lifetimes.re_erased);
+        let mut record = self.type_record(erased);
+        record["id"] = json!(id);
+        record["spelling"] = json!(ty.to_string());
+        let named = super::sysroot::type_key(self.tcx, ty).map(|key| format!("rust:{key}"));
+        if let Some(key) = named.or_else(|| class.map(str::to_owned)) {
+            record["key"] = json!(key);
+        }
+        self.types.insert(id.to_owned(), record);
     }
 
     /// IDs of the records `intern` makes for the items, in order.
@@ -646,6 +675,7 @@ impl<'tcx> Unit<'tcx> {
         }
         let modifiers: Vec<&str> = [
             (signature.safety().is_unsafe(), "unsafe"),
+            (signature.c_variadic(), "variadic"),
             (
                 signature.abi() != rustc_abi::ExternAbi::Rust,
                 "rust:foreign-abi",
@@ -712,6 +742,7 @@ impl<'tcx> Unit<'tcx> {
             items.range_struct(),
             items.range_from_struct(),
             items.range_to_struct(),
+            items.range_to_inclusive_struct(),
         ]
         .contains(&Some(adt.did()))
     }
@@ -736,21 +767,20 @@ impl<'tcx> Unit<'tcx> {
 
     /// A sum's variants in declaration order: shape, discriminant and fields.
     fn variants(&mut self, adt: ty::AdtDef<'tcx>, args: ty::GenericArgsRef<'tcx>) -> Vec<Value> {
-        let discriminants: Vec<i64> = adt
-            .discriminants(self.tcx)
-            .map(|(_, discriminant)| discriminant.val as i64)
-            .collect();
         adt.variants()
-            .iter()
-            .zip(discriminants)
-            .map(|(variant, discriminant)| {
+            .iter_enumerated()
+            .map(|(index, variant)| {
                 let shape = match variant.ctor_kind() {
                     Some(rustc_hir::def::CtorKind::Const) => "unit",
                     Some(rustc_hir::def::CtorKind::Fn) => "tuple",
                     None => "record",
                 };
-                json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
-                       "shape": shape, "discriminant": discriminant, "fields": self.fields(variant, args)})
+                let mut entry = json!({"name": variant.name.as_str(), "definition": self.definition(variant.def_id),
+                       "shape": shape, "fields": self.fields(variant, args)});
+                if let Some(value) = discriminants::declaration(self.tcx, adt, index) {
+                    entry["discriminant"] = json!(value);
+                }
+                entry
             })
             .collect()
     }
@@ -882,7 +912,7 @@ impl<'tcx> Unit<'tcx> {
     }
 
     // rstyle-allow(mutation_per_target): the unit interns referenced records as it builds them
-    /// A local, nongeneric constant's evaluated scalar value.
+    /// A local, nongeneric constant's evaluated literal value.
     fn constant_value(&mut self, def_id: DefId, id: &str) {
         let tcx = self.tcx;
         if !(def_id.is_local() || primitive_constant(tcx, def_id))
@@ -938,6 +968,11 @@ fn literal<'tcx>(
             .try_to_bool()
             .map(|value| json!({"kind": "bool", "value": value.to_string()})),
         ty::Tuple(items) if items.is_empty() => Some(json!({"kind": "unit", "value": "()"})),
+        ty::Tuple(items)
+            if (2..=32).contains(&items.len()) && items.iter().all(|item| item.is_bool()) =>
+        {
+            bool_tuple(tcx, def_id, ty, evaluated)
+        }
         ty::Int(_) => evaluated.try_to_scalar_int().map(
             |value| json!({"kind": "integer", "value": value.to_int(value.size()).to_string()}),
         ),
@@ -955,6 +990,57 @@ fn literal<'tcx>(
         }),
         _ => None,
     }
+}
+
+fn bool_literal(byte: &u8) -> Option<Value> {
+    match byte {
+        0 => Some(json!({"kind": "bool", "value": "false"})),
+        1 => Some(json!({"kind": "bool", "value": "true"})),
+        _ => None,
+    }
+}
+
+/// Only dense, already evaluated boolean tuples. The compiler's field
+/// offsets give declaration order even when storage order differs.
+fn bool_tuple<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    ty: Ty<'tcx>,
+    evaluated: rustc_middle::mir::ConstValue,
+) -> Option<Value> {
+    use rustc_middle::mir::{
+        ConstValue,
+        interpret::{GlobalAlloc, alloc_range},
+    };
+    let ty::Tuple(items) = ty.kind() else {
+        return None;
+    };
+    let ConstValue::Indirect { alloc_id, offset } = evaluated else {
+        return None;
+    };
+    let GlobalAlloc::Memory(allocation) = tcx.global_alloc(alloc_id) else {
+        return None;
+    };
+    let allocation = allocation.inner();
+    let environment = ty::TypingEnv::post_analysis(tcx, def_id);
+    let layout = tcx.layout_of(environment.as_query_input(ty)).ok()?;
+    if layout.fields.count() != items.len()
+        || layout.size.bytes() != u64::try_from(items.len()).ok()?
+        || layout.align.abi.bytes() != 1
+        || offset.bytes().checked_add(layout.size.bytes())? > allocation.size().bytes()
+    {
+        return None;
+    }
+    let bytes = allocation
+        .get_bytes_strip_provenance(&tcx, alloc_range(offset, layout.size))
+        .ok()?;
+    let values: Option<Vec<Value>> = (0..items.len())
+        .map(|index| {
+            let offset = usize::try_from(layout.fields.offset(index).bytes()).ok()?;
+            bool_literal(bytes.get(offset)?)
+        })
+        .collect();
+    Some(json!({"kind":"tuple","items":values?}))
 }
 
 /// A bool array constant's elements, read from its evaluated allocation.
@@ -986,24 +1072,39 @@ fn bool_array<'tcx>(
     }
     let range = alloc_range(offset, rustc_abi::Size::from_bytes(length));
     let bytes = allocation.get_bytes_strip_provenance(&tcx, range).ok()?;
-    let items: Option<Vec<Value>> = bytes
-        .iter()
-        .map(|byte| match byte {
-            0 => Some(json!({"kind": "bool", "value": "false"})),
-            1 => Some(json!({"kind": "bool", "value": "true"})),
-            _ => None,
-        })
-        .collect();
+    let items: Option<Vec<Value>> = bytes.iter().map(bool_literal).collect();
 
     Some(json!({"kind": "array", "items": items?}))
+}
+
+/// The compiler's identity of a type that mentions an anonymous return type of a trait method.
+/// Such a type prints as its bounds alone, so several can all read as `impl Copy`. The whole
+/// type is hashed because a list of the names in it would lose their order and number. The
+/// hash covers the crate's own identity, so it only compares types of one compilation.
+fn return_projection_id<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+    let projected = ty.walk().filter_map(|arg| arg.as_type()).any(|ty| {
+        matches!(
+            *ty.kind(),
+            ty::Alias(_, ty::AliasTy { kind: ty::AliasTyKind::Projection { def_id }, .. })
+                if tcx.is_impl_trait_in_trait(def_id)
+        )
+    });
+    // A signature binds its receiver's lifetime and has not normalized the alias. Its caller
+    // sees an erased lifetime and a rigid alias, and both have to give one ID.
+    projected.then(|| {
+        let erased = ty::fold_regions(tcx, ty, |_, _| tcx.lifetimes.re_erased);
+        let identity = ty::set_aliases_to_non_rigid(tcx, erased).skip_norm_wip();
+        format!("projection={:032x}", tcx.type_id_hash(identity).as_u128())
+    })
 }
 
 /// A type's ID: its spelling, and for a type mentioning type parameters their indices,
 /// since the same spelling names different parameters in different functions. A closure or
 /// coroutine is spelled by where it is written, which every one a macro expands at one call
 /// site shares, and a type declared inside a body by a path without the body, so a type
-/// mentioning either also names its definition.
-fn type_id(tcx: TyCtxt<'_>, spelling: &str, ty: Ty<'_>) -> String {
+/// mentioning either also names its definition. One that mentions an anonymous return type
+/// of a trait method adds its `return_projection_id`.
+fn type_id<'tcx>(tcx: TyCtxt<'tcx>, spelling: &str, ty: Ty<'tcx>) -> String {
     let parameters: BTreeSet<String> = ty
         .walk()
         .filter_map(|arg| arg.as_type())
@@ -1036,6 +1137,7 @@ fn type_id(tcx: TyCtxt<'_>, spelling: &str, ty: Ty<'_>) -> String {
             }
             _ => None,
         })
+        .chain(return_projection_id(tcx, ty))
         .collect();
     if parameters.is_empty() {
         return format!("type:{spelling}");
@@ -1089,19 +1191,18 @@ fn definition_kind(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> &'static st
 fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str> {
     match kind {
         DefKind::Fn | DefKind::AssocFn => {
-            let unsafe_call = tcx
-                .fn_sig(def_id)
-                .skip_binder()
-                .skip_binder()
-                .safety()
-                .is_unsafe();
+            let signature = tcx.fn_sig(def_id).skip_binder().skip_binder();
             let without_body = kind == DefKind::AssocFn
                 && tcx.trait_of_assoc(def_id).is_some()
                 && !tcx.associated_item(def_id).defaultness(tcx).has_value();
-            [(unsafe_call, "unsafe"), (without_body, "abstract")]
-                .into_iter()
-                .filter_map(|(holds, modifier)| holds.then_some(modifier))
-                .collect()
+            [
+                (signature.safety().is_unsafe(), "unsafe"),
+                (signature.c_variadic(), "variadic"),
+                (without_body, "abstract"),
+            ]
+            .into_iter()
+            .filter_map(|(holds, modifier)| holds.then_some(modifier))
+            .collect()
         }
         DefKind::Static { mutability, .. } if mutability.is_mut() => vec!["mutable"],
         _ => vec![],
@@ -1109,7 +1210,18 @@ fn modifiers(tcx: TyCtxt<'_>, def_id: DefId, kind: DefKind) -> Vec<&'static str>
 }
 
 /// Coverage this producer declares; every partial layer says what it leaves out.
-pub fn coverage() -> Value {
+pub fn coverage(functions: &[Value]) -> Value {
+    let calls = functions
+        .iter()
+        .filter(|f| f["extensions"]["rust:node-observations"].is_object())
+        .filter_map(|f| f["nodes"].as_array())
+        .flatten()
+        .any(|n| n["original_kind"] == "scope_call");
+    let implicit = if calls {
+        "Selected direct destructors on normal paths only. General implicit calls are unsupported"
+    } else {
+        "Destructors and implicit conversions are not emitted"
+    };
     let declare =
         |status: &str, description: &str| json!({"status": status, "description": description});
     json!({
@@ -1122,7 +1234,7 @@ pub fn coverage() -> Value {
             "integer-semantics": declare("approximated", "Integer widths and signedness are recorded where types are"),
             "mutability": declare("supported", "Binding mutability from HIR binding modes"),
             "aliasing": declare("approximated", "Places come from rustc's expression-use visitor for writes and exclusive borrows only"),
-            "implicit-calls": declare("unsupported", "Destructors and implicit conversions are not emitted"),
+            "implicit-calls": declare("unsupported", implicit),
             "constant-values": declare("unsupported", "Constant values are not emitted"),
             "evaluation-order": declare("supported", "Operands, assignments and branches in the order the language specifies"),
             "exceptional-flow": declare("unsupported", "A panic ends its path; unwinding is not a transfer"),

@@ -3,8 +3,11 @@
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
 mod late;
+mod local_initialization;
+mod resources;
 mod results;
 pub use late::written_late;
+pub(crate) use resources::attach as attach_resource_writes;
 pub use results::ResultEdge;
 mod package_init;
 pub(crate) use package_init::attach as attach_package_readiness;
@@ -810,6 +813,12 @@ pub struct ExecutionEdge {
 /// A function's derived flow facts, in terms of the node IDs of its document.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Derived {
+    /// Direct local reads, keyed by node, only for a fully checked scalar flow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_initialization: BTreeMap<String, local_initialization::Read>,
+    /// Last declared resource writes on a complete straight path to normal exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_exit: Option<resources::ResourceExit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_readiness: Option<package_init::Readiness>,
     /// Reachable returns at the program boundary and their effect on pending asynchronous calls.
@@ -928,14 +937,14 @@ fn each_reached<'f>(
 }
 
 /// The status a document or the function itself declares of a coverage entry.
-fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
+pub(super) fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
     function
         .and_then(|declarations| declarations.get(name))
         .or_else(|| document.get(name))
         .map(|capability| capability.status)
 }
 
-fn usable(status: Option<Status>) -> bool {
+pub(super) fn usable(status: Option<Status>) -> bool {
     matches!(status, Some(Status::Supported | Status::Approximated))
 }
 
@@ -989,10 +998,13 @@ fn written_in_part<'f>(function: &'f Function, flow: &Flow<'f>) -> BTreeSet<&'f 
 }
 
 /// A coverage table and the function's own override of it.
-type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
+pub(super) type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
 
 /// The layers and capabilities a function is covered by.
-fn entries<'c>(coverage: &'c Coverage, function: &'c Function) -> (Entries<'c>, Entries<'c>) {
+pub(super) fn entries<'c>(
+    coverage: &'c Coverage,
+    function: &'c Function,
+) -> (Entries<'c>, Entries<'c>) {
     let own = function.coverage.as_ref();
     let layers = (&coverage.layers, own.and_then(|own| own.layers.as_ref()));
     let capabilities = (
@@ -1031,6 +1043,16 @@ pub fn syntax_gap(coverage: &Coverage, function: &Function) -> Option<&'static s
         .iter()
         .any(|node| node.kind == NodeKind::Unsupported)
         .then_some(UNMODELED_SYNTAX)
+}
+
+/// Whether a frontend holds a function's whole tree with its children in the order they're
+/// evaluated, and gives its control flow. Like the flow facts, this accepts an approximated
+/// flow: an edge that is missing or wrong is for the reader to rule out.
+pub fn whole(coverage: &Coverage, function: &Function) -> bool {
+    let (layers, capabilities) = entries(coverage, function);
+    syntax_gap(coverage, function).is_none()
+        && usable(declared(layers, "cfg"))
+        && declared(capabilities, "evaluation-order") == Some(Status::Supported)
 }
 
 /// Why a function's tree isn't all of it, written as the reason's own text. Spelled as an
@@ -1100,9 +1122,14 @@ pub fn derive(coverage: &Coverage, function: &Function, tables: &Tables<'_>) -> 
         let derived = derived_of(coverage, (function, &flow), tables);
         Some((closure.node.clone(), derived))
     });
-    Derived {
+    let derived = Derived {
         closures: closures.collect(),
         ..derived_of(coverage, (function, &flow), tables)
+    };
+    let reads = local_initialization::inspect((coverage, function), tables, &flow, &derived);
+    Derived {
+        local_initialization: reads.unwrap_or_default(),
+        ..derived
     }
 }
 

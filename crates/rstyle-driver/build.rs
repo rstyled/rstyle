@@ -13,6 +13,14 @@ fn main() {
     let sysroot = String::from_utf8(output.stdout).expect("sysroot is not utf-8");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", sysroot.trim());
     println!("cargo:rerun-if-changed=build.rs");
+    // An unstaged source edit can rebuild the driver without touching the
+    // Git index. Refresh the producer label for its local crates as well.
+    for root in [".", "../rstyle-core", "../rstyle-capture"] {
+        println!("cargo:rerun-if-changed={root}/Cargo.toml");
+        println!("cargo:rerun-if-changed={root}/src");
+    }
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.lock");
     compiler_identity();
 }
 

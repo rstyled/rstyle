@@ -131,18 +131,13 @@ pub fn values(args: &CpgFlowArgs, format: Format) -> Result<(String, u8), String
     let output = match format {
         Format::Text => {
             let lines = functions
-                .flat_map(|r| {
-                    r.exact_values
-                        .iter()
-                        .flatten()
-                        .map(|(node, value)| format!("{}  {}  {:?}", r.name, node, value))
-                })
+                .flat_map(value_lines)
                 .collect::<Vec<_>>()
                 .join("\n");
             receipt::text(lines, &received.receipt)
         }
         Format::Json => {
-            let rows = functions.map(|r| json!({"compilation":r.compilation,"function":r.function,"root":r.root,"name":r.name,"known":r.exact_values})).collect::<Vec<_>>();
+            let rows = functions.map(value_row).collect::<Vec<_>>();
             receipt::json(
                 &json!({"schema":"rstyle.exact-values/1","functions":rows}),
                 &received.receipt,
@@ -150,6 +145,127 @@ pub fn values(args: &CpgFlowArgs, format: Format) -> Result<(String, u8), String
         }
     };
     Ok((output, 0))
+}
+
+fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    let exact = record
+        .exact_values
+        .iter()
+        .flatten()
+        .map(move |(node, value)| format!("{name}  {node}  {value:?}"));
+    let checks = record.representations.iter().map(move |(node, fact)| {
+        let word = fact.word.as_deref().unwrap_or("?");
+        format!(
+            "{name}  {node}  representation of {} ({word})  {:?}",
+            fact.argument, fact.status
+        )
+    });
+    let reads = record
+        .argument_reads
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(move |r| {
+            let operand = r.operand.as_deref().unwrap_or("-");
+            format!(
+                "{name}  {}  conditional argument {} ({operand})  {} {}  {:?}",
+                r.call, r.position, r.reader, r.read, r.outcome
+            )
+        });
+    let pair = record.argument_type_pair.iter().map(move |p| {
+        format!(
+            "{name}  {}  operand {} and request {} {}  type compatibility {:?}",
+            p.call, p.operand, p.body, p.request_site, p.compatibility
+        )
+    });
+    let storage = record.storage.iter().map(move |s| {
+        let section = s.section.as_deref().unwrap_or("-");
+        format!(
+            "{name}  {}  storage {:?}  section {section}",
+            s.identity, s.need
+        )
+    });
+    exact
+        .chain(checks)
+        .chain(outcome_lines(record))
+        .chain(access_lines(record))
+        .chain(reads)
+        .chain(pair)
+        .chain(storage)
+}
+
+/// How each built-in integer operation of a function ends, one line each.
+fn outcome_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    record.integer_outcomes.iter().map(move |(node, fact)| {
+        let cause = fact.cause.map_or(String::new(), |c| format!(" ({c:?})"));
+        format!(
+            "{name}  {node}  integer {}  {:?}{cause}  reached {:?}",
+            fact.operation, fact.status, fact.reach
+        )
+    })
+}
+
+/// How each access to an element ends, and each block evaluated while compiling.
+fn access_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    let accesses = record.element_accesses.iter().map(move |(node, fact)| {
+        let gives = fact.result.map_or(String::new(), |r| format!(" ({r:?})"));
+        format!(
+            "{name}  {node}  element {:?}  {:?}{gives}  reached {:?}",
+            fact.form, fact.status, fact.reach
+        )
+    });
+    let constants = record.required_constants.iter();
+    let constants =
+        constants.map(move |(node, fact)| format!("{name}  {node}  constant  {:?}", fact.status));
+    accesses.chain(constants)
+}
+
+fn value_row(record: &Record) -> serde_json::Value {
+    let mut row = json!({
+        "compilation": record.compilation, "function": record.function,
+        "root": record.root, "name": record.name, "known": record.exact_values,
+    });
+    let checks = &record.representations;
+    let outcomes = &record.integer_outcomes;
+    let accesses = &record.element_accesses;
+    let constants = &record.required_constants;
+    let storage = &record.storage;
+    let optional = [
+        (
+            "representations",
+            (!checks.is_empty()).then(|| json!(checks)),
+        ),
+        (
+            "integer_outcomes",
+            (!outcomes.is_empty()).then(|| json!(outcomes)),
+        ),
+        (
+            "element_accesses",
+            (!accesses.is_empty()).then(|| json!(accesses)),
+        ),
+        (
+            "required_constants",
+            (!constants.is_empty()).then(|| json!(constants)),
+        ),
+        (
+            "argument_reads",
+            record.argument_reads.as_ref().map(|reads| json!(reads)),
+        ),
+        (
+            "argument_type_pair",
+            record.argument_type_pair.as_ref().map(|pair| json!(pair)),
+        ),
+        ("storage", (!storage.is_empty()).then(|| json!(storage))),
+    ];
+    for (name, value) in optional {
+        if let Some(value) = value {
+            row[name] = value;
+        }
+    }
+    row
 }
 
 fn flow_text(functions: &[FlowRow]) -> String {

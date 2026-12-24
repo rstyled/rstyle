@@ -4,7 +4,7 @@
 //! A function's key is the sha256 of:
 //! - the facts' schema, the rstyle build that derived them and what the run asks of each function;
 //! - the document's own fields and its unit's; for analyses that evaluate local calls, also the unit's function bodies;
-//! - the document's tables: its definitions but where each is written, its types, and what its
+//! - the document's tables: its definitions but where each is written, its types, the declaration values a query reads, and what its
 //!   files table says of each file but its text;
 //! - the function as it serializes, offsets included, so a function that moved derives again;
 //! - for each file its spans lie in, its text from the comment lines core searches above the first
@@ -36,6 +36,7 @@
 use super::super::model::{Definition, Document, File, Function, Unit, spans_reached};
 use super::super::records::{self, Demand, Measured, Record};
 use super::{Objects, sha256};
+use crate::runtime_bounds::contracts::Profiles;
 use crate::wording::Wording;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -128,26 +129,37 @@ pub struct KeptDocument {
     pub records: Vec<Record>,
 }
 
+/// Every change to the set of supported value queries is also a new cache scope.
+fn analysis_scope(build: &str, demand: Demand) -> String {
+    let Demand {
+        graphs,
+        bounds,
+        values,
+        flow,
+        defects,
+    } = demand;
+    let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
+    if values {
+        asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
+        asked.push_str(" interval-membership=1 storage=1 integer-outcomes=1");
+        asked.push_str(" element-accesses=1 required-constants=1");
+    }
+    sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
+}
+
+fn scoped_key(scope: &str, name: &str) -> String {
+    sha256(format!("{scope}\n{name}").as_bytes())
+}
+
 impl FunctionFacts {
     /// The facts the store at `root` keeps for runs of the rstyle build named `build` asking
     /// `demand` of each function. With `verify`, a run derives every function again and fails
     /// when a kept record differs from it.
     pub fn new(root: &Path, build: &str, demand: Demand, verify: bool) -> Self {
-        let Demand {
-            graphs,
-            bounds,
-            values,
-            flow,
-            defects,
-        } = demand;
-        let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
-        if values {
-            asked.push_str(" values=true");
-        }
         FunctionFacts {
             root: root.to_path_buf(),
             objects: Objects::new(&root.join("objects")),
-            scope: sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes()),
+            scope: analysis_scope(build, demand),
             build: build.to_owned(),
             demand,
             verify,
@@ -325,7 +337,7 @@ impl FunctionFacts {
 
     /// The file name a map keeps `name`'s entry under in this store's scope.
     fn entry_key(&self, name: &str) -> String {
-        sha256(format!("{}\n{name}", self.scope).as_bytes())
+        scoped_key(&self.scope, name)
     }
 
     // rstyle-allow(side_effect_density): IO boundary: reads the indexes of a unit's facts packs
@@ -506,11 +518,14 @@ pub fn records_and_demand_in_manifest(
     if manifest["schema"] != FACTS_MANIFEST_SCHEMA {
         return Err(format!("{name} is not a facts manifest this reads"));
     }
-    let demand = match manifest.get("demand") {
+    let mut demand = match manifest.get("demand") {
         None => Demand::default(),
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| format!("{name} has invalid facts demand: {error}"))?,
     };
+    // Old manifests remain readable as historical records. An absent result
+    // only represents a current abstention if this query was in the run's scope.
+    demand.values = demand.values && current_values(&manifest, demand).is_some();
     if let Some(needed) = requested
         && !includes(demand, needed)
     {
@@ -534,8 +549,39 @@ pub fn records_and_demand_in_manifest(
     Ok((records, packs.len(), demand))
 }
 
+/// The explicit manifest reader bypasses both scoped map lookups used by
+/// FunctionFacts. Verify each document pack against a current unit map key.
+/// Empty runs carry no scope witness and cannot certify a values request.
+fn current_values(manifest: &Value, demand: Demand) -> Option<()> {
+    let scope = analysis_scope(manifest["build"].as_str()?, demand);
+    let maps = &manifest["maps"];
+    let mut current = BTreeSet::new();
+    for (key, entry) in maps[MAP].as_object()? {
+        let unit = entry["unit"].as_str()?;
+        if entry["schema"] != FACTS_SCHEMA || *key != scoped_key(&scope, unit) {
+            return None;
+        }
+        for pack in entry["packs"].as_array()? {
+            current.insert((unit, pack.as_str()?));
+        }
+    }
+    let documents = maps[DOCUMENTS].as_object()?;
+    for entry in documents.values() {
+        let derived = match entry.get("pack")? {
+            // A document without functions has no result that could be missing.
+            Value::Null => true,
+            pack => current.contains(&(entry["unit"].as_str()?, pack.as_str()?)),
+        };
+        if !derived || entry["schema"] != FACTS_SCHEMA {
+            return None;
+        }
+    }
+    (!documents.is_empty()).then_some(())
+}
+
 fn includes(available: Demand, needed: Demand) -> bool {
     (!needed.graphs || available.graphs)
+        && (!needed.values || available.values)
         && (!needed.bounds || available.bounds)
         && (!needed.flow || available.flow)
         && (!needed.defects || available.defects)
@@ -760,16 +806,7 @@ impl<'a> Keys<'a> {
             unit.files.iter().map(Said::of).collect::<Vec<_>>(),
         );
         shared.write(&tables).expect("a unit's tables serialize");
-        // A callee can change a caller's exact values, bounds or exit paths.
-        // Fingerprint bodies once for the analyses which can cross a call boundary.
-        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
-        let profiles = contracts.profiles(&unit.language.name, &document.producer);
-        let values = demand.bounds || demand.values;
-        if (values && profiles.scalar.is_some()) || (demand.flow && profiles.flow.is_some()) {
-            shared
-                .write(&functions)
-                .expect("the unit's functions serialize");
-        }
+        shared.dependencies(document, unit, demand);
         Keys {
             shared: shared.0.finalize().into(),
             definitions,
@@ -926,6 +963,37 @@ impl<'a> Said<'a> {
 struct Hashing(Sha256);
 
 impl Hashing {
+    fn dependencies(&mut self, document: &Document, unit: &Unit, demand: Demand) {
+        let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+        let profiles = contracts.profiles(&unit.language.name, &document.producer);
+        self.analyses(unit, &profiles, demand);
+    }
+
+    /// A callee can change a caller's exact values, bounds or exit paths.
+    /// Fingerprint bodies once for the analyses which can cross a call boundary.
+    fn analyses(&mut self, unit: &Unit, profiles: &Profiles<'_>, demand: Demand) {
+        let functions = unit.functions.as_deref().unwrap_or_default();
+        let values = demand.bounds || demand.values;
+        let pure = profiles.pure_expressions.filter(|_| values);
+        if pure.is_some_and(|p| p.named_constants) {
+            self.write(&unit.values)
+                .expect("declaration values serialize");
+        }
+        let queries = pure.filter(|_| demand.values);
+        if demand.values {
+            self.0.update(value_rules(profiles));
+        }
+        let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
+        if invokes
+            || queries.is_some_and(|p| p.argument_reads.is_some())
+            || (values && profiles.scalar.is_some())
+            || (demand.flow && profiles.flow.is_some())
+        {
+            self.write(&functions)
+                .expect("the unit's functions serialize");
+        }
+    }
+
     fn for_scope(scope: &str, document: &Document) -> Self {
         let mut shared = Self::default();
         shared.0.update(scope.as_bytes());
@@ -951,9 +1019,27 @@ impl Write for Hashing {
     }
 }
 
+/// The rules that only queries for values read, in the bytes that a shared key takes in.
+fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
+    let values = profiles.pure_expressions.map(|rules| {
+        let rules = (
+            &rules.interval_membership,
+            &rules.argument_reads,
+            &rules.integer_outcomes,
+            &rules.element_accesses,
+            &rules.required_constants,
+        );
+        serde_json::to_vec(&rules).expect("value rules serialize")
+    });
+    let storage = profiles.storage.map(|rules| {
+        serde_json::to_vec(&(&rules.shared_write, &rules.section)).expect("storage rules serialize")
+    });
+    [values, storage].into_iter().flatten().flatten().collect()
+}
+
 /// What every function of a document reads of the document beyond its tables and functions:
-/// its own fields and its unit's. Core reads none of the unit's namespaces, imports, values or
-/// instances.
+/// its own fields and its unit's. The shared key separately covers declaration values
+/// and callee bodies for analyses that consult them.
 fn own_fields(document: &Document) -> String {
     let Document {
         schema_version,

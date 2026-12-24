@@ -96,6 +96,23 @@ fn holds_unnamed(kind: ty::TyKind<'_>) -> bool {
     }
 }
 
+/// These standard queries inspect a type without receiving any value of
+/// that type. A callable nested in the type cannot run during the query.
+fn type_layout_query(tcx: ty::TyCtxt<'_>, callee: DefId) -> bool {
+    let Some(name) = tcx.get_diagnostic_name(callee) else {
+        return false;
+    };
+    if !matches!(name.as_str(), "mem_size_of" | "mem_align_of")
+        || callee.is_local()
+        || tcx.lang_items().sized_trait().map(|item| item.krate) != Some(callee.krate)
+        || tcx.def_kind(callee) != DefKind::Fn
+    {
+        return false;
+    }
+    let signature = tcx.fn_sig(callee).instantiate_identity().skip_binder();
+    signature.inputs().is_empty() && signature.output().is_usize()
+}
+
 /// A standard callee may run other code through callable arguments, or through an implementation
 /// one of its bounds selects, such as `PartialEq::ne`, `Into::into` or `sort` on workspace items.
 pub(crate) fn ran<'tcx>(
@@ -105,6 +122,9 @@ pub(crate) fn ran<'tcx>(
     arguments: ty::GenericArgsRef<'tcx>,
 ) -> Ran<'tcx> {
     let mut ran = Ran::default();
+    if type_layout_query(tcx, callee) {
+        return ran;
+    }
     for ty in arguments.types() {
         ran.handed(tcx, owner.to_def_id(), ty);
     }
@@ -249,8 +269,39 @@ pub(crate) fn operation(tcx: ty::TyCtxt<'_>, callee: DefId) -> Option<String> {
         .skip_norm_wip();
     match type_key(tcx, self_ty) {
         Some(owner) => Some(key(&owner, tcx, callee)),
+        None if const_slice_length(tcx, callee, self_ty) => {
+            Some(key("const_slice_ptr", tcx, callee))
+        }
         None => implementation_operation(tcx, callee),
     }
+}
+
+/// The standard raw slice length query has no diagnostic item. Identify its
+/// inherent declaration without assigning a general key to raw pointers.
+fn const_slice_length<'tcx>(tcx: ty::TyCtxt<'tcx>, member: DefId, owner: Ty<'tcx>) -> bool {
+    let ty::RawPtr(target, rustc_hir::Mutability::Not) = owner.kind() else {
+        return false;
+    };
+    let ty::Slice(element) = target.kind() else {
+        return false;
+    };
+    if !matches!(element.kind(), ty::Param(parameter) if parameter.index == 0)
+        || tcx.lang_items().sized_trait().map(|id| id.krate) != Some(member.krate)
+        || tcx.inherent_impl_of_assoc(member).is_none()
+        || !tcx
+            .opt_associated_item(member)
+            .is_some_and(|item| item.is_method())
+        || tcx.item_name(member) != sym::len
+        || tcx.generics_of(member).count() != 1
+        || !tcx.is_const_fn(member)
+    {
+        return false;
+    }
+    let signature = tcx.fn_sig(member).instantiate_identity().skip_binder();
+    signature.inputs() == std::slice::from_ref(&owner)
+        && signature.output().is_usize()
+        && !signature.safety().is_unsafe()
+        && !signature.c_variadic()
 }
 
 /// Key of a standard free function by the path it's defined at, as its stable identity names
@@ -259,7 +310,18 @@ pub(crate) fn operation(tcx: ty::TyCtxt<'_>, callee: DefId) -> Option<String> {
 /// body or a foreign block, has no key.
 pub(crate) fn function_operation(tcx: ty::TyCtxt<'_>, function: DefId) -> Option<String> {
     let parent = tcx.opt_parent(function)?;
-    (tcx.def_kind(parent) == DefKind::Mod).then(|| path_key(tcx, function))
+    if tcx.def_kind(parent) != DefKind::Mod {
+        return None;
+    }
+    let operation = path_key(tcx, function);
+    // An alternative core library can supply lang items and a namesake ordinary
+    // function. Only the compiler intrinsic promises a bitwise transfer.
+    if operation == "rust:core::intrinsics::transmute"
+        && !tcx.is_intrinsic(function, sym::transmute)
+    {
+        return None;
+    }
+    Some(operation)
 }
 
 /// Key of a trait implementation's member whose self type has no compiler name, such as the

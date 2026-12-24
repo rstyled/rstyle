@@ -1,5 +1,8 @@
 use super::*;
 use crate::cpg::layout::{self, Parsed};
+use crate::runtime_bounds::contracts::{
+    ElementAccesses, IntegerOutcomes, Overflow, PureExpressions, RequiredConstants,
+};
 use serde_json::Value;
 
 const ALL: Demand = Demand {
@@ -914,4 +917,535 @@ fn changes_to_a_callee_invalidate_queries_that_read_its_body() {
     let basic = Demand::default();
     assert_ne!(caller_key(&before, basic), caller_key(&unsupported, basic));
     assert_eq!(caller_key(&before, basic), caller_key(&after, basic));
+}
+
+#[test]
+fn values_keys_keep_the_producer_revision_and_target_even_under_one_profile() {
+    let [before, _] = callee_edit();
+    let demand = Demand {
+        values: true,
+        ..Default::default()
+    };
+    let original = caller_key(&before, demand);
+    let mut revised = before.clone();
+    revised.producer.revision = Some("different".into());
+    assert_ne!(original, caller_key(&revised, demand));
+    let mut retargeted = before.clone();
+    retargeted.unit.as_mut().unwrap().target.triple = "another".into();
+    assert_ne!(original, caller_key(&retargeted, demand));
+    let mut toolchain = before;
+    toolchain.unit.as_mut().unwrap().toolchain.commit = Some("changed".into());
+    assert_ne!(original, caller_key(&toolchain, demand));
+}
+
+fn values_only() -> Demand {
+    Demand {
+        values: true,
+        ..Default::default()
+    }
+}
+
+fn refused_values(store: &Path, name: &str) {
+    let err = records_and_demand_in_manifest(store, name, Some(values_only())).unwrap_err();
+    assert!(err.contains("does not guarantee"), "{err}");
+}
+
+#[test]
+fn an_unrequested_or_missing_values_demand_cannot_supply_an_analysis() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", ALL, false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let name = facts.finish().unwrap().manifest;
+    refused_values(store.path(), &name);
+    let objects = Objects::new(&store.path().join("objects"));
+    let mut legacy: Value = serde_json::from_slice(&objects.get(&name).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("demand");
+    let old = objects.put(legacy.to_string().as_bytes()).unwrap();
+    refused_values(store.path(), &old);
+    assert!(records_in_manifest(store.path(), &old).is_ok());
+}
+
+#[test]
+fn the_original_values_scope_cannot_claim_new_comparisons() {
+    let store = tempfile::tempdir().unwrap();
+    let wanted = values_only();
+    let facts = FunctionFacts::new(store.path(), "build", wanted, false);
+    let doc = document(&example());
+    facts.records(&doc, Some("sha256:a")).unwrap();
+    let current = facts.finish().unwrap().manifest;
+    let (_, packs, demand) =
+        records_and_demand_in_manifest(store.path(), &current, Some(wanted)).unwrap();
+    assert_eq!((packs, demand), (1, wanted));
+
+    let objects = Objects::new(&store.path().join("objects"));
+    let mut old: Value = serde_json::from_slice(&objects.get(&current).unwrap()).unwrap();
+    let units = old["maps"][MAP].as_object_mut().unwrap();
+    let unit = &doc.unit.as_ref().unwrap().id;
+    let group = units.remove(&facts.entry_key(unit)).unwrap();
+    let earlier = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    let scope = sha256(format!("{FACTS_SCHEMA}\nbuild\n{earlier}").as_bytes());
+    units.insert(scoped_key(&scope, unit), group);
+    let name = objects.put(old.to_string().as_bytes()).unwrap();
+    refused_values(store.path(), &name);
+    let (historical, _, demand) =
+        records_and_demand_in_manifest(store.path(), &name, None).unwrap();
+    assert!(!historical.is_empty());
+    assert!(!demand.values);
+}
+
+#[test]
+fn each_values_pack_must_belong_to_its_own_unit_under_the_current_schema() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    let read = facts.records(&document(&example()), Some("sha256:a"));
+    assert!(!read.unwrap().is_empty());
+    let name = facts.finish().unwrap().manifest;
+    let objects = Objects::new(&store.path().join("objects"));
+    let kept: Value = serde_json::from_slice(&objects.get(&name).unwrap()).unwrap();
+    for (map, field) in [
+        (DOCUMENTS, "unit"),
+        (DOCUMENTS, "schema"),
+        (MAP, "unit"),
+        (MAP, "schema"),
+    ] {
+        let mut edited = kept.clone();
+        let entries = edited["maps"][map].as_object_mut().unwrap();
+        entries.values_mut().next().unwrap()[field] = json!("another");
+        let name = objects.put(edited.to_string().as_bytes()).unwrap();
+        refused_values(store.path(), &name);
+        assert!(records_in_manifest(store.path(), &name).is_ok());
+    }
+}
+
+#[test]
+fn a_document_without_functions_has_no_missing_values() {
+    let store = tempfile::tempdir().unwrap();
+    let mut empty = example();
+    empty["unit"]["functions"] = json!([]);
+    empty["unit"]["id"] = json!("unit:empty");
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    for (doc, digest) in [(empty, "sha256:a"), (example(), "sha256:b")] {
+        facts.records(&document(&doc), Some(digest)).unwrap();
+        let name = facts.finish().unwrap().manifest;
+        let (rows, _, demand) =
+            records_and_demand_in_manifest(store.path(), &name, Some(values_only())).unwrap();
+        assert_eq!(rows.is_empty(), digest == "sha256:a");
+        assert!(demand.values);
+    }
+}
+
+#[test]
+fn removing_an_optional_type_key_changes_the_values_cache_key() {
+    let mut doc: Document =
+        serde_json::from_str(include_str!("../../argument_reads/sample.json")).unwrap();
+    let key = |doc: &Document| {
+        let unit = doc.unit.as_ref().unwrap();
+        let caller = &unit.functions.as_ref().unwrap()[1];
+        let keys = Keys::new(doc, unit, "scope", values_only());
+        keys.key(caller).unwrap()
+    };
+    let before = key(&doc);
+    let ty = &mut doc.unit.as_mut().unwrap().types[2];
+    assert_eq!(ty.key.take().as_deref(), Some("sample:signed"));
+    assert_ne!(before, key(&doc));
+}
+
+#[test]
+fn a_run_that_kept_no_document_does_not_answer_for_values() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    refused_values(store.path(), &facts.finish().unwrap().manifest);
+}
+
+/// The value rules as they are, then a copy for each single change to one of them.
+fn changed_value_rules(rules: &PureExpressions) -> Vec<PureExpressions> {
+    let mut edited = vec![rules.clone(); 14];
+    assert!(edited[1].interval_membership.take().is_some());
+    assert!(edited[2].argument_reads.take().is_some());
+    assert!(edited[3].integer_outcomes.take().is_some());
+    let outcomes = |rules: &mut PureExpressions, edit: fn(&mut IntegerOutcomes)| {
+        edit(rules.integer_outcomes.as_mut().unwrap());
+    };
+    outcomes(&mut edited[4], |rules| {
+        let moved = rules.by_mode.pop_first().unwrap();
+        rules.always.insert(moved);
+    });
+    outcomes(&mut edited[5], |rules| rules.masked_distance = false);
+    outcomes(&mut edited[6], |rules| rules.transparent_modifiers.clear());
+    outcomes(&mut edited[7], |rules| {
+        rules.in_order.insert("and".into(), "&&".into());
+    });
+    assert!(edited[8].element_accesses.take().is_some());
+    assert!(edited[9].required_constants.take().is_some());
+    let accesses = |rules: &mut PureExpressions, edit: fn(&mut ElementAccesses)| {
+        edit(rules.element_accesses.as_mut().unwrap());
+    };
+    accesses(&mut edited[10], |rules| rules.checked_index = false);
+    accesses(&mut edited[11], |rules| rules.lookups.clear());
+    let constants = |rules: &mut PureExpressions, edit: fn(&mut RequiredConstants)| {
+        edit(rules.required_constants.as_mut().unwrap());
+    };
+    constants(&mut edited[12], |rules| rules.overflow = Overflow::Wrapping);
+    constants(&mut edited[13], |rules| rules.modifiers.clear());
+    edited
+}
+
+#[test]
+fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles(&unit.language.name, &doc.producer);
+    let edited = changed_value_rules(profiles.pure_expressions.unwrap());
+    let keys = |demand: Demand| -> Vec<_> {
+        let edited = edited.iter().map(|rules| {
+            let selected = Profiles {
+                pure_expressions: Some(rules),
+                ..Default::default()
+            };
+            let mut hashing = Hashing::default();
+            hashing.analyses(unit, &selected, demand);
+            hex(&hashing.0.finalize())
+        });
+        edited.collect()
+    };
+    let values = keys(values_only());
+    assert_eq!(values.iter().collect::<BTreeSet<_>>().len(), values.len());
+    for unrelated in [
+        ALL,
+        Demand {
+            bounds: true,
+            ..Default::default()
+        },
+        Demand {
+            flow: true,
+            ..Default::default()
+        },
+    ] {
+        let kept = keys(unrelated);
+        assert!(kept.iter().all(|key| *key == kept[0]));
+    }
+}
+
+/// Each supported set of value queries before this one, as its scope named it.
+const EARLIER_VALUES: [&str; 7] = [
+    "",
+    " interval-membership=1",
+    " argument-type-pair=1",
+    " argument-type-pair=1 interval-membership=1",
+    " argument-type-pair=1 interval-membership=1 integer-outcomes=1",
+    " argument-type-pair=1 interval-membership=1 storage=1",
+    " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
+];
+
+#[test]
+fn a_new_value_query_leaves_the_scope_of_every_other_demand() {
+    let named = |asked: &str| sha256(format!("{FACTS_SCHEMA}\nbuild\n{asked}").as_bytes());
+    let scope = |demand| analysis_scope("build", demand);
+    assert_eq!(
+        scope(ALL),
+        named("graphs=true bounds=true flow=true defects=true")
+    );
+    assert_eq!(
+        scope(Demand::default()),
+        named("graphs=false bounds=false flow=false defects=false")
+    );
+    let base = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    for queries in EARLIER_VALUES {
+        assert_ne!(scope(values_only()), named(&format!("{base}{queries}")));
+    }
+}
+
+/// A copy of a manifest that says it's of another build or under another scope's names.
+fn renamed(store: &Path, name: &str, (build, scope): (&str, &str)) -> String {
+    let objects = Objects::new(&store.join("objects"));
+    let mut manifest: Value = serde_json::from_slice(&objects.get(name).unwrap()).unwrap();
+    for map in [MAP, DOCUMENTS] {
+        let entries = manifest["maps"][map].as_object_mut().unwrap();
+        let old = std::mem::take(entries);
+        for (_, entry) in old {
+            let digest = if map == MAP {
+                entry["unit"].as_str().unwrap()
+            } else {
+                "sha256:a"
+            };
+            entries.insert(scoped_key(scope, digest), entry.clone());
+        }
+    }
+    manifest["build"] = build.into();
+    objects.put(manifest.to_string().as_bytes()).unwrap()
+}
+
+#[test]
+fn a_manifest_of_an_earlier_value_scope_is_history_but_no_answer() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", values_only(), false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let current = facts.finish().unwrap().manifest;
+    // The names are read back as written, so the refusals below are of the scope alone.
+    let same = renamed(store.path(), &current, ("build", &facts.scope));
+    assert!(records_and_demand_in_manifest(store.path(), &same, Some(values_only())).is_ok());
+
+    let base = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    for build in ["build", "another"] {
+        for queries in EARLIER_VALUES {
+            let asked = format!("{FACTS_SCHEMA}\n{build}\n{base}{queries}");
+            let scope = sha256(asked.as_bytes());
+            let stale = renamed(store.path(), &current, (build, &scope));
+            refused_values(store.path(), &stale);
+            let (kept, _) = records_in_manifest(store.path(), &stale).unwrap();
+            assert!(!kept.is_empty(), "{queries}");
+        }
+    }
+}
+
+/// A captured body the outcomes are read from, and its key when values are asked for.
+fn outcome_key(value: &Value, name: &str, demand: Demand) -> String {
+    let document = document(value);
+    let unit = document.unit.as_ref().unwrap();
+    let functions = unit.functions.as_deref().unwrap();
+    let function = functions.iter().find(|f| f.name == name).unwrap();
+    let keys = Keys::new(&document, unit, "scope", demand);
+    keys.key(function).unwrap()
+}
+
+fn captured_outcomes() -> Value {
+    serde_json::from_str(include_str!("../../testdata/integer-outcomes.cpg.json")).unwrap()
+}
+
+/// Puts a call in the text of `later` that no table has. Every span stays as it was.
+fn with_a_call_in_later(content: &mut Value) {
+    let before = content.as_str().unwrap().to_owned();
+    let after = before.replace("later() -> i32 { let x", "later() -> i32 { f();x");
+    assert_ne!(before, after);
+    assert_eq!(before.len(), after.len());
+    *content = json!(after);
+}
+
+fn place(doc: &Value, name: &str) -> usize {
+    let functions = doc["unit"]["functions"].as_array().unwrap();
+    functions.iter().position(|f| f["name"] == name).unwrap()
+}
+
+fn without_its_last_edge(doc: &mut Value, function: usize) {
+    let edges = &mut doc["unit"]["functions"][function]["cfg"]["edges"];
+    edges.as_array_mut().unwrap().pop();
+}
+
+type Edit<'e> = (&'e str, &'e dyn Fn(&mut Value));
+
+#[test]
+fn everything_an_outcome_is_read_from_is_in_its_key() {
+    let doc = captured_outcomes();
+    let later = place(&doc, "later");
+    let partial = json!({"status":"approximated","description":"stated"});
+    let edits: [Edit<'_>; 9] = [
+        ("overflow mode", &|d| {
+            d["unit"]["semantics"]["integer_overflow"] = json!("wrapping")
+        }),
+        ("tree layer", &|d| {
+            d["coverage"]["layers"]["ast"] = partial.clone()
+        }),
+        ("flow layer", &|d| {
+            d["coverage"]["layers"]["cfg"] = json!({"status":"unsupported","description":"no"});
+        }),
+        ("order capability", &|d| {
+            d["coverage"]["capabilities"]["evaluation-order"] = partial.clone();
+        }),
+        ("own coverage", &|d| {
+            d["unit"]["functions"][later]["coverage"] =
+                json!({"capabilities":{"evaluation-order":partial}});
+        }),
+        ("flow edge", &|d| without_its_last_edge(d, later)),
+        ("statement", &|d| {
+            with_a_call_in_later(&mut d["unit"]["files"][0]["content"]);
+        }),
+        ("comment language", &|d| {
+            d["producer"]["namespace"] = json!("another")
+        }),
+        ("producer", &|d| d["producer"]["version"] = json!("0.2.0")),
+    ];
+    let before = outcome_key(&doc, "later", values_only());
+    for (what, edit) in edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(
+            before,
+            outcome_key(&edited, "later", values_only()),
+            "{what}"
+        );
+    }
+}
+
+/// Values read callees' bodies too, so their keys do hold it.
+#[test]
+fn a_key_without_callees_leaves_out_another_functions_flow() {
+    let doc = captured_outcomes();
+    let mut other = doc.clone();
+    without_its_last_edge(&mut other, place(&doc, "guarded"));
+    let basic = Demand::default();
+    assert_eq!(
+        outcome_key(&doc, "later", basic),
+        outcome_key(&other, "later", basic)
+    );
+}
+
+fn outcome_records(
+    store: &Path,
+    (build, demand): (&str, Demand),
+    doc: &Value,
+) -> (Vec<Record>, Kept) {
+    let facts = FunctionFacts::new(store, build, demand, false);
+    let digest = sha256(doc.to_string().as_bytes());
+    let records = match facts.kept_document(&digest) {
+        Some(kept) => kept.records,
+        None => facts.records(&document(doc), Some(&digest)).unwrap(),
+    };
+    (records, facts.finish().unwrap())
+}
+
+/// The reach and ending of `later`'s operations, in the order of their names.
+fn endings(records: &[Record]) -> Vec<(String, String)> {
+    let record = records
+        .iter()
+        .find(|r| r.function.contains("later"))
+        .unwrap();
+    let facts = record.integer_outcomes.values();
+    let mut found: Vec<_> = facts
+        .map(|fact| {
+            (
+                fact.operation.clone(),
+                format!("{:?} {:?}", fact.reach, fact.status),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn an_edited_document_never_reads_the_outcomes_of_the_one_before() {
+    let store = tempfile::tempdir().unwrap();
+    let asked = ("build", values_only());
+    let doc = captured_outcomes();
+    let ends = |add: &str, div: &str| {
+        vec![
+            ("add".to_owned(), add.to_owned()),
+            ("div".to_owned(), div.to_owned()),
+        ]
+    };
+    let whole = ends("Never Unknown", "Always Raises");
+    let (cold, first) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((endings(&cold), first.reused), (whole.clone(), 0));
+    let (warm, again) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((texts(&warm), again.derived), (texts(&cold), 0));
+
+    let mut partial = doc.clone();
+    partial["coverage"]["capabilities"]["evaluation-order"]["status"] = json!("approximated");
+    let mut lost = doc.clone();
+    with_a_call_in_later(&mut lost["unit"]["files"][0]["content"]);
+    for edited in [partial, lost] {
+        let (records, _) = outcome_records(store.path(), asked, &edited);
+        assert_eq!(endings(&records), ends("Unknown Unknown", "Unknown Raises"));
+    }
+    let (back, kept) = outcome_records(store.path(), asked, &doc);
+    assert_eq!((endings(&back), kept.derived), (whole, 0));
+}
+
+#[test]
+fn asking_for_values_leaves_the_other_demands_reusable() {
+    let store = tempfile::tempdir().unwrap();
+    let doc = captured_outcomes();
+    let (_, before) = outcome_records(store.path(), ("build", ALL), &doc);
+    let (_, values) = outcome_records(store.path(), ("build", values_only()), &doc);
+    assert_eq!(values.reused, 0);
+    let (_, after) = outcome_records(store.path(), ("build", ALL), &doc);
+    assert!(before.derived > 0);
+    assert_eq!((after.derived, after.reused), (0, before.derived));
+}
+
+#[test]
+fn a_changed_storage_rule_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    doc.producer.version = "0.1.0".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles("rust", &doc.producer);
+    let rules = profiles.storage.unwrap().clone();
+    let mut edited = [rules.clone(), rules.clone(), rules];
+    assert!(edited[1].shared_write.pop().is_some());
+    edited[2].section.push('x');
+    let keys = |demand: Demand| {
+        edited.each_ref().map(|rules| {
+            let selected = Profiles {
+                storage: Some(rules),
+                ..Default::default()
+            };
+            let mut hashing = Hashing::default();
+            hashing.analyses(unit, &selected, demand);
+            hex(&hashing.0.finalize())
+        })
+    };
+    let [all, fewer_types, other_section] = keys(values_only());
+    assert_ne!(all, fewer_types);
+    assert_ne!(all, other_section);
+    assert_ne!(fewer_types, other_section);
+    let bounds = keys(Demand {
+        bounds: true,
+        ..Default::default()
+    });
+    assert!(bounds.iter().all(|key| *key == bounds[0]));
+}
+
+#[test]
+fn upgrading_values_scope_invalidates_both_lookup_paths_once() {
+    for old in EARLIER_VALUES {
+        upgraded_once(old);
+    }
+}
+
+/// A run with one of the earlier query sets, then two runs with the current one.
+fn upgraded_once(queries: &str) {
+    let store = tempfile::tempdir().unwrap();
+    let doc = document(&example());
+    let wanted = values_only();
+    let digest = "sha256:a";
+    let mut earlier = FunctionFacts::new(store.path(), "build", wanted, false);
+    let asked = "graphs=false bounds=false flow=false defects=false values=true argument-reads=1";
+    let text = format!("{FACTS_SCHEMA}\nbuild\n{asked}{queries}");
+    earlier.scope = sha256(text.as_bytes());
+    assert_ne!(earlier.scope, analysis_scope("build", wanted));
+    let original = earlier.records(&doc, Some(digest)).unwrap();
+    assert!(!original.is_empty());
+    let legacy = earlier.finish().unwrap();
+    refused_values(store.path(), &legacy.manifest);
+
+    let current = FunctionFacts::new(store.path(), "build", wanted, false);
+    assert!(current.kept_document(digest).is_none());
+    let fresh = current.records(&doc, Some(digest)).unwrap();
+    assert_eq!(texts(&fresh), texts(&original));
+    let upgraded = current.finish().unwrap();
+    assert_eq!(upgraded.reused, 0);
+    assert_eq!(upgraded.derived, fresh.len());
+
+    let warm = FunctionFacts::new(store.path(), "build", wanted, false);
+    let entries = warm.kept_document(digest).unwrap();
+    assert_eq!(texts(&entries.records), texts(&fresh));
+    let kept = warm.finish().unwrap();
+    assert_eq!(kept.reused, fresh.len());
+    let (rows, _, demand) =
+        records_and_demand_in_manifest(store.path(), &kept.manifest, Some(wanted)).unwrap();
+    assert_eq!(demand, wanted);
+    assert_eq!(rows.len(), fresh.len());
+    for (read, expected) in rows.iter().zip(&fresh) {
+        assert_eq!(read.function, expected.function);
+        assert_eq!(read.exact_values, expected.exact_values);
+        assert_eq!(read.argument_type_pair, expected.argument_type_pair);
+    }
 }

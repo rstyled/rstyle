@@ -1,6 +1,7 @@
 //! Explicit return operands that reach a normal exit in this flow.
 
 use super::super::model::{Function, Literal, Node, NodeKind, Value};
+use super::super::tree::{Body, scope_end};
 use super::{Flow, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -136,17 +137,47 @@ impl Delivery<'_, '_> {
         (from != to && reached && kind == "return").then_some(end)
     }
 
-    fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
-        let [child] = ret.children.as_slice() else {
+    /// A return makes its one operand before its trailing scope calls. Each
+    /// call must dominate the next and the last must dominate the return.
+    fn scope_sequence(&self, body: &Body<'_>, expr: &Node, ret: &Node) -> Option<()> {
+        if !body.has_source(expr).ok()? {
             return None;
-        };
+        }
+        let mut before = self.flow.vertex(&expr.id)?;
+        for id in ret.children.iter().skip(1) {
+            let call = body.node(id).ok()?;
+            if call.kind != NodeKind::Call || body.return_operand(call).ok()? {
+                return None;
+            }
+            let next = self.flow.vertex(id)?;
+            if next == before || !self.dom.contains(before, next) {
+                return None;
+            }
+            before = next;
+        }
+        let end = self.flow.vertex(&ret.id)?;
+        self.dom.contains(before, end).then_some(())
+    }
+
+    fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
+        let child = ret.children.first()?;
         let expr = index.nodes.get(child.as_str())?;
         if expr.kind == NodeKind::Unsupported {
             return None;
         }
         let end = self.destination(expr, ret)?;
         let cleanup = end != self.exit;
-        let (value, context) = index.values(expr, ret, cleanup).unwrap_or_default();
+        let trailing = ret.children.len() > 1;
+        if trailing || scope_end(expr) {
+            self.scope_sequence(index.scopes.as_ref()?, expr, ret)?;
+        }
+        // A scope call could change the object. Preserve only its origin and
+        // type, never its earlier value or an overlapping finally transfer.
+        let (value, context) = if trailing {
+            (None, None)
+        } else {
+            index.values(expr, ret, cleanup).unwrap_or_default()
+        };
         if cleanup {
             context.as_ref()?;
             self.cleanup(index, end)?;
@@ -235,6 +266,7 @@ pub(super) fn derive(
 }
 
 struct Index<'a> {
+    scopes: Option<Body<'a>>,
     nodes: HashMap<&'a str, &'a Node>,
     facts: HashMap<&'a str, Option<&'a Value>>,
     initial: Option<(&'static str, &'a Json)>,
@@ -252,7 +284,15 @@ impl<'a> Index<'a> {
                     .or_insert(Some(fact));
             }
         }
+        // Only scope calls need a checked syntax tree. Ordinary result edges
+        // continue to use the flow's own node index.
+        let scopes = if function.nodes.iter().any(scope_end) {
+            Body::new(function).ok()
+        } else {
+            None
+        };
         Self {
+            scopes,
             nodes,
             facts,
             initial: initial_call(function),

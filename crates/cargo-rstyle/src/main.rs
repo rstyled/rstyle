@@ -186,7 +186,10 @@ enum CpgCommand {
     Patterns(CpgPatternsArgs),
     /// Derive each function's dominators, post-dominators and dependence graph.
     Flow(CpgFlowArgs),
-    /// Report exact primitive values established at individual CPG expression nodes.
+    /// Report exact primitive values and representation checks at individual CPG nodes.
+    ///
+    /// A representation check applies if the operation executes. It can appear in an
+    /// unreachable branch and does not establish the value of the call.
     Values(CpgFlowArgs),
     /// Run the selected analyses over a run's documents in one pass.
     Analyze(CpgAnalyzeArgs),

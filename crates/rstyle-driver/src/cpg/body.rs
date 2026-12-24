@@ -4,7 +4,13 @@
 //! one node whose source children come first, followed by the lowering's own
 //! nodes as synthetic children, so every expression rustc walks has a node. A
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
-//! lowering's pattern; the lowering's temporaries are left out.
+//! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
+
+mod cleanup;
+mod drop_scopes;
+mod ignored_patterns;
+mod resource_writes;
+mod transfers;
 
 use super::compiler;
 use super::sysroot::Ran;
@@ -32,12 +38,16 @@ pub struct Builder<'u, 'tcx> {
     claimed: HashSet<HirId>,
     lowering: Option<&'static str>,
     pub emitted: HashSet<HirId>,
-    /// Nodes whose type is `!`: a call among them never returns.
+    /// Never-returning calls and diverging reads of never-typed names.
     pub diverging: HashSet<String>,
     bound: HashSet<HirId>,
     pub nodes: Vec<Value>,
+    /// Names ignored by patterns retain their references and evaluation sites.
+    pub unread: HashSet<String>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
+    /// Compiler observations keyed by node, separate from the shared syntax fields.
+    pub node_observations: serde_json::Map<String, Value>,
 }
 
 /// The parts of a node before it is recorded.
@@ -77,8 +87,10 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             diverging: HashSet::new(),
             bound: HashSet::new(),
             nodes: vec![],
+            unread: HashSet::new(),
             symbols: vec![],
             refs: vec![],
+            node_observations: serde_json::Map::new(),
         }
     }
 
@@ -90,10 +102,27 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         format!("s{}.{}", self.prefix, hir_id.local_id.as_u32())
     }
 
+    fn observe(&mut self, id: String, field: &str, value: Value) {
+        self.node_observations
+            .entry(id)
+            .or_insert_with(|| json!({}))[field] = value;
+    }
+
+    fn node_shape(&mut self, hir_id: HirId, mut shape: Shape) -> (String, Shape) {
+        let id = self.id(hir_id);
+        // Only ordinary literals may have a value field in the interchange schema.
+        if shape.kind == "pattern_literal"
+            && let Some(value) = shape.fields.remove("value")
+        {
+            self.observe(id.clone(), "pattern_literal", value);
+        }
+        (id, shape)
+    }
+
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design
     /// Records a node and returns its ID.
     fn node(&mut self, hir_id: HirId, span: Span, shape: Shape) -> String {
-        let id = self.id(hir_id);
+        let (id, shape) = self.node_shape(hir_id, shape);
         let provenance = self.provenance(span);
         let own = self
             .unit
@@ -136,7 +165,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         }
         if let Some(ty) = self.typeck.node_type_opt(hir_id) {
             record["type"] = json!(self.unit.ty(ty));
-            if ty.is_never() {
+            if ty.is_never() && self.ends_path(hir_id, shape.kind) {
                 self.diverging.insert(id.clone());
             }
         }
@@ -145,6 +174,18 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.nodes.push(record);
 
         id
+    }
+
+    /// A never-typed place can also be named without reading it. A
+    /// never-to-any adjustment establishes that the name is used as a value.
+    fn ends_path(&self, hir_id: HirId, kind: &str) -> bool {
+        kind == "call"
+            || kind == "identifier"
+                && self.typeck.adjustments().get(hir_id).is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|step| matches!(step.kind, ty::adjustment::Adjust::NeverToAny))
+                })
     }
 
     /// What rustc decided about the node that the source does not show: implicit
@@ -273,6 +314,8 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         let id = self.node(expr.hir_id, expr.span, shape);
         self.check_written_keyword(expr.hir_id, kind);
         self.reference(expr, &id);
+        self.observe_cast(expr, &id);
+        self.observe_resource_writes(expr, &id);
 
         Some(id)
     }
@@ -414,11 +457,10 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
     fn value_shape(&mut self, expr: &'tcx Expr<'tcx>) -> Shape {
         match expr.kind {
             ExprKind::Lit(literal) => {
-                let mut shape = shape("literal", vec![]);
-                if let Some(value) = literal_value(&literal.node) {
-                    shape.fields.insert("value".into(), value);
+                if let Some(bytes) = binary_literal(&literal.node) {
+                    self.observe(self.id(expr.hir_id), "binary_literal", bytes);
                 }
-                shape
+                literal_shape("literal", &literal.node, false)
             }
             ExprKind::Path(_) => shape("identifier", vec![]),
             ExprKind::Tup(values) => shape("tuple", self.exprs(values)),
@@ -642,7 +684,13 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             .chain(lowering)
             .collect();
 
-        self.node(expr.hir_id, expr.span, shape("assignment", children))
+        let id = self.node(expr.hir_id, expr.span, shape("assignment", children));
+        if !expr.span.from_expansion()
+            && let Some(links) = self.assignment_links(block)
+        {
+            self.observe(id.clone(), "assignment_transfers", links);
+        }
+        id
     }
 
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design
@@ -729,6 +777,21 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.node(block.hir_id, block.span, shape)
     }
 
+    fn initializer(&mut self, local: &'tcx hir::LetStmt<'tcx>) -> Option<String> {
+        let init = local.init?;
+        let id = self.expr(init)?;
+        if matches!(local.pat.kind, PatKind::Wild)
+            && let ExprKind::Path(ref path) = init.kind
+            && matches!(self.typeck.qpath_res(path, init.hir_id), Res::Local(_))
+            && self.typeck.expr_adjustments(init).is_empty()
+        {
+            self.unread.insert(id.clone());
+        } else if let Some(name) = self.ignored_upvar(local, init) {
+            self.unread.insert(self.id(name));
+        }
+        Some(id)
+    }
+
     fn block_shape(&mut self, block: &'tcx Block<'tcx>, label: Option<rustc_ast::Label>) -> Shape {
         let mut children: Vec<String> = block
             .stmts
@@ -761,7 +824,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 if let Some(ty) = local.ty {
                     children.push(self.node(ty.hir_id, ty.span, shape("type_annotation", vec![])));
                 }
-                children.extend(local.init.and_then(|init| self.expr(init)));
+                children.extend(self.initializer(local));
                 children.extend(local.els.map(|els| self.block(els, None)));
                 shape("local_declaration", children)
             }
@@ -815,7 +878,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 shape("pattern_binding", children)
             }
             PatKind::Wild => shape("pattern_wildcard", vec![]),
-            PatKind::Expr(_) => shape("pattern_literal", vec![]),
+            PatKind::Expr(expr) => pattern_literal(expr),
             PatKind::Range(start, end, ending) => self.range_pattern((start, end), ending),
             PatKind::Or(pats) => shape("pattern_or", self.each(pats, Self::pat)),
             PatKind::Tuple(pats, _) => shape("pattern_tuple", self.each(pats, Self::pat)),
@@ -827,13 +890,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 self.each(fields.iter().map(|field| field.pat), Self::pat),
             ),
             PatKind::Slice(before, middle, after) => self.sequence_pattern(before, middle, after),
-            PatKind::Ref(inner, ..) => {
-                let mut shape = shape("extension", self.each([inner], Self::pat));
-                shape
-                    .fields
-                    .insert("extension".into(), json!("rust:reference-pattern"));
-                shape
-            }
+            PatKind::Ref(inner, ..) => self.reference_pattern(inner),
             _ => {
                 let (reason, children) = match pat.kind {
                     // The guarded pattern and its guard stay, so their statements still count.
@@ -849,6 +906,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 shape
             }
         };
+        self.observe_pattern(pat, shape.children.len());
         let id = self.node(pat.hir_id, pat.span, shape);
         self.check_bound_name(pat);
         self.pattern_reference(pat, &id);
@@ -856,7 +914,40 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         Some(id)
     }
 
-    /// A range pattern: its present bounds, and whether its end is included.
+    fn reference_pattern(&mut self, inner: &'tcx Pat<'tcx>) -> Shape {
+        let mut shape = shape("extension", self.each([inner], Self::pat));
+        shape
+            .fields
+            .insert("extension".into(), json!("rust:reference-pattern"));
+        shape
+    }
+
+    /// A brace pattern names its fields in written order. A positional
+    /// pattern omits the rest from its children, even for a zero-width gap.
+    fn observe_pattern(&mut self, pat: &Pat<'_>, children: usize) {
+        if self.lowering.is_some() {
+            return;
+        }
+        let fields = match pat.kind {
+            PatKind::Struct(_, fields, rest) if fields.len() == children => {
+                let names: Vec<&str> = fields.iter().map(|f| f.ident.name.as_str()).collect();
+                json!({"members": names, "rest": rest.is_some()})
+            }
+            PatKind::Tuple(pats, gap) | PatKind::TupleStruct(_, pats, gap)
+                if pats.len() == children =>
+            {
+                let Some(index) = gap.as_opt_usize() else {
+                    return;
+                };
+                json!({"rest_index": index})
+            }
+            _ => return,
+        };
+        self.observe(self.id(pat.hir_id), "pattern_fields", fields);
+    }
+
+    /// Bounds are in source order. A lone bound needs its role to distinguish
+    /// an open start from an open end without consulting the source text.
     fn range_pattern(
         &mut self,
         (start, end): (
@@ -868,10 +959,16 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         let bounds = start.into_iter().chain(end);
         let children = bounds.map(|bound| self.range_bound(bound)).collect();
         let mut shape = shape("pattern_range", children);
-        if end.is_some() && matches!(ending, rustc_hir::RangeEnd::Included) {
-            shape
-                .fields
-                .insert("modifiers".into(), json!(["inclusive"]));
+        let inclusive = matches!(ending, hir::RangeEnd::Included);
+        let modifiers: &[&str] = match (start.is_some(), end.is_some(), inclusive) {
+            (true, false, _) => &["lower_only"],
+            (false, true, false) => &["upper_only"],
+            (false, true, true) => &["upper_only", "inclusive"],
+            (true, true, true) => &["inclusive"],
+            _ => &[],
+        };
+        if !modifiers.is_empty() {
+            shape.fields.insert("modifiers".into(), json!(modifiers));
         }
 
         shape
@@ -902,7 +999,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
     // rstyle-allow(mutation_per_target): the builder accumulates nodes, symbols and references in self by design
     /// A range pattern's bound: a literal, or a path with what it resolves to.
     fn range_bound(&mut self, bound: &'tcx rustc_hir::PatExpr<'tcx>) -> String {
-        let id = self.node(bound.hir_id, bound.span, shape("pattern_literal", vec![]));
+        let id = self.node(bound.hir_id, bound.span, pattern_literal(bound));
         if let rustc_hir::PatExprKind::Path(ref qpath) = bound.kind
             && let Some(mut record) =
                 self.path_reference(self.typeck.qpath_res(qpath, bound.hir_id))
@@ -969,6 +1066,13 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
         self.symbols.push(symbol);
     }
 
+    /// A variadic function creates its final VaList in the body. Only the fixed
+    /// arguments have types in the callable signature.
+    pub fn parameter_type(&mut self, pat: &Pat<'tcx>, input: Option<ty::Ty<'tcx>>) -> String {
+        self.unit
+            .ty(input.unwrap_or_else(|| self.typeck.pat_ty(pat)))
+    }
+
     /// A parameter's symbol, and the symbols of every binding its pattern declares.
     /// Parameter patterns are not body nodes, so these symbols name no node.
     pub fn parameter(&mut self, pat: &'tcx Pat<'tcx>, position: usize) -> (String, Vec<String>) {
@@ -1027,8 +1131,11 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 }
                 self.path_reference(res)
             }
-            ExprKind::Call(callee, _) => {
+            ExprKind::Call(callee, args) => {
                 self.type_callee(callee);
+                if let Some(layout) = self.layout_fact(callee, args) {
+                    self.observe(id.to_owned(), "type_layout", layout);
+                }
                 Some(self.call_reference(callee))
             }
             ExprKind::MethodCall(_, receiver, _, _) => Some(self.method_reference(expr, receiver)),
@@ -1148,6 +1255,108 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             _ => return None,
         };
         Some(json!({"status": "resolved", "target": target}))
+    }
+
+    fn observe_cast(&mut self, expr: &'tcx Expr<'tcx>, id: &str) {
+        let ExprKind::Cast(source, _) = expr.kind else {
+            return;
+        };
+        let ExprKind::Path(ref path) = source.kind else {
+            return;
+        };
+        let Res::Def(DefKind::Ctor(hir::def::CtorOf::Variant, hir::def::CtorKind::Const), ctor) =
+            self.typeck.qpath_res(path, source.hir_id)
+        else {
+            return;
+        };
+        if self.typeck.expr_ty(expr).is_integral()
+            && let Some(value) = self.unit.cast_tag(self.typeck.expr_ty(source), ctor)
+        {
+            self.observe(id.to_owned(), "discriminant", value);
+        }
+    }
+
+    /// Query only the type named by a direct standard layout intrinsic. Asking
+    /// for layouts of arbitrary interned types can force unresolved projections.
+    fn layout_fact(
+        &mut self,
+        callee: &'tcx Expr<'tcx>,
+        operands: &'tcx [Expr<'tcx>],
+    ) -> Option<Value> {
+        if !matches!(operands, [] | [_]) {
+            return None;
+        }
+        let ExprKind::Path(ref path) = callee.kind else {
+            return None;
+        };
+        let ty::FnDef(def, args) = *self.typeck.expr_ty(callee).kind() else {
+            return None;
+        };
+        if def.is_local()
+            || !matches!(
+                (self.tcx.get_diagnostic_name(def)?.as_str(), operands),
+                ("mem_size_of" | "mem_align_of", []) | ("mem_size_of_val", [_])
+            )
+            || !compiler::standard(self.tcx, def)
+            || self.typeck.qpath_res(path, callee.hir_id) != Res::Def(DefKind::Fn, def)
+        {
+            return None;
+        }
+
+        let arg = args.skip_binder().types().next()?;
+        if arg.references_error()
+            || arg.has_param()
+            || arg.has_infer()
+            || arg.has_placeholders()
+            || arg.has_bound_vars()
+            || arg.has_aliases()
+            || arg.has_coroutines()
+            || operands
+                .first()
+                .is_some_and(|input| !self.borrowed_tuple(input, arg))
+        {
+            return None;
+        }
+        self.concrete_layout(arg)
+    }
+
+    fn concrete_layout(&mut self, arg: ty::Ty<'tcx>) -> Option<Value> {
+        let env = ty::TypingEnv::post_analysis(self.tcx, self.owner);
+        if !arg.is_sized(self.tcx, env) {
+            return None;
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(arg)).ok()?;
+        layout.is_sized().then(|| {
+            json!({
+                "type": self.unit.ty(arg),
+                "size": layout.size.bytes(),
+                "alignment": layout.align.abi.bytes(),
+            })
+        })
+    }
+
+    // The layout of a statically sized local tuple requires no runtime metadata.
+    // Do not issue layout queries for arbitrary borrowed expressions.
+    fn borrowed_tuple(&self, operand: &'tcx Expr<'tcx>, arg: ty::Ty<'tcx>) -> bool {
+        let ExprKind::AddrOf(hir::BorrowKind::Ref, mutability, value) = operand.kind else {
+            return false;
+        };
+        let ExprKind::Path(ref path) = value.kind else {
+            return false;
+        };
+        let ty::Tuple(fields) = arg.kind() else {
+            return false;
+        };
+        !mutability.is_mut()
+            && matches!(self.typeck.qpath_res(path, value.hir_id), Res::Local(_))
+            && self.typeck.expr_ty(value) == arg
+            && fields.len() <= 32
+            && fields.iter().all(|part| {
+                matches!(
+                    part.kind(),
+                    ty::Int(_) | ty::Uint(_) | ty::Char | ty::Bool | ty::Float(_)
+                )
+            })
     }
 
     fn call_reference(&mut self, callee: &'tcx Expr<'tcx>) -> Value {
@@ -1480,19 +1689,58 @@ fn assigned_place<'tcx>(stmt: &'tcx Stmt<'tcx>) -> Option<(HirId, &'tcx Expr<'tc
     }
 }
 
-/// A literal's value as the language parses it, for text, numbers, bools and chars.
-fn literal_value(literal: &rustc_ast::LitKind) -> Option<Value> {
+/// The compiler already appended the C string terminator. Limit the payload
+/// so an included resource cannot expand the graph without bound.
+fn binary_literal(literal: &rustc_ast::LitKind) -> Option<Value> {
     use rustc_ast::LitKind;
-    Some(match literal {
+    use std::fmt::Write;
+    let bytes = match literal {
+        LitKind::ByteStr(data, _) | LitKind::CStr(data, _) => data.as_byte_str(),
+        _ => return None,
+    };
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").ok()?;
+    }
+    Some(json!({"kind":"string", "bytes":hex}))
+}
+
+/// A path has a reference instead of a literal payload. Unlike expressions,
+/// pattern literals carry their sign on the HIR literal itself.
+fn pattern_literal(expr: &hir::PatExpr<'_>) -> Shape {
+    match expr.kind {
+        hir::PatExprKind::Lit { lit, negated } => {
+            literal_shape("pattern_literal", &lit.node, negated)
+        }
+        hir::PatExprKind::Path(_) => shape("pattern_literal", vec![]),
+    }
+}
+
+/// Keep the parsed magnitude unsigned until the sign is applied so that even
+/// the minimum signed integer can be represented exactly.
+fn literal_shape(kind: &'static str, literal: &rustc_ast::LitKind, negated: bool) -> Shape {
+    use rustc_ast::LitKind;
+    let mut shape = shape(kind, vec![]);
+    let sign = if negated { "-" } else { "" };
+    let value = match literal {
         LitKind::Str(text, _) => json!({"kind": "string", "value": text.as_str()}),
-        LitKind::Int(value, _) => json!({"kind": "integer", "value": value.get().to_string()}),
+        LitKind::Int(value, _) => {
+            json!({"kind": "integer", "value": format!("{sign}{}", value.get())})
+        }
         LitKind::Byte(value) => json!({"kind": "integer", "value": value.to_string()}),
-        LitKind::Float(text, _) => json!({"kind": "float", "value": text.as_str()}),
+        LitKind::Float(text, _) => {
+            json!({"kind": "float", "value": format!("{sign}{}", text.as_str())})
+        }
         LitKind::Bool(value) => json!({"kind": "bool", "value": value.to_string()}),
         LitKind::Char(value) => json!({"kind": "char", "value": value.to_string()}),
         LitKind::ByteStr(..) | LitKind::CStr(..) => json!({"kind": "string"}),
-        LitKind::Err(_) => return None,
-    })
+        LitKind::Err(_) => return shape,
+    };
+    shape.fields.insert("value".into(), value);
+    shape
 }
 
 fn construct_name(kind: DesugaringKind) -> &'static str {
