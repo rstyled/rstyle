@@ -521,7 +521,8 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// What a block with an unlisted modifier holds. Around a constant, everything else too.
+/// What a block with an unlisted modifier holds. For a constant, also what is around it, and what
+/// a closure in it holds: that runs when the closure is called, in the unit's mode.
 fn apart<'a>(
     facts: &Facts<'_, 'a>,
     contract: &IntegerOutcomes,
@@ -534,7 +535,8 @@ fn apart<'a>(
         .filter(|node| matches!(node.kind, NodeKind::Block | NodeKind::Closure))
         .filter(|node| {
             let known = &contract.transparent_modifiers;
-            node.modifiers.iter().any(|name| !known.contains(name))
+            let later = constant.is_some() && node.kind == NodeKind::Closure;
+            later || node.modifiers.iter().any(|name| !known.contains(name))
         })
         .filter(|node| constant.is_none_or(|block| block.id != node.id))
         .filter(|node| {

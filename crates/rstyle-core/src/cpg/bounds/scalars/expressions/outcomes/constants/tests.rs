@@ -1,6 +1,6 @@
 use super::super::Reach;
 use super::super::accesses::Found;
-use super::super::tests::{Body, contract, edge, roles};
+use super::super::tests::{Body, contract, edge, roles, surveyed as outcomes_of};
 use super::*;
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::comments::CommentSyntax;
@@ -405,4 +405,100 @@ fn a_body_knows_a_local_with_one_write() {
         (access.index.value.as_deref(), access.status),
         (None, Status::Unknown)
     );
+}
+
+/// `x OP y` in a closure, whose steps are in a flow of its own.
+fn later(op: &str, (x, y): (i32, i32)) -> Body {
+    let body = Body::new().literal("x", "type:u32", x);
+    let body = body.literal("y", "type:u32", y).sum("sum", &["x", "y"]);
+    let own = ["x", "y", "sum"].into_iter();
+    own.fold(body, Body::without_step)
+        .set("sum", "operator", json!(op))
+        .step("closure", ("closure", "type:u32"), &["sum"])
+}
+
+fn assert_no_answer(found: &Elements, part: &str, case: &str) {
+    let row = serde_json::to_value(&found.constants[part]).unwrap();
+    assert_eq!(row, json!({"status":"unknown"}), "{case}");
+}
+
+/// The unit decides how the operation ends when the closure is called, not the constant.
+#[test]
+fn a_constant_does_not_answer_for_a_closure_in_it() {
+    for (op, operands, wrapped) in [
+        ("add", (127, 1), Some("-128")),
+        ("shl", (1, 9), Some("2")),
+        ("div", (1, 0), None),
+    ] {
+        for (overflow, raises) in [("checked", true), ("wrapping", false)] {
+            let body = later(op, operands).early("part", "type:u32", &["closure"]);
+            let body = body.block("top.block", "type:u32", &["part"]);
+            assert_no_answer(&found_in(&body.document(), overflow), "part", op);
+
+            let body = later(op, operands).block("top.block", "type:u32", &["closure"]);
+            let found = outcomes_of(&body.document(), &contract(), (overflow, true));
+            let ending = (found["sum"].status, found["sum"].result.as_deref());
+            let expected = match wrapped {
+                Some(_) if !raises => (Status::Wraps, wrapped),
+                _ => (Status::Raises, None),
+            };
+            assert_eq!(ending, expected, "{op} {overflow}");
+        }
+    }
+}
+
+/// `early { closure ([1, 2, 3][3]) }`, and a closure in a closure or in another constant.
+#[test]
+fn a_constant_does_not_answer_for_anything_below_a_closure() {
+    let body = Body::new().list("items").literal("n", "count", 3);
+    let body = body.index("found", "items", "n");
+    let body = body.step("closure", ("closure", "type:u32"), &["found"]);
+    let body = body.early("part", "type:u32", &["closure"]);
+    let found = body.block("top.block", "type:u32", &["part"]).found();
+    assert_no_answer(&found, "part", "an access");
+
+    let body = later("add", (127, 1)).step("outer", ("closure", "type:u32"), &["closure"]);
+    let body = body.early("part", "type:u32", &["outer"]);
+    let found = body.block("top.block", "type:u32", &["part"]).found();
+    assert_no_answer(&found, "part", "a closure in a closure");
+
+    let body = later("add", (127, 1)).early("inner", "type:u32", &["closure"]);
+    let body = body.early("part", "type:u32", &["inner"]);
+    let found = body.block("top.block", "type:u32", &["part"]).found();
+    for part in ["inner", "part"] {
+        assert_no_answer(&found, part, "a constant in a constant");
+    }
+}
+
+/// `early { closure (early { 127 + 1 }) }`: the inner block is evaluated while compiling too.
+#[test]
+fn a_constant_in_a_closure_in_a_constant_has_its_own_entry() {
+    let body = Body::new().literal("x", "type:u32", 127);
+    let body = body.literal("y", "type:u32", 1).sum("sum", &["x", "y"]);
+    let body = body.early("part", "type:u32", &["sum"]);
+    let body = body.step("closure", ("closure", "type:u32"), &["part"]);
+    let body = body.early("outer", "type:u32", &["closure"]);
+    let found = body.block("top.block", "type:u32", &["outer"]).found();
+    assert_no_answer(&found, "outer", "around the closure");
+    let sum = &found.constants["part"].integer_outcomes["sum"];
+    let ending = (sum.status, sum.policy);
+    assert_eq!(ending, (Status::Raises, Some(Policy::Always)));
+}
+
+/// `early { closure (127 + 1) [1, 2, 3][n] }`
+#[test]
+fn what_is_beside_a_closure_keeps_its_answer() {
+    for (n, status) in [(2, Status::Completes), (3, Status::Raises)] {
+        let body = later("add", (127, 1))
+            .list("items")
+            .literal("n", "count", n);
+        let body = body.index("found", "items", "n");
+        let body = body.early("part", "type:u32", &["closure", "found"]);
+        let found = body.block("top.block", "type:u32", &["part"]).found();
+        let part = &found.constants["part"];
+        assert_eq!(part.status, Status::Unknown);
+        assert!(part.integer_outcomes.is_empty());
+        let access = &part.element_accesses["found"];
+        assert_eq!((access.status, access.reach), (status, Reach::Unknown));
+    }
 }

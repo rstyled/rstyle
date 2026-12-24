@@ -382,3 +382,50 @@ fn element_facts(row: &Value) -> Vec<(&str, &str, [&str; 6])> {
     });
     ends.collect()
 }
+
+const LATER: &str = r#"
+#![allow(arithmetic_overflow)]
+pub fn constant_add() -> u8 { let g = const { || 250u8 + 10 }; g() }
+pub fn constant_shl() -> u8 { let g = const { || 1u8 << 9 }; g() }
+pub fn body_add() -> u8 { let g = || 250u8 + 10; g() }
+pub fn body_shl() -> u8 { let g = || 1u8 << 9; g() }
+"#;
+
+/// The closure runs when it is called, in the unit's mode, so the constant has no answer for it.
+#[test]
+fn a_constant_block_does_not_answer_for_a_closure_in_it() {
+    for (level, mode, end) in [(0, "checked", "raises"), (3, "wrapping", "wraps")] {
+        let dir = one_crate(LATER);
+        let cargo = dir.path().join(".cargo");
+        std::fs::create_dir_all(&cargo).unwrap();
+        let config = format!("[build]\nrustflags=['-Copt-level={level}']\n");
+        std::fs::write(cargo.join("config.toml"), config).unwrap();
+        let (_, captured, emitted) = captured_and_emitted(dir.path());
+        for paths in [captured, emitted] {
+            let docs = parsed(&paths);
+            assert_eq!(docs[0]["unit"]["semantics"]["integer_overflow"], mode);
+            let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+            for (name, wrapped) in [("add", "4"), ("shl", "2")] {
+                let constant = named(&report, &format!("constant_{name}"));
+                let parts = constant["required_constants"].as_object().unwrap();
+                let parts: Vec<_> = parts.values().collect();
+                assert_eq!(parts, [&serde_json::json!({"status": "unknown"})]);
+                assert!(constant.get("integer_outcomes").is_none());
+
+                let body = named(&report, &format!("body_{name}"));
+                let facts = body["integer_outcomes"].as_object().unwrap();
+                let facts: Vec<_> = facts.values().collect();
+                assert_eq!(facts.len(), 1);
+                assert_eq!(facts[0]["operation"], name);
+                assert_eq!(facts[0]["status"], end, "{name} {level}");
+                let result = (level == 3).then_some(wrapped);
+                assert_eq!(facts[0]["result"].as_str(), result, "{name} {level}");
+            }
+        }
+    }
+}
+
+fn named<'r>(report: &'r Value, name: &str) -> &'r Value {
+    let mut rows = report["functions"].as_array().unwrap().iter();
+    rows.find(|row| row["name"] == name).unwrap()
+}
