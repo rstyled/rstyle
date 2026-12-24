@@ -24,6 +24,7 @@ pub struct Tables<'a> {
     scalar_profile: Option<&'a ScalarProfile>,
     pure_expressions: Option<&'a PureExpressions>,
     storage_profile: Option<&'a super::storage::Profile>,
+    targets_profile: Option<&'a super::targets::Profile>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
@@ -52,6 +53,7 @@ impl<'a> Tables<'a> {
                 flow: contracts.flow(&unit.language.name),
                 resources: contracts.resources(&unit.language.name),
                 storage: contracts.storage(&unit.language.name),
+                targets: contracts.targets(&unit.language.name),
             },
         )
     }
@@ -86,6 +88,7 @@ impl<'a> Tables<'a> {
             scalar_profile: profiles.scalar,
             pure_expressions: profiles.pure_expressions,
             storage_profile: profiles.storage,
+            targets_profile: profiles.targets,
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -114,6 +117,10 @@ impl<'a> Tables<'a> {
 
     pub(crate) fn storage_profile(&self) -> Option<&'a super::storage::Profile> {
         self.storage_profile
+    }
+
+    pub(crate) fn targets_profile(&self) -> Option<&'a super::targets::Profile> {
+        self.targets_profile
     }
 
     /// Only an unambiguous declaration fact can supply a constant at its uses.
@@ -192,6 +199,12 @@ impl<'a> Tables<'a> {
     /// The definition something optionally names, when it names one the unit holds.
     pub fn named_definition(&self, id: Option<&str>) -> Option<&'a Definition> {
         self.definition(id?).ok()
+    }
+
+    /// A member of an interface (Rust trait) rather than of an implementation.
+    pub fn interface_member(&self, definition: &Definition) -> bool {
+        self.named_definition(definition.owner.as_deref())
+            .is_some_and(|owner| owner.kind == DefinitionKind::Trait)
     }
 
     /// Interpret only constants explicitly registered by this producer's scalar contract.

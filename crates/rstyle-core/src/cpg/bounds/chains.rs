@@ -659,7 +659,7 @@ impl<'a> Collector<'_, '_, 'a> {
         &self,
         definition: &super::super::model::Definition,
     ) -> super::calls::Resolution {
-        if self.facts.interface_member(definition)
+        if self.facts.tables.interface_member(definition)
             || (definition.standard && self.generic(definition))
         {
             return (Callee::Unresolved, None);

@@ -25,11 +25,13 @@ pub mod model;
 mod pool;
 pub mod records;
 mod run;
+pub mod settled;
 mod shapes;
 pub mod source;
 pub mod storage;
 pub mod store;
 mod stream;
+pub mod targets;
 pub mod transport;
 pub mod tree;
 

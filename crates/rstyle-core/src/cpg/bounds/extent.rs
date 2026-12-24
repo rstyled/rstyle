@@ -149,8 +149,10 @@ pub(super) fn has_role(facts: &Facts<'_, '_>, call: &Node, role: ExtentRole) -> 
         .map_or(method.kind == DefinitionKind::Method, |c| {
             c.owner_type.is_some()
         });
-    let inherent =
-        method.standard && method.implements.is_none() && !facts.interface_member(method) && owned;
+    let inherent = method.standard
+        && method.implements.is_none()
+        && !facts.tables.interface_member(method)
+        && owned;
     let key = inherent.then_some(method.operation.as_deref()).flatten();
     key.and_then(|key| Contracts::embedded().extent(key))
         .is_some_and(|extent| extent.role == role && receives(facts, call, &extent.receiver))
@@ -187,7 +189,7 @@ pub(super) fn run_once(facts: &Facts<'_, '_>, call: &Node) -> Option<&'static [u
         .reference(call)
         .filter(|_| call.kind == NodeKind::Call)?;
     let method = facts.declared(reference)?;
-    let inherent = method.standard && !facts.interface_member(method);
+    let inherent = method.standard && !facts.tables.interface_member(method);
     let key = inherent.then_some(method.operation.as_deref()).flatten()?;
     let handed = Contracts::embedded().handed(key)?;
     (handed.runs == Runs::AtMostOnce).then_some(handed.callbacks)

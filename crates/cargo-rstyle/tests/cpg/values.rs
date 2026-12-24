@@ -429,3 +429,110 @@ fn named<'r>(report: &'r Value, name: &str) -> &'r Value {
     let mut rows = report["functions"].as_array().unwrap().iter();
     rows.find(|row| row["name"] == name).unwrap()
 }
+
+const TARGETS: &str = r#"
+pub fn near(x: u8) -> u8 { x }
+pub fn far(x: u8) -> u8 { x / 2 }
+pub fn either(wide: bool) -> u8 {
+    let way: fn(u8) -> u8 = if wide { far } else { near };
+    way(1)
+}
+pub fn given(way: fn(u8) -> u8) -> u8 { way(1) }
+pub struct Crate { lid: u8, load: u8 }
+impl core::ops::Deref for Crate {
+    type Target = u8;
+    fn deref(&self) -> &u8 { &self.load }
+}
+pub fn opened(held: Crate) -> u8 { *held }
+pub fn fixed() -> u8 { if false { 1 } else { 2 } }
+"#;
+
+/// What the captured body of `name` offers: the first node of a kind, and the function's own ID.
+fn first(docs: &[Value], name: &str, kind: &str) -> Value {
+    let mut nodes = function(docs, name)["nodes"].as_array().unwrap().iter();
+    nodes.find(|n| n["kind"] == kind).unwrap()["id"].clone()
+}
+
+/// The ID of the captured method whose ID ends so. A trait method is named with its trait.
+fn method(docs: &[Value], suffix: &str) -> Value {
+    let units = docs.iter().map(|doc| &doc["unit"]["functions"]);
+    let mut ids = units
+        .flat_map(|all| all.as_array().unwrap())
+        .map(|function| &function["id"]);
+    ids.find(|id| id.as_str().unwrap().ends_with(suffix))
+        .unwrap()
+        .clone()
+}
+
+/// One row of a report, by the function's name and the kind of fact.
+fn answers(report: &Value, name: &str, key: &str) -> Value {
+    let mut rows = report["functions"].as_array().unwrap().iter();
+    rows.find(|row| row["name"] == name).unwrap()[key].clone()
+}
+
+#[test]
+fn a_call_is_reported_with_the_bodies_it_enters() {
+    let dir = one_crate(TARGETS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for paths in [captured, emitted] {
+        let docs = parsed(&paths);
+        let [near, far] = ["near", "far"].map(|name| function(&docs, name)["id"].clone());
+        let deref = method(&docs, "::deref");
+        let [either, given] = ["either", "given"].map(|name| first(&docs, name, "call"));
+        let read = first(&docs, "opened", "operator");
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let mut entered = answers(&report, "either", "call_targets");
+        let bodies = entered[0]["bodies"].as_array_mut().unwrap();
+        bodies.sort_by_key(|id| *id != near);
+        assert_eq!(
+            entered,
+            serde_json::json!([{"chain": [either], "dispatch": "function_value",
+                                "status": "complete", "bodies": [near, far]}])
+        );
+        assert_eq!(
+            answers(&report, "given", "call_targets"),
+            serde_json::json!([{"chain": [given], "dispatch": "function_value",
+                                "status": "unknown", "because": "parameter"}])
+        );
+        assert_eq!(
+            answers(&report, "opened", "call_targets"),
+            serde_json::json!([{"chain": [read], "dispatch": "overloaded",
+                                "status": "complete", "bodies": [deref]}])
+        );
+        let text = value_report(&paths, "text");
+        let [given, read, deref] = [&given, &read, &deref].map(|id| id.as_str().unwrap());
+        for line in [
+            format!("given  {given}  FunctionValue call enters ? (Parameter)"),
+            format!("opened  {read}  Overloaded call enters {deref}"),
+        ] {
+            assert!(text.lines().any(|own| own == line), "{line}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn a_borrow_and_a_branch_are_reported_with_what_they_reach() {
+    let dir = one_crate(TARGETS);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for paths in [captured, emitted] {
+        let docs = parsed(&paths);
+        let held = &function(&docs, "opened")["signature"]["parameters"][0]["symbol"];
+        let read = first(&docs, "opened", "operator");
+        let [branch, condition] = ["if", "literal"].map(|kind| first(&docs, "fixed", kind));
+        let place = serde_json::json!({"symbol": held, "path": ["load"]});
+        let report: Value = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        assert_eq!(
+            answers(&report, "opened", "reached_places"),
+            serde_json::json!([{"node": read, "borrow": "shared", "status": "complete",
+                                "places": [place]}])
+        );
+        let settled = &answers(&report, "fixed", "settled_branches")[0];
+        assert_eq!(
+            ["branch", "condition", "value"].map(|key| &settled[key]),
+            [&branch, &condition, &Value::from("false")]
+        );
+        let text = value_report(&paths, "text");
+        let line = format!("fixed  {}  branch always false", branch.as_str().unwrap());
+        assert!(text.lines().any(|own| own == line), "{line}\n{text}");
+    }
+}

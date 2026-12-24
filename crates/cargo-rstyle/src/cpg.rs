@@ -13,6 +13,7 @@ use rstyle_core::config::Config;
 use rstyle_core::cpg::Order;
 use rstyle_core::cpg::bounds::report::from_records;
 use rstyle_core::cpg::records::{Demand, Record};
+use rstyle_core::cpg::targets::{Entered, Reached};
 use rstyle_core::filter::{Analysis, Filter};
 use rstyle_core::unified::{self, FlowReport, FlowRow, take_flow};
 use rstyle_core::{cpg, patterns_report, report};
@@ -193,6 +194,7 @@ fn value_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
         .chain(reads)
         .chain(pair)
         .chain(storage)
+        .chain(target_lines(record))
 }
 
 /// How each built-in integer operation of a function ends, one line each.
@@ -205,6 +207,30 @@ fn outcome_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
             fact.operation, fact.status, fact.reach
         )
     })
+}
+
+/// What each call can enter and each overloaded dereference reach, and the settled branches.
+fn target_lines(record: &Record) -> impl Iterator<Item = String> + '_ {
+    let name = &record.name;
+    let calls = record.targets.calls.iter().map(move |c| {
+        let entered = match &c.entered {
+            Entered::Complete { bodies, .. } => bodies.join(", "),
+            Entered::Unknown { because } => format!("? ({because:?})"),
+        };
+        let chain = c.chain.join(" > ");
+        format!("{name}  {chain}  {:?} call enters {entered}", c.dispatch)
+    });
+    let places = record.targets.places.iter().map(move |p| {
+        let reached = match &p.reached {
+            Reached::Complete { places } => format!("{places:?}"),
+            Reached::Unknown { because } => format!("? ({because:?})"),
+        };
+        format!("{name}  {}  {} borrow reaches {reached}", p.node, p.borrow)
+    });
+    let branches = record.targets.branches.iter();
+    let branches =
+        branches.map(move |b| format!("{name}  {}  branch always {}", b.branch, b.value));
+    calls.chain(places).chain(branches)
 }
 
 /// How each access to an element ends, and each block evaluated while compiling.
@@ -233,6 +259,7 @@ fn value_row(record: &Record) -> serde_json::Value {
     let accesses = &record.element_accesses;
     let constants = &record.required_constants;
     let storage = &record.storage;
+    let listed = |rows: serde_json::Value| (rows != json!([])).then_some(rows);
     let optional = [
         (
             "representations",
@@ -259,6 +286,9 @@ fn value_row(record: &Record) -> serde_json::Value {
             record.argument_type_pair.as_ref().map(|pair| json!(pair)),
         ),
         ("storage", (!storage.is_empty()).then(|| json!(storage))),
+        ("call_targets", listed(json!(record.targets.calls))),
+        ("reached_places", listed(json!(record.targets.places))),
+        ("settled_branches", listed(json!(record.targets.branches))),
     ];
     for (name, value) in optional {
         if let Some(value) = value {

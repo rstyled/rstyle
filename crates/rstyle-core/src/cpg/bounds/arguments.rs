@@ -85,7 +85,7 @@ impl<'a> Collector<'_, '_, 'a> {
     fn argument_callable(&self, call: &Node) -> Option<&'a Callable> {
         let reference = self.facts.reference(call)?;
         let declared = self.facts.declared(reference)?;
-        let definition = if self.facts.interface_member(declared) {
+        let definition = if self.facts.tables.interface_member(declared) {
             if reference.status == RefStatus::Dependent {
                 return None;
             }

@@ -142,7 +142,10 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     if values {
         asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
         asked.push_str(" interval-membership=1 storage=1 integer-outcomes=1");
-        asked.push_str(" element-accesses=1 required-constants=1");
+        asked.push_str(
+            " element-accesses=1 required-constants=1 call-targets=1 reached-places=1 \
+             settled-branches=1",
+        );
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -987,6 +990,7 @@ impl Hashing {
         if invokes
             || queries.is_some_and(|p| p.argument_reads.is_some())
             || (values && profiles.scalar.is_some())
+            || (demand.values && profiles.targets.is_some())
             || (demand.flow && profiles.flow.is_some())
         {
             self.write(&functions)
@@ -1034,7 +1038,16 @@ fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
     let storage = profiles.storage.map(|rules| {
         serde_json::to_vec(&(&rules.shared_write, &rules.section)).expect("storage rules serialize")
     });
-    [values, storage].into_iter().flatten().flatten().collect()
+    let targets = profiles.targets.map(|rules| {
+        let rules = (
+            &rules.function_pointer,
+            &rules.transparent_blocks,
+            &rules.fixed_bodies,
+        );
+        serde_json::to_vec(&rules).expect("target rules serialize")
+    });
+    let rules = [values, storage, targets];
+    rules.into_iter().flatten().flatten().collect()
 }
 
 /// What every function of a document reads of the document beyond its tables and functions:

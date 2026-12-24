@@ -1131,7 +1131,7 @@ fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
 }
 
 /// Each supported set of value queries before this one, as its scope named it.
-const EARLIER_VALUES: [&str; 7] = [
+const EARLIER_VALUES: [&str; 8] = [
     "",
     " interval-membership=1",
     " argument-type-pair=1",
@@ -1139,6 +1139,10 @@ const EARLIER_VALUES: [&str; 7] = [
     " argument-type-pair=1 interval-membership=1 integer-outcomes=1",
     " argument-type-pair=1 interval-membership=1 storage=1",
     " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
+    concat!(
+        " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
+        " element-accesses=1 required-constants=1"
+    ),
 ];
 
 #[test]
@@ -1396,6 +1400,44 @@ fn a_changed_storage_rule_changes_only_the_keys_of_values_queries() {
     assert_ne!(all, fewer_types);
     assert_ne!(all, other_section);
     assert_ne!(fewer_types, other_section);
+    let bounds = keys(Demand {
+        bounds: true,
+        ..Default::default()
+    });
+    assert!(bounds.iter().all(|key| *key == bounds[0]));
+}
+
+#[test]
+fn a_changed_target_rule_or_body_changes_only_the_keys_of_values_queries() {
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    doc.producer.version = "0.1.0".into();
+    let unit = doc.unit.as_ref().unwrap();
+    let mut changed = unit.clone();
+    let functions = changed.functions.as_mut().unwrap();
+    functions[0].signature.modifiers.push("async".into());
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let profiles = contracts.profiles("rust", &doc.producer);
+    let rules = profiles.targets.unwrap().clone();
+    let mut edited = [(); 4].map(|()| rules.clone());
+    assert!(edited[1].transparent_blocks.pop().is_some());
+    edited[2].function_pointer.push('x');
+    assert!(edited[3].fixed_bodies.pop().is_some());
+    let key = |unit: &Unit, rules, demand: Demand| {
+        let selected = Profiles {
+            targets: Some(rules),
+            ..Default::default()
+        };
+        let mut hashing = Hashing::default();
+        hashing.analyses(unit, &selected, demand);
+        hex(&hashing.0.finalize())
+    };
+    let keys = |demand: Demand| {
+        let of_rules = edited.each_ref().map(|rules| key(unit, rules, demand));
+        [&of_rules[..], &[key(&changed, &rules, demand)]].concat()
+    };
+    let distinct: BTreeSet<_> = keys(values_only()).into_iter().collect();
+    assert_eq!(distinct.len(), 5);
     let bounds = keys(Demand {
         bounds: true,
         ..Default::default()

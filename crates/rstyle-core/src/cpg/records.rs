@@ -128,6 +128,9 @@ pub struct Record {
     /// With values: what the program storage the body refers to must allow.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub storage: Vec<super::storage::Demand>,
+    /// With values: where control goes in its body, as far as the unit settles it.
+    #[serde(default)]
+    pub targets: super::targets::Targets,
     pub flow: Option<Derived>,
     /// With flow: where the error it returns can come from, when it returns one.
     pub failures: Option<Vec<super::failures::Failure>>,
@@ -286,7 +289,7 @@ pub(super) fn read_some(
     let places: Vec<usize> = (0..functions.len()).filter(|at| wanted(*at)).collect();
     let mut bounds = bounds_of(document, demand, (wanted, places.len()))?;
     let mut arguments = arguments_of(document, demand, &tables);
-    let storage = storage_of(document, demand, &tables);
+    let queries = unit_queries(document, demand, &tables);
 
     let records = places
         .iter()
@@ -313,11 +316,11 @@ pub(super) fn read_some(
                 argument_type_pair: arguments
                     .as_ref()
                     .and_then(|query| query.type_pair(&function.definition)),
-                storage: storage.iter().flat_map(|q| q.inspect(function)).collect(),
                 test: sources.marks(located(function)).test,
                 syntax_gap: super::flow::syntax_gap(&document.coverage, function),
                 ..with_requested_facts(record, (document, function), demand, (&tables, &sources))
             })
+            .map(|record| with_unit_answers(record, function, &queries))
             .map_err(|reason| format!("{}: {reason}", function.name))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -473,19 +476,44 @@ fn arguments_of<'t, 'a>(
         .flatten()
 }
 
-/// What the profile lets the statics of a body be asked, when the values are wanted.
-fn storage_of<'a>(
+/// What asks about the statics a body refers to, and what follows its calls.
+type UnitQueries<'t, 'a> = (
+    Option<super::storage::Query<'a>>,
+    Option<super::targets::Query<'t, 'a>>,
+);
+
+/// The questions that the profile lets this unit be asked, when the values are wanted.
+fn unit_queries<'t, 'a>(
     document: &'a Document,
     demand: Demand,
-    tables: &Tables<'a>,
-) -> Option<super::storage::Query<'a>> {
-    let profile = tables.storage_profile().filter(|_| demand.values)?;
-    let unit = document.unit.as_ref()?;
-    Some(super::storage::Query::new(
-        unit,
-        &document.coverage,
-        profile,
-    ))
+    tables: &'t Tables<'a>,
+) -> UnitQueries<'t, 'a> {
+    let Some(unit) = document.unit.as_ref().filter(|_| demand.values) else {
+        return (None, None);
+    };
+    let coverage = &document.coverage;
+    (
+        tables
+            .storage_profile()
+            .map(|profile| super::storage::Query::new(unit, coverage, profile)),
+        tables
+            .targets_profile()
+            .map(|profile| super::targets::Query::new((unit, coverage), tables, profile)),
+    )
+}
+
+/// Adds the answers that need the whole unit.
+fn with_unit_answers<'a>(
+    record: Record,
+    function: &'a Function,
+    (storage, targets): &UnitQueries<'_, 'a>,
+) -> Record {
+    let targets = targets.as_ref().map(|query| query.inspect(function));
+    Record {
+        storage: storage.iter().flat_map(|q| q.inspect(function)).collect(),
+        targets: targets.unwrap_or_default(),
+        ..record
+    }
 }
 
 fn flow_of(
@@ -564,6 +592,7 @@ fn record(
         argument_reads: None,
         argument_type_pair: None,
         storage: Vec::new(),
+        targets: Default::default(),
         test: false,
         syntax_gap: None,
         wording: tables.wording(),

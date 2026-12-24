@@ -111,6 +111,7 @@ struct File {
     flow: Option<FlowProfile>,
     resources: Option<ResourceProfile>,
     storage: Option<crate::cpg::storage::Profile>,
+    targets: Option<crate::cpg::targets::Profile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -550,6 +551,7 @@ pub(crate) struct Profiles<'a> {
     pub flow: Option<&'a FlowProfile>,
     pub resources: Option<&'a ResourceProfile>,
     pub storage: Option<&'a crate::cpg::storage::Profile>,
+    pub targets: Option<&'a crate::cpg::targets::Profile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -561,6 +563,7 @@ pub struct Contracts {
     flow: BTreeMap<String, FlowProfile>,
     resources: BTreeMap<String, ResourceProfile>,
     storage: BTreeMap<String, crate::cpg::storage::Profile>,
+    targets: BTreeMap<String, crate::cpg::targets::Profile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -637,6 +640,10 @@ impl Contracts {
         self.storage.get(namespace)
     }
 
+    pub(crate) fn targets(&self, namespace: &str) -> Option<&crate::cpg::targets::Profile> {
+        self.targets.get(namespace)
+    }
+
     /// Select the same optional analyses for computation and cache invalidation.
     pub(crate) fn profiles(
         &self,
@@ -659,6 +666,9 @@ impl Contracts {
                 .filter(|p| p.producer.accepts(producer)),
             storage: self
                 .storage(language)
+                .filter(|p| p.producer.accepts(producer)),
+            targets: self
+                .targets(language)
                 .filter(|p| p.producer.accepts(producer)),
         }
     }
@@ -701,6 +711,8 @@ impl Contracts {
     fn extend_resources(&mut self, file: &File) -> Result<(), String> {
         let resources = (file.namespace.as_str(), "resources");
         declare_profile(&mut self.resources, resources, file.resources.as_ref())?;
+        let targets = (file.namespace.as_str(), "targets");
+        declare_profile(&mut self.targets, targets, file.targets.as_ref())?;
         self.extend_storage(file)
     }
 
