@@ -228,6 +228,36 @@ pub fn appending(mut text: String) -> String {
     text += "x";
     text
 }
+
+pub fn settled() -> u32 {
+    const {
+        let mut step = 3;
+        step = 1;
+        step
+    }
+}
+
+pub fn settling() -> u32 {
+    const {
+        let mut step = 3;
+        step -= 1;
+        let held = &mut step;
+        *held = 4;
+        step
+    }
+}
+
+pub fn settling_later() -> u32 {
+    let mut step = 3;
+    step -= 1;
+    let held = &mut step;
+    *held = 4;
+    step
+}
+
+pub fn embedding() {
+    unsafe { std::arch::asm!("/* {} */", const { let mut step = 3; step = 1; step }) }
+}
 "#;
 
 struct Emitted {
@@ -384,6 +414,19 @@ impl Function {
                 )
             })
             .collect()
+    }
+
+    /// What each access is written as, with its mode.
+    fn modes(&self) -> Vec<(String, String)> {
+        let accesses = self.record["accesses"].as_array().unwrap().iter();
+        let mut modes: Vec<_> = accesses
+            .map(|access| {
+                let node = self.text(access["node"].as_str().unwrap());
+                (node, access["mode"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        modes.sort();
+        modes
     }
 
     /// The transfers leaving the vertex written as `source`.
@@ -836,6 +879,40 @@ fn every_assignment_records_a_write_of_its_target() {
             assert!(!identifier || written, "{name}: {target} is only read");
         }
     }
+}
+
+/// A constant block runs where it is written, so what it writes reaches what it reads.
+#[test]
+fn a_constant_block_writes_what_it_assigns() {
+    let settled = function("settled");
+    assert_eq!(
+        settled.modes(),
+        [
+            pair("mut step", "write"),
+            pair("step", "read"),
+            pair("step", "write")
+        ]
+    );
+    assert_eq!(settled.data(), BTreeSet::from([pair("step", "step")]));
+    assert_eq!(settled.standing(), "known", "{}", settled.reasons());
+}
+
+/// What it changes in place or lends is recorded as it is outside one.
+#[test]
+fn a_constant_block_s_accesses_are_those_of_a_body() {
+    let (early, later) = (function("settling"), function("settling_later"));
+    let changed = pair("step", "read_write");
+    let changes = early.modes().into_iter().filter(|mode| *mode == changed);
+    assert_eq!(changes.count(), 2, "{:?}", early.modes());
+    assert_eq!(early.modes(), later.modes());
+    assert_eq!(early.data(), later.data());
+    assert_eq!(early.standing(), later.standing());
+}
+
+/// Inline assembly isn't in the tree, so neither is what a constant operand of it writes.
+#[test]
+fn a_constant_the_tree_leaves_out_has_no_accesses() {
+    assert_eq!(function("embedding").modes(), []);
 }
 
 #[test]

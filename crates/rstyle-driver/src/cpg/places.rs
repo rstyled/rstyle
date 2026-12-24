@@ -20,17 +20,22 @@ pub fn places<'tcx>(
         .collect()
 }
 
-/// What the bodies written inside the function write and borrow exclusively: its coroutines',
-/// which run in its control flow, and its closures', which are flows of their own. Its
-/// accesses need them; they are not its own for its rule facts, so they are not among its
-/// places.
+/// What the bodies written inside the function write and borrow exclusively: its coroutines'
+/// and its constant blocks', which run in its control flow, and its closures', which are flows
+/// of their own. Its accesses need them; they are not its own for its rule facts, so they are
+/// not among its places.
 pub fn nested_places<'tcx>(
     tcx: TyCtxt<'tcx>,
     owner: LocalDefId,
     builder: &mut Builder<'_, 'tcx>,
 ) -> Vec<Value> {
+    // A constant block is walked in place, unless it is in something the tree leaves out.
+    let walked = |body| {
+        let value = tcx.hir_body_owned_by(body).value;
+        builder.emitted.contains(&value.hir_id)
+    };
     let nested = tcx.nested_bodies_within(owner).iter();
-    let nested = nested.filter(|nested| tcx.is_closure_like(nested.to_def_id()));
+    let nested = nested.filter(|&body| tcx.is_closure_like(body.to_def_id()) || walked(body));
     let uses: Vec<Use<'tcx>> = nested.flat_map(|nested| uses(tcx, nested)).collect();
 
     uses.iter()
