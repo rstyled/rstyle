@@ -46,7 +46,7 @@ fn surveyed(
     if body.elements.is_some() && nodes.iter().any(might_access) {
         let mut survey = Survey::new(eval.clone(), contract, body, setting);
         survey.follow();
-        found.accesses = survey.accesses();
+        found.accesses = survey.by_node(Survey::access);
     }
     let Some(required) = &eval.profile.required_constants else {
         return found;
@@ -77,13 +77,6 @@ fn is_constant(node: &Node, required: &RequiredConstants) -> bool {
 }
 
 impl Survey<'_, '_, '_> {
-    fn accesses(&self) -> BTreeMap<String, Access> {
-        let nodes = self.eval.facts.body.function.nodes.iter();
-        nodes
-            .filter_map(|node| Some((node.id.clone(), self.access(node)?)))
-            .collect()
-    }
-
     fn constant(mut self) -> Constant {
         self.follow();
         let whole = self.part.constant.map(|block| block.id.as_str());
@@ -96,8 +89,8 @@ impl Survey<'_, '_, '_> {
         };
         Constant {
             status,
-            integer_outcomes: self.outcomes(),
-            element_accesses: self.accesses(),
+            integer_outcomes: self.by_node(Self::outcome),
+            element_accesses: self.by_node(Self::access),
         }
     }
 }

@@ -276,9 +276,10 @@ fn field_place<'a>(
     Ok(Some(place))
 }
 
-// Labels are identities; source line breaks and indentation are not part of them.
-fn compact(snippet: &str) -> String {
-    snippet.split_whitespace().collect()
+/// Source text without its whitespace. Labels are identities, and neither they nor the way a
+/// construct is spelled depend on line breaks and indentation.
+pub(super) fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
 }
 
 /// Adjustments that keep a place shared: built-in dereferences of shared references,

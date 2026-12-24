@@ -78,7 +78,7 @@ pub(super) fn surveyed(
         };
         let mut survey = Survey::new(eval, contract, Part::body(setting), setting);
         survey.follow();
-        found = survey.outcomes();
+        found = survey.by_node(Survey::outcome);
     });
     found
 }

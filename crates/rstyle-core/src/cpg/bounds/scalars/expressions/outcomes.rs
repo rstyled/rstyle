@@ -110,7 +110,7 @@ pub fn outcomes(facts: &Facts<'_, '_>, setting: Setting<'_>) -> BTreeMap<String,
     };
     let mut survey = Survey::new(eval, contract, Part::body(setting), setting);
     survey.follow();
-    survey.outcomes()
+    survey.by_node(Survey::outcome)
 }
 
 /// An evaluator with no locals bound, and the language's contract if it has one.
@@ -194,10 +194,11 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
         }
     }
 
-    fn outcomes(&self) -> BTreeMap<String, Outcome> {
+    /// What `answer` gives for each node, keyed by node. A node without an answer has no entry.
+    fn by_node<T>(&self, answer: impl Fn(&Self, &Node) -> Option<T>) -> BTreeMap<String, T> {
         let nodes = self.eval.facts.body.function.nodes.iter();
         nodes
-            .filter_map(|node| Some((node.id.clone(), self.outcome(node)?)))
+            .filter_map(|node| Some((node.id.clone(), answer(self, node)?)))
             .collect()
     }
 

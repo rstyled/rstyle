@@ -3,6 +3,7 @@
 use super::super::accesses::lookup;
 use super::super::sequences::written_type;
 use super::{Line, separates, spelled};
+use crate::cpg::bounds::extent::compact;
 use crate::cpg::model::{Node, NodeKind};
 
 impl Line<'_, '_, '_> {
@@ -51,10 +52,6 @@ impl Line<'_, '_, '_> {
 fn closes(text: &str, bracket: &str) -> bool {
     let text = compact(text);
     text.strip_prefix(',').unwrap_or(&text) == bracket
-}
-
-fn compact(text: &str) -> String {
-    text.split_whitespace().collect()
 }
 
 /// Whether text is made of names, borrows and brackets, with a length only inside brackets.
