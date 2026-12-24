@@ -257,3 +257,152 @@ fn an_empty_map_is_left_out() {
             "result":"element"}}})
     );
 }
+
+/// Declares `at` with the value `n`, as a local that can change.
+fn changing(n: i32, ty: &str) -> Body {
+    let body = Body::new().literal("n", ty, n);
+    body.declared("at", ty, &["at", "n"])
+        .set_first("symbols", "mutable", json!(true))
+}
+
+/// Names `at` in `id`, which its accesses call a read, whatever is done there.
+fn names(body: Body, id: &str, ty: &str) -> Body {
+    let read = json!({"node":id,"symbol":"at.symbol","mode":"read"});
+    body.read(id, ty, "at").with("accesses", read)
+}
+
+/// The steps of `at OP n`, as a statement.
+fn writes(body: Body, (kind, ty): (&str, &str), n: i32) -> Body {
+    let body = names(body.literal("new", ty, n), "target", ty);
+    body.step("write", (kind, "type:unit"), &["target", "new"])
+        .step("written", ("expression_statement", "type:unit"), &["write"])
+}
+
+/// `early { local at = n; ..; [1, 2, 3][at] }`
+fn indexes_again(body: Body, steps: &[&str]) -> Elements {
+    let body = names(body.list("items"), "again", "count");
+    let steps = [&["at.declared"], steps, &["found"]].concat();
+    body.index("found", "items", "again")
+        .early("part", "type:u32", &steps)
+        .block("top.block", "type:u32", &["part"])
+        .found()
+}
+
+/// `early { local n = 127; ..; n + 1 }`
+fn adds_again(body: Body, steps: &[&str]) -> Body {
+    let body = names(body, "again", "type:u32").literal("one", "type:u32", 1);
+    let steps = [&["at.declared"], steps, &["sum"]].concat();
+    body.sum("sum", &["again", "one"])
+        .early("part", "type:u32", &steps)
+        .block("top.block", "type:u32", &["part"])
+}
+
+fn assert_no_index(found: &Elements, case: &str) {
+    let part = &found.constants["part"];
+    assert_eq!(part.status, Status::Unknown, "{case}");
+    let access = &part.element_accesses["found"];
+    assert_eq!((access.status, access.result), (Status::Unknown, None));
+    assert_eq!(access.index.value, None, "{case}");
+}
+
+fn assert_no_sum(found: &Elements, case: &str) {
+    let part = &found.constants["part"];
+    assert_eq!(part.status, Status::Unknown, "{case}");
+    let sum = &part.integer_outcomes["sum"];
+    let ending = (sum.status, sum.cause, sum.result.as_deref());
+    assert_eq!(ending, (Status::Unknown, None, None), "{case}");
+    assert_eq!(sum.operands[0].value, None, "{case}");
+}
+
+/// `at = 1` after 3 leaves the index in range, and `at = 3` after 1 takes it out of range.
+#[test]
+fn a_constant_does_not_know_a_local_it_might_write_again() {
+    for kind in ["assignment", "compound_assignment"] {
+        for (first, then) in [(3, 1), (1, 3)] {
+            let body = writes(changing(first, "count"), (kind, "count"), then);
+            let found = indexes_again(body.clone(), &["written"]);
+            assert_no_index(&found, kind);
+
+            let nested = body.block("inner", "type:unit", &["written"]);
+            assert_no_index(&indexes_again(nested, &["inner"]), kind);
+        }
+        for (first, then) in [(127, 1), (1, 127)] {
+            let body = writes(changing(first, "type:u32"), (kind, "type:u32"), then);
+            assert_no_sum(&adds_again(body, &["written"]).found(), kind);
+        }
+    }
+}
+
+/// `local to = &at; *to = 1`, where the borrow is exclusive.
+#[test]
+fn a_constant_does_not_know_a_local_it_lends_to_a_writer() {
+    let body = changing(127, "type:u32").set_type("number_borrow", "mode", json!("exclusive"));
+    let body = names(body, "lent", "type:u32")
+        .step("borrow", ("reference", "number_borrow"), &["lent"])
+        .declared("to", "number_borrow", &["to", "borrow"])
+        .read("place", "number_borrow", "to")
+        .step("behind", ("operator", "type:u32"), &["place"])
+        .set("behind", "operator", json!("deref"))
+        .literal("new", "type:u32", 1)
+        .step("write", ("assignment", "type:unit"), &["behind", "new"])
+        .step("written", ("expression_statement", "type:unit"), &["write"]);
+    let steps = ["to.declared", "written"];
+    assert_no_sum(&adds_again(body, &steps).found(), "through a borrow");
+}
+
+/// The flag alone decides, with a written type or without, and in a language without rules for
+/// elements.
+#[test]
+fn a_constant_knows_only_a_local_that_cannot_change() {
+    let mut plain = rules_for_elements();
+    plain.element_accesses = None;
+    let typed = |mutable: bool| {
+        let body = Body::new().literal("n", "type:u32", 127);
+        let body = body.local("at", "type:u32", "n");
+        body.set_first("symbols", "mutable", json!(mutable))
+    };
+    let untyped = |mutable: bool| {
+        let body = changing(127, "type:u32");
+        body.set_first("symbols", "mutable", json!(mutable))
+    };
+    let all = rules_for_elements();
+    for mutable in [false, true] {
+        for (body, rules) in [
+            (typed(mutable), &all),
+            (untyped(mutable), &all),
+            (untyped(mutable), &plain),
+        ] {
+            let doc = adds_again(body, &[]).document();
+            let found = found_with(&doc, rules, ("wrapping", true));
+            if mutable {
+                assert_no_sum(&found, "never written again");
+                continue;
+            }
+            let part = &found.constants["part"];
+            assert_eq!(part.status, Status::Raises);
+            let sum = &part.integer_outcomes["sum"];
+            assert_eq!(sum.operands[0].value.as_deref(), Some("127"));
+        }
+    }
+}
+
+/// `local at = 3; [1, 2, 3][at]` in a body, whose accesses show each write.
+#[test]
+fn a_body_knows_a_local_with_one_write() {
+    let body = names(changing(3, "count").list("items"), "again", "count");
+    let body = body.index("found", "items", "again");
+    let body = body.block("top.block", "type:u32", &["at.declared", "found"]);
+    let access = &body.found().accesses["found"];
+    assert_eq!(access.index.value.as_deref(), Some("3"));
+    assert_eq!(
+        (access.status, access.reach),
+        (Status::Raises, Reach::Always)
+    );
+
+    let again = json!({"node":"again","symbol":"at.symbol","mode":"write"});
+    let access = &body.with("accesses", again).found().accesses["found"];
+    assert_eq!(
+        (access.index.value.as_deref(), access.status),
+        (None, Status::Unknown)
+    );
+}

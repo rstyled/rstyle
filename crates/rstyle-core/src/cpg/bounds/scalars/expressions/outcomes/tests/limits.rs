@@ -1,6 +1,6 @@
 //! Where an outcome, or what a raise cuts off, stops being known.
 use super::{BTreeMap, Found, Reach, STEPS, Setting, Status, arithmetic, contract, edge, flows};
-use super::{Integer, ending, laid_out, outcomes, sequence, survey, unread};
+use super::{Body, Integer, ending, laid_out, outcomes, sequence, survey, surveyed, unread};
 use crate::cpg::bounds::scalars::expressions::tests::expression;
 use crate::cpg::bounds::scalars::test_support::with_tables;
 use crate::cpg::comments::CommentSyntax;
@@ -87,6 +87,33 @@ fn a_local_without_a_known_value_still_completes() {
     let divided = (Status::Completes, None, None, None);
     assert_eq!(ending(&found["sum"]), divided);
     assert_eq!(found["next"].reach, Reach::Always);
+}
+
+/// `start; local known = 2; known + 3`
+fn adds_after(start: Body, declared: &[&str]) -> Found {
+    let read = json!({"node":"p","symbol":"known.symbol","mode":"read"});
+    let body = start
+        .literal("two", "type:u32", 2)
+        .declared("known", "type:u32", &["known", "two"])
+        .read("p", "type:u32", "known")
+        .with("accesses", read)
+        .literal("q", "type:u32", 3)
+        .sum("sum", &["p", "q"]);
+    let steps = [declared, &["known.declared", "sum"]].concat();
+    let body = body.block("top.block", "type:u32", &steps);
+    surveyed(&body.document(), &contract(), ("checked", true))
+}
+
+#[test]
+fn a_local_declared_without_a_value_ends_what_is_known() {
+    let alone = &adds_after(Body::new(), &[])["sum"];
+    let added = (Status::Completes, None, None, Some("5"));
+    assert_eq!((ending(alone), alone.reach), (added, Reach::Always));
+
+    let late = Body::new().declared("late", "type:u32", &["late"]);
+    let after = &adds_after(late, &["late.declared"])["sum"];
+    let unknown = (Status::Unknown, None, None, None);
+    assert_eq!((ending(after), after.reach), (unknown, Reach::Unknown));
 }
 
 #[test]

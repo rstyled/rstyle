@@ -324,11 +324,24 @@ impl<'b, 'f, 'a> Survey<'b, 'f, 'a> {
 
     /// A declaration whose initializer isn't known still completes: its reads stay unknown.
     fn bind(&mut self, node: &Node) -> bool {
+        let [pattern, _] = node.children.as_slice() else {
+            return false;
+        };
         let mut scope = self.eval.clone();
-        if scope.declare(node, DEPTH).is_some() {
+        if self.keeps(pattern) && scope.declare(node, DEPTH).is_some() {
             self.eval = scope;
         }
-        node.children.len() == 2
+        true
+    }
+
+    /// Whether a local's only write is its declaration. In a body the accesses say so. They
+    /// might leave out what a constant writes, so there the local must be one that can't change.
+    fn keeps(&self, pattern: &str) -> bool {
+        let fixed = |pattern| {
+            let symbol = self.eval.binding_symbol(&[pattern]);
+            symbol.is_some_and(|symbol| !symbol.mutable)
+        };
+        self.part.constant.is_none() || self.eval.facts.body.node(pattern).is_ok_and(fixed)
     }
 
     fn reach(&self, node: &Node) -> Reach {

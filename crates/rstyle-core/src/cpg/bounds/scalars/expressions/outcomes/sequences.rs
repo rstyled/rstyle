@@ -140,8 +140,8 @@ impl<'a> Survey<'_, '_, 'a> {
             })
     }
 
-    /// Binds a declaration's local. One whose value isn't known still completes: its reads stay
-    /// unknown.
+    /// Binds a declaration's local. One whose value isn't known or might change still completes:
+    /// its reads stay unknown.
     fn declares(&mut self, node: &'a Node) -> bool {
         let Some((pattern, init)) = self.binding(node) else {
             return false;
@@ -151,6 +151,7 @@ impl<'a> Survey<'_, '_, 'a> {
         }
         if self.eval.kind(node).is_some() {
             if init.ty == pattern.ty
+                && self.keeps(&pattern.id)
                 && let Some(value) = self.eval.value(init, DEPTH)
             {
                 self.eval.bind(pattern, value);
