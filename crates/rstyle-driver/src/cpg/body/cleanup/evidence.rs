@@ -5,12 +5,14 @@
 //! so neither equal payloads nor equal types can stand in for it. A place must be
 //! empty when a value enters it, and holds nothing after a move or a drop.
 
-use super::{Builder, Held, Holder, Path, Step, Value, glue, join, owners};
+mod kept;
+
+use super::{Builder, Held, Holder, Path, Step, Value, glue, join, kept as types, owners};
 use rustc_abi::{FIRST_VARIANT, VariantIdx};
 use rustc_hir::{self as hir, HirId};
 use rustc_middle::middle::region::{Scope, ScopeData};
 use rustc_middle::mir::{
-    AggregateKind, BasicBlock, Body, Local, LocalDecl, Operand, Place, ProjectionElem,
+    AggregateKind, BasicBlock, Body, BorrowKind, Local, LocalDecl, Operand, Place, ProjectionElem,
     RETURN_PLACE, Rvalue, START_BLOCK, Statement, Terminator, TerminatorKind, VarDebugInfo,
     VarDebugInfoContents,
 };
@@ -20,7 +22,8 @@ use std::collections::{HashMap, HashSet};
 
 /// A group lists its values by their paths, whatever order they were built in.
 /// A release ends the scope of its root. A replacement drops the old value at
-/// the target of an assignment, whose span it has.
+/// the target of an assignment, whose span it has. A call can keep a whole value from
+/// every later release, and an assignment to such a value loses it.
 #[derive(PartialEq, Eq)]
 pub(super) enum Event {
     Construct(Span),
@@ -28,6 +31,10 @@ pub(super) enum Event {
     Bind(Holder, Value),
     Release(Holder),
     Replace(Holder, Span),
+    Keep(Span, Held),
+    Lose(Holder),
+    /// A reference in the first variable to the second one.
+    Borrow(HirId, HirId),
 }
 
 struct Receiver {
@@ -52,7 +59,8 @@ fn direct_local<'tcx>(
         return None;
     }
     let ty = body.local_decls.get(slot)?.ty;
-    (slot != RETURN_PLACE && var.composite.is_none() && owners::supported(tcx, ty)).then_some(slot)
+    let known = owners::carried(tcx, ty) || types::reference(tcx, ty);
+    (slot != RETURN_PLACE && var.composite.is_none() && known).then_some(slot)
 }
 
 /// A binding has its own local, or shares the one of a temporary that only ever
@@ -113,7 +121,8 @@ fn unnamed(
 }
 
 /// Join by declaration, never by spelling alone or an assumed allocation order.
-/// Both debug information and actual places must have a one-to-one mapping.
+/// Both debug information and actual places must have a one-to-one mapping. Only the
+/// variable of a literal has no place.
 fn slots<'tcx>(
     builder: &Builder<'_, 'tcx>,
     source: &hir::Body<'tcx>,
@@ -130,6 +139,9 @@ fn slots<'tcx>(
     let mut slots = Slots::new();
     for var in &body.var_debug_info {
         let id = declarations.remove(&var.source_info.span)?;
+        if kept::constant(builder, id, var) {
+            continue;
+        }
         let slot = direct_local(builder.tcx, body, var)?;
         let found = receiver(builder, id, var)?;
         let decl = body.local_decls.get(slot)?;
@@ -143,14 +155,15 @@ fn slots<'tcx>(
     declarations.is_empty().then_some(slots)
 }
 
-/// The variant that an aggregate builds, if it builds a value of this type.
+/// The variant that an aggregate builds, if it builds a value of this type. A union
+/// names the field that it gets.
 fn built(kind: &AggregateKind<'_>, whole: ty::Ty<'_>) -> Option<VariantIdx> {
     match (kind, whole.kind()) {
         (AggregateKind::Tuple, ty::Tuple(_)) | (AggregateKind::Array(_), ty::Array(..)) => {
             Some(FIRST_VARIANT)
         }
-        (AggregateKind::Adt(id, variant, args, _, None), ty::Adt(adt, _))
-            if *id == adt.did() && args.is_empty() =>
+        (AggregateKind::Adt(id, variant, args, _, field), ty::Adt(adt, _))
+            if *id == adt.did() && args.is_empty() && field.is_some() == adt.is_union() =>
         {
             Some(*variant)
         }
@@ -223,12 +236,25 @@ impl<'tcx> Reader<'_, 'tcx> {
         (!taken.is_empty()).then_some(taken)
     }
 
-    /// A value enters an empty place. Only a place with a source name is an event.
+    /// Whatever a place still holds when a new value enters it must be kept. It is
+    /// lost without a release, and the place needs a source name.
+    fn lose(&mut self, place: Place<'tcx>) -> Option<()> {
+        for (below, old) in self.take(place).unwrap_or_default() {
+            let (root, path) = (self.slots.get(&place.local)?.root, path(place)?);
+            let path = join(&path, &below);
+            let lost = Event::Lose(Holder { root, path });
+            old.kept().then(|| self.events.push(lost))?;
+        }
+        Some(())
+    }
+
+    /// A value enters a place that is empty or loses what it held. Only a place with a
+    /// source name is an event.
     fn store(&mut self, place: Place<'tcx>, value: Held) -> Option<()> {
+        self.lose(place)?;
         let path = path(place)?;
         let root = self.slots.get(&place.local).map(|slot| slot.root);
         let all = self.held.entry(place.local).or_default();
-        let empty = !all.keys().any(|at| at.starts_with(&path));
         for (below, value) in value {
             let at = join(&path, &below);
             if let Some(root) = root {
@@ -238,20 +264,20 @@ impl<'tcx> Reader<'_, 'tcx> {
             }
             all.insert(at, value);
         }
-        empty.then_some(())
+        Some(())
     }
 
-    /// One owner moves into a local, or into a field of a named one.
+    /// One owner or kept value moves into a local, or into a field of a named one.
     fn transfer(&mut self, target: Place<'tcx>, operand: &Operand<'tcx>) -> Option<()> {
         let direct = target.as_local().is_some() || self.slots.contains_key(&target.local);
         let ty = target.ty(self.body, self.tcx).ty;
-        (direct && owners::leaf(self.tcx, ty).is_some()).then_some(())?;
+        (direct && owners::alone(self.tcx, ty)).then_some(())?;
         let value = self.take(operand.place()?)?;
         self.store(target, value)
     }
 
-    /// The parts move into their whole by position. A whole with a destructor of
-    /// its own becomes one more owner.
+    /// The parts move into their whole by position. The whole can be one more value
+    /// itself. A union can have a number as its part, which is a literal.
     fn group(
         &mut self,
         whole: ty::Ty<'tcx>,
@@ -261,14 +287,16 @@ impl<'tcx> Reader<'_, 'tcx> {
         let parts = owners::members(self.tcx, whole, Some(variant))?;
         (parts.len() == fields.len()).then_some(())?;
         let mut held = Held::new();
-        for ((step, _), field) in parts.into_iter().zip(fields) {
+        for ((step, ty), field) in parts.into_iter().zip(fields) {
+            if whole.is_union() && ty.is_integral() {
+                field.constant()?;
+                continue;
+            }
             for (below, value) in self.take(field.place()?)? {
                 held.insert(join(&[step], &below), value);
             }
         }
-        if owners::dropped(self.tcx, whole) {
-            held.insert(Path::new(), Value::Built(span));
-        }
+        held.extend(owners::itself(self.tcx, whole, span).map(|value| (Path::new(), value)));
         Some(held)
     }
 
@@ -307,15 +335,19 @@ impl<'tcx> Reader<'_, 'tcx> {
 
     fn assign(&mut self, statement: &Statement<'tcx>) -> Option<()> {
         let (place, value) = statement.kind.as_assign()?;
-        let span = statement.source_info.span;
         self.assigned.insert(place.local);
+        self.enter(*place, value, statement.source_info.span)
+    }
+
+    fn enter(&mut self, place: Place<'tcx>, value: &Rvalue<'tcx>, span: Span) -> Option<()> {
         match value {
             Rvalue::Aggregate(kind, fields) => {
                 self.aggregate(place.as_local()?, (kind, fields.raw.as_slice()), span)
             }
             Rvalue::Use(operand, _) => self
-                .marks(*place, operand)
-                .or_else(|| self.transfer(*place, operand)),
+                .marks(place, operand)
+                .or_else(|| self.transfer(place, operand)),
+            Rvalue::Ref(_, BorrowKind::Shared, from) => self.borrow(place, *from),
             _ => None,
         }
     }
@@ -339,7 +371,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         let (root, span) = (slot.root, term.source_info.span);
         let ending = slot.scope_end == span;
         let above = path(*place)?;
-        let held: Vec<_> = self.take(*place)?.into_keys().collect();
+        let held = self.take(*place)?;
         let ty = place.ty(self.body, self.tcx).ty;
         for below in glue::order(self.tcx, ty, &held)? {
             let path = join(&above, &below);
@@ -354,11 +386,11 @@ impl<'tcx> Reader<'_, 'tcx> {
     }
 
     /// Every local other than the return place was seen, and no place still
-    /// holds an owner that the normal path never drops.
+    /// holds an owner that the normal path never drops. Only a kept value may stay.
     fn finish(self) -> Option<Vec<Event>> {
         let complete = self.assigned.len() + 1 == self.body.local_decls.len()
             && !self.assigned.contains(&RETURN_PLACE)
-            && self.held.values().all(Held::is_empty);
+            && self.held.values().flat_map(Held::values).all(Value::kept);
         complete.then_some(self.events)
     }
 
@@ -366,7 +398,8 @@ impl<'tcx> Reader<'_, 'tcx> {
         let body = self.body;
         let mut seen = HashSet::new();
         let mut block = START_BLOCK;
-        // Each step must end in the drop of a full place or the unique normal return.
+        // Each step must end in the drop of a full place, in a call that keeps a value,
+        // or in the unique normal return.
         // Optimizations or instrumentation can erase evidence. Omit the entire plan.
         loop {
             seen.insert(block).then_some(())?;
@@ -379,7 +412,10 @@ impl<'tcx> Reader<'_, 'tcx> {
             if matches!(term.kind, TerminatorKind::Return) {
                 return self.finish();
             }
-            block = self.release(term)?;
+            block = match term.kind {
+                TerminatorKind::Call { .. } => self.keep(term)?,
+                _ => self.release(term)?,
+            };
         }
     }
 }

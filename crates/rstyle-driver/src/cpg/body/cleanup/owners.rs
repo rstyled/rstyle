@@ -2,11 +2,12 @@
 //! A value may be a tuple, an array of known length, or a local struct or enum,
 //! to any depth. Anything else in it, even a number, leaves it unsupported.
 
-use super::{Held, Path, Step, Value, join};
+use super::{Held, Path, Step, Value, join, kept};
 use rustc_abi::{FIRST_VARIANT, FieldIdx, VariantIdx};
 use rustc_hir::HirId;
 use rustc_hir::def_id::DefId;
 use rustc_middle::ty::{self, Ty, TyCtxt, consts::ConstExt};
+use rustc_span::Span;
 
 /// A larger value is left out, so that no type makes a plan expensive.
 const LIMIT: usize = 64;
@@ -29,7 +30,16 @@ fn local<'tcx>(ty: Ty<'tcx>) -> Option<ty::AdtDef<'tcx>> {
     let ty::Adt(adt, args) = *ty.kind() else {
         return None;
     };
-    (adt.did().is_local() && args.is_empty() && !adt.is_union()).then_some(adt)
+    (adt.did().is_local() && args.is_empty()).then_some(adt)
+}
+
+/// What a whole value holds besides its parts: something to release by its own
+/// destructor, or, as a union without one, something that no scope releases.
+pub(super) fn itself<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, span: Span) -> Option<Value> {
+    if dropped(tcx, whole) {
+        return Some(Value::Built(span));
+    }
+    whole.is_union().then_some(Value::Kept(span))
 }
 
 /// Whether the type itself has a destructor, supported or not.
@@ -131,7 +141,8 @@ pub(super) fn members<'tcx>(
     }
 }
 
-/// The types of all direct parts, whatever the variant.
+/// The types of all direct parts, whatever the variant. A union has none that a
+/// scope could release.
 fn contained<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> Option<Vec<Ty<'tcx>>> {
     let groups = match local(whole).filter(|adt| adt.is_enum()) {
         Some(adt) => adt
@@ -142,7 +153,7 @@ fn contained<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> Option<Vec<Ty<'tcx>>> 
         None => vec![members(tcx, whole, None)?],
     };
     let types: Vec<_> = groups.into_iter().flatten().map(|(_, ty)| ty).collect();
-    (!types.is_empty()).then_some(types)
+    (!types.is_empty() && !whole.is_union()).then_some(types)
 }
 
 /// Every part leads to an owner, and every destructor on the way is a direct
@@ -153,10 +164,26 @@ fn contained<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> Option<Vec<Ty<'tcx>>> 
 /// destructor of its own or lie below a type that has one. An enum above such a
 /// type, or beside it, is out of its reach.
 pub(super) fn supported<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> bool {
+    closed(tcx, whole, false)
+}
+
+/// The same for a variable, which may also have parts that no scope releases. A
+/// parameter may not: its caller made the value, and nothing here shows how.
+pub(super) fn carried<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> bool {
+    closed(tcx, whole, true)
+}
+
+/// A value that has no other place inside it: one owner, or a kept value.
+pub(super) fn alone<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    leaf(tcx, ty).is_some() || kept::content(tcx, ty).is_some()
+}
+
+fn closed<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, keeps: bool) -> bool {
     let mut open = vec![(whole, false)];
     let mut owners = 0;
     while let Some((ty, above)) = open.pop() {
-        if leaf(tcx, ty).is_some() {
+        let kept = keeps && (kept::content(tcx, ty).is_some() || kept::union(tcx, ty));
+        if kept || leaf(tcx, ty).is_some() {
             owners += 1;
             if owners > LIMIT {
                 return false;

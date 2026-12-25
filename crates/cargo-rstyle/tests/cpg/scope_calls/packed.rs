@@ -5,6 +5,7 @@ use super::{patterns::built_with, patterns::scheduled, patterns::unscheduled};
 
 /// `LAYOUT` is the only difference between the crates that are built from this.
 const SOURCE: &str = r#"
+use std::mem::ManuallyDrop;
 pub struct Mark(pub u16);
 impl Drop for Mark { fn drop(&mut self) {} }
 pub struct Pair { pub left: Mark, pub right: Mark }
@@ -24,6 +25,15 @@ impl Drop for Closing { fn drop(&mut self) {} }
 #[repr(LAYOUT)]
 pub struct Tight(pub u16);
 impl Drop for Tight { fn drop(&mut self) {} }
+#[repr(LAYOUT)]
+pub struct Partly { pub own: Mark, pub kept: ManuallyDrop<Mark> }
+#[repr(LAYOUT)]
+pub struct Nothing { pub one: ManuallyDrop<Mark>, pub two: ManuallyDrop<Mark> }
+#[repr(LAYOUT)]
+pub struct Watched { pub one: ManuallyDrop<Mark>, pub two: ManuallyDrop<Mark> }
+impl Drop for Watched { fn drop(&mut self) {} }
+#[repr(LAYOUT)]
+pub union Slot { pub one: ManuallyDrop<Mark> }
 pub enum Choice { Held(Whole), Plain(Mark) }
 
 pub fn emptied() {
@@ -42,6 +52,19 @@ pub fn leaving() {
 }
 pub fn tight(_t: Tight, _o: Mark) {}
 pub fn tight_part() { let _t = (Tight(1), Mark(2)); let _x; _x = _t.1; }
+pub fn partly_late() {
+    let _k = Partly { own: Mark(1), kept: ManuallyDrop::new(Mark(2)) };
+    let _x;
+    _x = _k.own;
+}
+pub fn partly_moved() {
+    let _k = Partly { own: Mark(1), kept: ManuallyDrop::new(Mark(2)) };
+    let _x = _k.own;
+}
+pub fn watched() {
+    let _k = Watched { one: ManuallyDrop::new(Mark(1)), two: ManuallyDrop::new(Mark(2)) };
+    let _o = Mark(3);
+}
 
 pub fn kept() { let _p = Whole { one: Mark(1), two: Mark(2) }; let _o = Mark(3); }
 pub fn kept_param(_p: Whole, _o: Mark) {}
@@ -77,15 +100,29 @@ pub fn around() {
 }
 pub fn holding() { let _h = Holding { shell: Shell { inner: Mark(1) } }; let _o = Mark(3); }
 pub fn closing() { let _c = Closing { one: Mark(1), two: Mark(2) }; let _o = Mark(3); }
+pub fn partly() {
+    let _k = Partly { own: Mark(1), kept: ManuallyDrop::new(Mark(2)) };
+    let _o = Mark(3);
+}
+pub fn nothing_again() {
+    let mut _k = Nothing { one: ManuallyDrop::new(Mark(1)), two: ManuallyDrop::new(Mark(2)) };
+    let _o = Mark(3);
+    _k.one = ManuallyDrop::new(Mark(4));
+}
+pub fn slot_again() {
+    let mut _u = Slot { one: ManuallyDrop::new(Mark(1)) };
+    let _o = Mark(2);
+    _u.one = ManuallyDrop::new(Mark(3));
+}
 "#;
 
 /// In the first layout a `Mark` is not aligned, and the compiler drops a copy of
 /// it. In the second one it is dropped inside the packed value.
 const PACKED: [&str; 2] = ["C, packed", "C, packed(2)"];
 
-/// Nothing is left in a packed value. A packed owner in a place of its own, or in
-/// a value that is not packed, is no part of a packed value.
-const EMPTIED: [(&str, bool, &[&str]); 7] = [
+/// No owner is left in a packed value, at most a kept one. A packed owner in a
+/// place of its own, or in a value that is not packed, is no part of a packed value.
+const EMPTIED: [(&str, bool, &[&str]); 10] = [
     ("emptied", false, &["_y", "_x"]),
     ("split", false, &["_b", "_a"]),
     ("split_param", false, &["_b", "_a"]),
@@ -93,11 +130,14 @@ const EMPTIED: [(&str, bool, &[&str]); 7] = [
     ("leaving", true, &["_c", "_b", "_a"]),
     ("tight", false, &["_o", "_t"]),
     ("tight_part", false, &["_x", "_t.0"]),
+    ("partly_late", false, &["_x"]),
+    ("partly_moved", false, &["_x"]),
+    ("watched", false, &["_o", "_k"]),
 ];
 
 /// The releases if nothing is packed. Otherwise at least one of them, or the
 /// target of an assignment, is inside a packed value.
-const HELD: [(&str, bool, &[&str]); 13] = [
+const HELD: [(&str, bool, &[&str]); 16] = [
     ("kept", false, &["_o", "_p.one", "_p.two"]),
     ("kept_param", false, &["_o", "_p.one", "_p.two"]),
     ("half", false, &["_x", "_p.two"]),
@@ -111,6 +151,9 @@ const HELD: [(&str, bool, &[&str]); 13] = [
     ("around", false, &["_x", "_a.pair.left", "_a.pair.right"]),
     ("holding", false, &["_o", "_h.shell", "_h.shell.inner"]),
     ("closing", false, &["_o", "_c", "_c.one", "_c.two"]),
+    ("partly", false, &["_o", "_k.own"]),
+    ("nothing_again", false, &["_o"]),
+    ("slot_again", false, &["_o"]),
 ];
 
 fn source(layout: &str) -> String {

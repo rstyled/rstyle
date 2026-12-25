@@ -96,6 +96,10 @@ pub fn leaving() {
     let _p = Pair { left: Mark(1), right: Mark(2) };
     { let _t = (Mark(3), Mark(4)); return; };
 }
+pub fn let_moved() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _x = _p.left; }
+pub fn param_first(_p: (Mark, Mark)) { let _x = _p.0; }
+pub fn param_second(_p: (Mark, Mark), _c: Mark) { let _x = _p.1; }
+pub fn param_seen(_p: (Mark, Mark)) { let _r = &_p; let _x = _p.0; }
 
 pub fn unknown_variant(_c: Choice) {}
 pub fn no_parts() { let _k = Kind::Nothing; }
@@ -107,7 +111,6 @@ pub fn foreign(_o: Option<Mark>) {}
 pub fn boxed(_b: Box<Mark>) {}
 pub fn slice(_b: Box<[Mark]>) {}
 pub fn whole_moved() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _q; _q = _p; }
-pub fn let_moved() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _x = _p.left; }
 pub fn borrowed() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _r = &_p.left; }
 pub fn repeated(_a: Mark) { let _r = [const { Mark(1) }; 2]; }
 pub fn only_named(_p: Pair) {}
@@ -158,7 +161,7 @@ pub fn param_again(mut _p: Pair, _o: Mark) { _p = Pair { left: Mark(3), right: M
 "#;
 
 /// The releases on the normal path, in the notation of `assignments`.
-const CLOSED: [(&str, bool, &[&str]); 21] = [
+const CLOSED: [(&str, bool, &[&str]); 25] = [
     ("declared", false, &["_p.left", "_p.right"]),
     ("turned", false, &["_p.right", "_p.left"]),
     ("duo", false, &["_d.0", "_d.1"]),
@@ -213,6 +216,10 @@ const CLOSED: [(&str, bool, &[&str]); 21] = [
     ("half_param", false, &["_a", "_.1"]),
     ("params", false, &["_y", "_.0", "_x", "_.1"]),
     ("leaving", true, &["_t.0", "_t.1", "_p.left", "_p.right"]),
+    ("let_moved", false, &["_x", "_p.right"]),
+    ("param_first", false, &["_x", "_p.1"]),
+    ("param_second", false, &["_x", "_c", "_p.0"]),
+    ("param_seen", false, &["_x", "_p.1"]),
 ];
 
 /// The releases of `at_limit`. One value may hold 64 owners. The other parameter
@@ -228,7 +235,7 @@ fn largest() -> Vec<String> {
 /// there may be no more than 64 owners in one value. The function must name an
 /// owner by its own type, because the graph records the regions of no other
 /// function.
-const OPEN: [&str; 16] = [
+const OPEN: [&str; 15] = [
     "unknown_variant",
     "no_parts",
     "no_elements",
@@ -239,7 +246,6 @@ const OPEN: [&str; 16] = [
     "boxed",
     "slice",
     "whole_moved",
-    "let_moved",
     "borrowed",
     "repeated",
     "only_named",

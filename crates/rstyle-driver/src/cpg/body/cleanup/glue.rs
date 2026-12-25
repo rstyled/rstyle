@@ -4,7 +4,7 @@
 //! hands its elements to the slice glue, which counts through them.
 //! Any other step in the glue leaves the value without an order.
 
-use super::{Path, Step, join, owners};
+use super::{Held, Path, Step, join, owners};
 use rustc_abi::VariantIdx;
 use rustc_middle::mir::{
     BasicBlock, BinOp, Body, BorrowKind, CastKind, Local, Operand, Place, ProjectionElem,
@@ -125,7 +125,7 @@ impl<'tcx> Reader<'tcx> {
 
     /// The value that selects the arm of the variant that is really there. It is
     /// still the one from the source, because no destructor that could replace it
-    /// ran before: `owners::supported` leaves out every such type.
+    /// ran before: `owners::carried` leaves out every such type.
     fn discriminant(&self) -> Option<u128> {
         let adt = self.whole.ty_adt_def().filter(|adt| adt.is_enum())?;
         Some(adt.discriminant_for_variant(self.tcx, self.variant?).val)
@@ -244,21 +244,22 @@ impl<'tcx> Reader<'tcx> {
     }
 }
 
-/// The paths below one part, as that part sees them.
-fn below(held: &[Path], step: Step) -> Vec<Path> {
+/// The places below one part, as that part sees them.
+fn below(held: &Held, step: Step) -> Held {
     held.iter()
-        .filter_map(|path| path.strip_prefix(&[step]))
-        .map(<[Step]>::to_vec)
+        .filter_map(|(path, value)| Some((path.strip_prefix(&[step])?.to_vec(), value.clone())))
         .collect()
 }
 
-/// Order the owners that a value holds, given by their sorted paths. The glue
-/// must release each of them once and nothing else.
-pub(super) fn order<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, held: &[Path]) -> Option<Vec<Path>> {
+/// Order the owners that a value holds. The glue must release each of them once and
+/// nothing else. So it also shows that nothing releases a kept value here.
+pub(super) fn order<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, held: &Held) -> Option<Vec<Path>> {
+    let released = held.iter().filter(|(_, value)| !value.kept());
+    let expected: Vec<_> = released.map(|(path, _)| path.clone()).collect();
     if owners::leaf(tcx, whole).is_some() {
-        return matches!(held, [path] if path.is_empty()).then(|| held.to_vec());
+        return matches!(&expected[..], [path] if path.is_empty()).then_some(expected);
     }
-    let variant = held.iter().find_map(|path| path.first()?.variant());
+    let variant = held.keys().find_map(|path| path.first()?.variant());
     let mut found = Vec::new();
     for released in reader(tcx, whole, (variant, None))?.steps()? {
         let Released::Part(step) = released else {
@@ -272,5 +273,5 @@ pub(super) fn order<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, held: &[Path]) -> 
     }
     let mut sorted = found.clone();
     sorted.sort();
-    (sorted == held).then_some(found)
+    (sorted == expected).then_some(found)
 }

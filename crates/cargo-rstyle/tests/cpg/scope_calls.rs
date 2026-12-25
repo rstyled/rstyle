@@ -3,6 +3,7 @@ use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
 
 mod assignments;
 mod fields;
+mod kept;
 mod packed;
 mod patterns;
 
@@ -218,14 +219,12 @@ fn excluded(documents: &[Value]) {
     let skipped = [
         "temporary",
         "ignored",
-        "moved",
         "explicit",
         "branch",
         "expression",
         "captured",
         "indirect",
         "abort_late",
-        "alias",
         "skipped",
         "annotated",
         "generic",
@@ -273,6 +272,10 @@ fn scope_calls_match_each_live_receiver_and_normal_or_return_exit() {
         assert_eq!(local, ["_l"]);
         let deep = order(unit, function(&documents, "deep"), true);
         assert_eq!(deep, ["_z", "_y", "_x", "_a"]);
+        let moved = order(unit, function(&documents, "moved"), false);
+        assert_eq!(moved, ["_x"]);
+        let alias = order(unit, function(&documents, "alias"), false);
+        assert_eq!(alias, ["_a"]);
         shadowed(unit, function(&documents, "shadow"));
         constructor_paths(unit, &documents);
         fields::owners_of_any_type(unit, &documents);

@@ -78,12 +78,14 @@ pub fn numbered() {
     let _z;
     _z = _p.1;
 }
+pub fn param_back(mut _a: Mark, _c: Mark) { let _x = _a; _a = _x; }
+pub fn param_seen(mut _a: Mark) { let _r = &_a; _a = Mark(5); }
 pub fn itself() { let mut _x = Mark(1); _x = _x; }
 pub fn whole_closed() { let _o = Mark(5); let mut _p = (Mark(1), Mark(2)); _p.1 = Mark(3); }
 pub fn half_closed() { let _p = (Mark(1), Mark(2)); let _x; _x = _p.0; }
 pub fn whole_param(mut _p: (Mark, Mark), _o: Mark) { _p.1 = Mark(3); }
-
 pub fn let_moved() { let mut _x = Mark(1); let _y = _x; _x = Mark(2); }
+
 pub fn let_typed() { let _x: Mark; _x = Mark(1); }
 pub fn made() { let mut _x = Mark(1); _x = fake(); }
 pub fn blocked() { let mut _x = Mark(1); _x = { Mark(2) }; }
@@ -98,7 +100,7 @@ pub fn tail() { let mut _x = Mark(1); _x = Mark(2) }
 "#;
 
 /// The releases on the normal path. One at an assignment starts with `=`.
-const ASSIGNED: [(&str, bool, &[&str]); 22] = [
+const ASSIGNED: [(&str, bool, &[&str]); 25] = [
     ("again", false, &["=_x", "_x"]),
     ("late", false, &["_x"]),
     ("later", false, &["=_x", "_x"]),
@@ -117,15 +119,17 @@ const ASSIGNED: [(&str, bool, &[&str]); 22] = [
     ("left_moved", false, &["=_p.right", "_z", "_y", "_x"]),
     ("right_moved", false, &["=_p.left", "_z", "_y", "_x"]),
     ("numbered", false, &["=_p.1", "_z", "_y"]),
+    ("param_back", false, &["_c", "_a"]),
+    ("param_seen", false, &["=_a", "_a"]),
     ("itself", false, &["_x"]),
     ("whole_closed", false, &["=_p.1", "_p.0", "_p.1", "_o"]),
     ("half_closed", false, &["_x", "_p.1"]),
     ("whole_param", false, &["=_p.1", "_o", "_p.0", "_p.1"]),
+    ("let_moved", false, &["_y", "_x"]),
 ];
 
 /// Every value, target and step must have its closed form.
-const OPEN: [&str; 12] = [
-    "let_moved",
+const OPEN: [&str; 11] = [
     "let_typed",
     "made",
     "blocked",

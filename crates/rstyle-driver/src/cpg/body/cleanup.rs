@@ -7,10 +7,14 @@
 //! leaves in a parameter is released with the parameter.
 //! An assignment may move an owner into a binding, or into a field of a record
 //! binding. It first releases the value that is still there.
+//! A binding may also hold a union or a `ManuallyDrop`, which no scope releases, or
+//! a literal or a reference, see `kept`. They get no call. Their body still needs a
+//! complete plan, which shows that nothing in it releases them in another way.
 
 mod emit;
 mod evidence;
 mod glue;
+mod kept;
 mod owners;
 mod plan;
 
@@ -50,8 +54,8 @@ fn join(above: &[Step], below: &[Step]) -> Path {
     [above, below].concat()
 }
 
-/// A place with a destructor of its own. The root is a binding, or the pattern of
-/// a parameter that takes the parameter apart.
+/// A place with a destructor of its own, or with a kept value. The root is a binding,
+/// or the pattern of a parameter that takes the parameter apart.
 #[derive(Clone, PartialEq, Eq)]
 struct Holder {
     root: HirId,
@@ -66,14 +70,22 @@ impl Holder {
 }
 
 /// Where the value of such a place came from: a constructor call, a literal, or a
-/// parameter.
+/// parameter. A kept one came from the call of `ManuallyDrop::new` or the literal of a
+/// union, and no scope releases it.
 #[derive(Clone, PartialEq, Eq)]
 enum Value {
     Built(Span),
     Given(HirId, Path),
+    Kept(Span),
 }
 
-/// The places inside one value that hold something to release, by their paths.
+impl Value {
+    fn kept(&self) -> bool {
+        matches!(self, Value::Kept(_))
+    }
+}
+
+/// The places inside one value that hold something, by their paths.
 type Held = BTreeMap<Path, Value>;
 
 /// What releases a value: the end of a block, a bare return, or an assignment
@@ -127,8 +139,8 @@ impl<'tcx> Builder<'_, 'tcx> {
             .collect()
     }
 
-    /// Every symbol of the function stands for a binding or a parameter, and
-    /// every one of them holds owners and nothing else.
+    /// Every symbol of the function stands for a binding or a parameter, and every one
+    /// of them holds owners and kept values and nothing else, or nothing to release.
     fn direct_owners(&self, body: &hir::Body<'tcx>) -> Option<Vec<Root<'tcx>>> {
         let mut roots = self.bindings()?;
         roots.extend(self.split_parameters(body)?);
@@ -140,8 +152,10 @@ impl<'tcx> Builder<'_, 'tcx> {
             let released = symbol["type"]
                 .as_str()
                 .is_some_and(|ty| self.unit.has_workspace_destructor(ty));
-            owners::supported(self.tcx, root.ty)
-                && (released || !owners::dropped(self.tcx, root.ty))
+            kept::scalar(root.ty)
+                || kept::reference(self.tcx, root.ty)
+                || owners::carried(self.tcx, root.ty)
+                    && (released || !owners::dropped(self.tcx, root.ty))
         };
         (!roots.is_empty() && roots.len() == self.symbols.len() && roots.iter().all(known))
             .then_some(roots)
