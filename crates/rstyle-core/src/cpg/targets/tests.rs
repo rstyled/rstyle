@@ -8,7 +8,7 @@ fn profile() -> Profile {
     let producer = json!({"name": "sample", "versions": ["1"]});
     let words = json!({"producer": producer, "function_pointer": "sample:pointer",
                        "transparent_blocks": ["sample:trusted"],
-                       "fixed_bodies": ["sample:pure"],
+                       "fixed_bodies": ["sample:pure"], "replaceable": "sample:loose",
                        "parameters": {"extension": "sample:takes", "kinds": "/own"}});
     serde_json::from_value(words).unwrap()
 }

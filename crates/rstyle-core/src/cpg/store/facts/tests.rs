@@ -1408,7 +1408,7 @@ fn a_changed_storage_rule_changes_only_the_keys_of_values_queries() {
 }
 
 #[test]
-fn a_changed_target_rule_or_body_changes_only_the_keys_of_values_queries() {
+fn a_changed_target_rule_or_body_changes_the_keys_of_the_queries_that_read_it() {
     let mut doc = document(&example());
     doc.producer.name = "rstyle-driver".into();
     doc.producer.version = "0.1.0".into();
@@ -1419,11 +1419,12 @@ fn a_changed_target_rule_or_body_changes_only_the_keys_of_values_queries() {
     let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
     let profiles = contracts.profiles("rust", &doc.producer);
     let rules = profiles.targets.unwrap().clone();
-    let mut edited = [(); 5].map(|()| rules.clone());
+    let mut edited = [(); 6].map(|()| rules.clone());
     assert!(edited[1].transparent_blocks.pop().is_some());
     edited[2].function_pointer.push('x');
     assert!(edited[3].fixed_bodies.pop().is_some());
     edited[4].parameters.kinds.push('x');
+    edited[5].replaceable.push('x');
     let key = |unit: &Unit, rules, demand: Demand| {
         let selected = Profiles {
             targets: Some(rules),
@@ -1437,12 +1438,16 @@ fn a_changed_target_rule_or_body_changes_only_the_keys_of_values_queries() {
         let of_rules = edited.each_ref().map(|rules| key(unit, rules, demand));
         [&of_rules[..], &[key(&changed, &rules, demand)]].concat()
     };
-    let distinct: BTreeSet<_> = keys(values_only()).into_iter().collect();
+    let mut values = keys(values_only());
+    // Only a caller's cost reads the last rule.
+    assert_eq!(values.remove(5), values[0]);
+    let distinct: BTreeSet<_> = values.into_iter().collect();
     assert_eq!(distinct.len(), 6);
-    let bounds = keys(Demand {
+    let mut bounds = keys(Demand {
         bounds: true,
         ..Default::default()
     });
+    assert_ne!(bounds.remove(5), bounds[0]);
     assert!(bounds.iter().all(|key| *key == bounds[0]));
 }
 

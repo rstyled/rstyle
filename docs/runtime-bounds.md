@@ -359,9 +359,12 @@ reason:
 
 | Factor | Comes from |
 | --- | --- |
-| `?call(name)` | The loop work of a recursive, dynamically or generically dispatched, or missing callee |
+| `?call(name)` | The loop work of a recursive, dynamically or generically dispatched, or missing callee, or of one that another body may replace |
 | `?invocations(name)` | The same callee's own calls |
 | `?input(...)` | A callee size with no caller-side bound |
+
+Another body may replace a callee when it has the modifier that the frontend's profile names as `replaceable`, such as a Rust
+function with weak linkage. The callee's own row still has the cost of its own body.
 
 Standard-library bodies are outside this cost unit only when they can't call back into workspace code,
 through either a callable argument or a trait bound on a workspace type. Other standard calls are opaque.

@@ -983,9 +983,7 @@ impl Hashing {
                 .expect("declaration values serialize");
         }
         let queries = pure.filter(|_| demand.values);
-        if demand.values {
-            self.0.update(value_rules(profiles));
-        }
+        self.0.update(rules_read(profiles, demand));
         let invokes = pure.is_some_and(|p| p.leaf_calls.is_some());
         if invokes
             || queries.is_some_and(|p| p.argument_reads.is_some())
@@ -1023,7 +1021,16 @@ impl Write for Hashing {
     }
 }
 
-/// The rules that only queries for values read, in the bytes that a shared key takes in.
+/// The rules that a demand reads beside a function's own, in the bytes that a shared key takes in.
+fn rules_read(profiles: &Profiles<'_>, demand: Demand) -> Vec<u8> {
+    let values = demand.values.then(|| value_rules(profiles));
+    let targets = profiles.targets.filter(|_| demand.bounds);
+    let mark = targets.map(|rules| serde_json::to_vec(&rules.replaceable));
+    let mark = mark.map(|bytes| bytes.expect("a modifier serializes"));
+    [values, mark].into_iter().flatten().flatten().collect()
+}
+
+/// The rules that only queries for values read.
 fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
     let values = profiles.pure_expressions.map(|rules| {
         let rules = (

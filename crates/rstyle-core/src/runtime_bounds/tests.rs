@@ -87,6 +87,7 @@ fn scan() -> Program {
         arithmetic: Arithmetic::Checked,
         formals: Vec::new(),
         extents: Vec::new(),
+        replaceable: false,
     }
 }
 
@@ -772,6 +773,7 @@ fn signed_scan(start: Value) -> Program {
         arithmetic: Arithmetic::Checked,
         formals: Vec::new(),
         extents: Vec::new(),
+        replaceable: false,
     }
 }
 

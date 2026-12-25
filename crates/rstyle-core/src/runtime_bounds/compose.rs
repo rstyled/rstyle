@@ -343,10 +343,14 @@ impl<F: FnMut(&str) -> Option<Analyzed>> Composer<F> {
         call: &CallBound,
         target: &str,
     ) -> Result<Contribution, Failure> {
+        let owner = self.owner(target);
+        if owner.as_ref().is_some_and(|it| it.program.replaceable) {
+            return Err(Failure::Unknown(format!(
+                "Another body may run in place of {target}"
+            )));
+        }
         let callee = self.callee(walk, target)?;
-        let owner = self
-            .owner(target)
-            .expect("summarized owners were looked up");
+        let owner = owner.expect("summarized owners were looked up");
         let mapping = Mapping {
             site: Site::new(caller, call),
             callee: &owner.program,

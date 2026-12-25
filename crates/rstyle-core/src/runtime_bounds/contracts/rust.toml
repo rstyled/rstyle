@@ -38,6 +38,7 @@ producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 function_pointer = "rust:pointer-coercion"
 transparent_blocks = ["unsafe", "rust:compiler-unsafe"]
 fixed_bodies = ["const", "unsafe", "variadic", "rust:foreign-abi"]
+replaceable = "rust:replaceable"
 parameters = { extension = "rust:compiler-identity", kinds = "/generics/own" }
 
 # A typed expression block yields its tail. Primitive operators have no

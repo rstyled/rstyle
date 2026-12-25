@@ -670,6 +670,7 @@ mod tests {
             arithmetic: Arithmetic::Checked,
             formals: Vec::new(),
             extents: Vec::new(),
+            replaceable: false,
         }
     }
 

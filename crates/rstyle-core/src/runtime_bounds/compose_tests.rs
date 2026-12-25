@@ -152,6 +152,7 @@ impl Shape {
             arithmetic: Arithmetic::Checked,
             formals: self.formals,
             extents: self.extents,
+            replaceable: false,
         }
     }
 
@@ -442,6 +443,34 @@ fn recursion_unresolved_dispatch_and_missing_bodies_are_opaque_calls() {
         OpaqueKind::Call,
     );
     assert!(reason.contains("No captured summary"), "{reason}");
+}
+
+/// Its own cost stays, since that is of its body and not of what a call runs.
+#[test]
+fn a_callee_that_another_body_may_replace_is_an_opaque_call() {
+    let scanned = |replaceable| Program {
+        replaceable,
+        ..Shape::new(&["n"]).scan("n").program()
+    };
+    let composed = |replaceable, root: &str| {
+        let owners = vec![
+            ("w::scan", scanned(replaceable)),
+            ("w::near", calling("w::scan")),
+            ("w::far", calling("w::near")),
+        ];
+        compose(owners, root)
+    };
+    for root in ["w::near", "w::far"] {
+        let result = partial(composed(true, root));
+        let (site, reason) = opaque(&result, OpaqueKind::Call);
+        assert_eq!(site, "w::scan");
+        assert_eq!(reason, "Another body may run in place of w::scan");
+        assert!(!result.library_steps.is_complete());
+        assert!(!result.resolved_callees.contains(&"w::scan".to_string()));
+        let fixed = partial(composed(false, root));
+        assert!(fixed.resolved_callees.contains(&"w::scan".to_string()));
+    }
+    assert_eq!(composed(true, "w::scan"), composed(false, "w::scan"));
 }
 
 /// An owner whose only work is calling `target`.

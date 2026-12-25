@@ -1,8 +1,11 @@
 //! A function whose body the program or the compiler may replace by design says so in every record
-//! that a reader can start from, and a call of it has no value.
+//! that a reader can start from, and a call of it has neither a value nor a cost.
 
 use super::values::value_report;
-use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
+use super::{
+    Value, bound_rows, captured_and_emitted, crossing_workspace, function, json, one_crate, parsed,
+    route_bounds, routes_over,
+};
 
 const CASES: &str = r#"
 #![feature(extern_item_impls, intrinsics, linkage, rustc_attrs)]
@@ -157,4 +160,86 @@ fn a_handler_and_what_the_compiler_writes_for_it_are_not_replaceable() {
             assert!(!marks.contains("rust:replaceable"), "{name}: {marks}");
         }
     }
+}
+
+/// Another `chosen`, linked in place of this one, can call `tick` from a loop.
+const COSTS: &str = r#"
+#![feature(linkage)]
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static TICKS: AtomicU32 = AtomicU32::new(0);
+pub fn tick() { TICKS.fetch_add(1, Ordering::Relaxed); }
+
+#[linkage = "weak"]
+pub fn chosen() -> u8 { 7 }
+pub fn fixed() -> u8 { 7 }
+pub fn calls_chosen() -> u8 { chosen() }
+pub fn calls_fixed() -> u8 { fixed() }
+pub fn calls_through() -> u8 { calls_chosen() }
+
+#[linkage = "weak"]
+pub fn weak_step(x: u32) -> u32 { x + 1 }
+pub fn plain_step(x: u32) -> u32 { x + 1 }
+pub fn mapped_weak(n: u32) -> u32 { (0..n).map(weak_step).sum() }
+pub fn mapped_plain(n: u32) -> u32 { (0..n).map(plain_step).sum() }
+"#;
+
+/// The names of the callees whose own cost is part of a complete result.
+fn summarized(row: &Value) -> Vec<&str> {
+    let callees = row["composed"]["Proven"]["resolved_callees"].as_array();
+    let callees = callees.unwrap_or_else(|| panic!("{row}"));
+    let paths = callees.iter().map(|callee| callee.as_str().unwrap());
+    paths
+        .map(|path| path.rsplit("::").next().unwrap())
+        .collect()
+}
+
+/// `callee` is the one whose cost isn't known in this result, and nothing is taken from its body.
+fn left_open(row: &Value, callee: &str) {
+    let composed = &row["composed"]["Partial"];
+    let factors = composed["opaque_factors"].as_array();
+    let factors = factors.unwrap_or_else(|| panic!("{row}"));
+    let kinds: Vec<_> = factors.iter().map(|it| it["kind"].as_str()).collect();
+    assert_eq!(kinds, [Some("Call"), Some("Invocations")], "{composed}");
+    for factor in factors {
+        let reason = factor["reason"].as_str().unwrap();
+        assert!(reason.starts_with("Another body may run in place of "));
+        assert!(reason.ends_with(callee), "{reason}");
+    }
+    let resolved = composed["resolved_callees"].to_string();
+    assert!(!resolved.contains(callee), "{resolved}");
+}
+
+#[test]
+fn a_call_of_a_replaceable_function_has_no_complete_cost() {
+    let dir = one_crate(COSTS);
+    let (route, documents) = routes_over(dir.path(), &["--complexity"]);
+    let rows = route_bounds(&route);
+    assert_eq!(rows, bound_rows(&documents["runtime_bounds"]));
+    for name in ["calls_chosen", "calls_through"] {
+        left_open(&rows[name], "::chosen");
+    }
+    left_open(&rows["mapped_weak"], "::weak_step");
+    assert_eq!(summarized(&rows["calls_fixed"]), ["fixed"]);
+    assert_eq!(summarized(&rows["mapped_plain"]), ["plain_step"]);
+    // Each body's own cost is still known.
+    for name in ["chosen", "weak_step"] {
+        assert!(summarized(&rows[name]).is_empty(), "{name}");
+    }
+}
+
+/// The modifier is only in the unit that has the body.
+#[test]
+fn a_replaceable_function_of_another_unit_has_no_complete_cost_either() {
+    let dir = crossing_workspace();
+    let library = dir.path().join("io/src/lib.rs");
+    let text = std::fs::read_to_string(&library).unwrap();
+    let marked = text.replace("pub fn spin", "#[linkage = \"weak\"]\npub fn spin");
+    assert_ne!(marked, text);
+    std::fs::write(&library, format!("#![feature(linkage)]\n{marked}")).unwrap();
+
+    let (route, documents) = routes_over(dir.path(), &["--complexity"]);
+    let rows = route_bounds(&route);
+    assert_eq!(rows, bound_rows(&documents["runtime_bounds"]));
+    left_open(&rows["twice"], "::spin");
 }

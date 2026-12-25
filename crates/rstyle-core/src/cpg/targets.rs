@@ -50,6 +50,9 @@ pub struct Profile {
     pub transparent_blocks: Vec<String>,
     /// Modifiers of a function that leave a call with the body it names.
     pub fixed_bodies: Vec<String>,
+    /// The modifier of a function in whose place another body may run. It isn't one of
+    /// `fixed_bodies`, and no caller's cost takes in the cost of such a body.
+    pub replaceable: String,
     pub parameters: Parameters,
 }
 

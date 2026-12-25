@@ -94,9 +94,15 @@ pub(crate) struct Collector<'f, 'b, 'a> {
 
 impl<'f, 'b, 'a> Collector<'f, 'b, 'a> {
     fn new(facts: &'f Facts<'b, 'a>, arithmetic: Arithmetic) -> Self {
+        let modifiers = &facts.body.function.signature.modifiers;
+        let profile = facts.tables.targets_profile();
+        let program = Program {
+            replaceable: profile.is_some_and(|it| modifiers.contains(&it.replaceable)),
+            ..empty(arithmetic)
+        };
         Self {
             facts,
-            program: empty(arithmetic),
+            program,
             exact: scalars::known(facts, arithmetic),
             numbers: facts.symbol_numbers(),
             locals: BTreeMap::new(),
@@ -522,6 +528,7 @@ fn empty(arithmetic: Arithmetic) -> Program {
         loop_headers: Vec::new(),
         formals: Vec::new(),
         extents: Vec::new(),
+        replaceable: false,
         arithmetic,
     }
 }
