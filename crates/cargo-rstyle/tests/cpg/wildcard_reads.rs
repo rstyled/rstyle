@@ -231,3 +231,77 @@ fn ignored_upvar_patterns_do_not_read_their_parameter() {
         assert_eq!(reads(function(&documents, "dead_binding")), [true, true]);
     }
 }
+
+const CLOSURES: &str = r#"
+pub struct Record { pub a: u8, pub b: u8 }
+pub struct Unit;
+pub enum Single { A { a: u8 } }
+pub fn matched(x: u8) { let f = || match x { _ => () }; f(); }
+pub fn assigned(x: u8) { let f = || { _ = x; }; f(); }
+pub fn member(x: (u8, u8)) { let f = || { let _ = x.0; }; f(); }
+pub fn member_behind(x: &(u8, u8)) { let f = || { let _ = x.0; }; f(); }
+pub fn target(x: &u8) { let f = || { let _ = *x; }; f(); }
+pub fn matched_rest(x: (u8, u8)) { let f = || match x { (..) => () }; f(); }
+pub fn inner_rest(x: ((u8, u8),)) { let f = || { let ((..),) = x; }; f(); }
+pub fn record(x: Record) { let f = || { let Record { .. } = x; }; f(); }
+pub fn unit(x: Unit) { let f = || { let Unit = x; }; f(); }
+pub fn single(x: Single) { let f = || { let Single::A { .. } = x; }; f(); }
+pub fn task(x: u8) { let f = async { match x { _ => () } }; drop(f); }
+
+pub fn matched_name(x: u8) { let f = || match x { _y => () }; f(); }
+pub fn member_used(x: (u8, u8)) { let f = || { let _y = x.0; }; f(); }
+pub fn record_used(x: Record) { let f = || { let Record { a: _y, .. } = x; }; f(); }
+pub fn task_used(x: u8) { let f = async { let _y = x; }; drop(f); }
+
+pub fn inner_skip(x: u8) { let f = || { let _y = x; let g = || match x { _ => () }; g(); }; f(); }
+pub fn inner_use(x: u8) { let f = || { match x { _ => () } let g = || { let _y = x; }; g(); }; f(); }
+pub fn twice(x: u8) { let f = || { match x { _ => () } let _y = x; }; f(); }
+pub fn own(x: u8) { let f = |y: u8| match y { _ => () }; f(x); }
+"#;
+
+#[test]
+fn a_name_that_its_closure_does_not_capture_reads_nothing() {
+    let dir = one_crate(CLOSURES);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let ignored = [
+            "matched",
+            "assigned",
+            "member",
+            "member_behind",
+            "target",
+            "matched_rest",
+            "inner_rest",
+            "record",
+            "unit",
+            "single",
+            "task",
+        ];
+        for name in ignored {
+            let body = function(&documents, name);
+            assert_eq!(capture_count(body), 0, "{name}");
+            assert_ignored_parameter(body);
+            assert_eq!(reads(body), [false, true], "{name}");
+        }
+        for name in ["matched_name", "member_used", "record_used", "task_used"] {
+            let body = function(&documents, name);
+            assert_eq!(capture_count(body), 1, "{name}");
+            assert_eq!(reads(body), [true, true], "{name}");
+        }
+    }
+}
+
+/// Each closure has captures of its own. A binding that a closure captures for another use
+/// keeps its read at every name, and so does a binding of the closure's own.
+#[test]
+fn the_nearest_closure_decides_whether_a_name_reads() {
+    let dir = one_crate(CLOSURES);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for documents in [parsed(&captured), parsed(&emitted)] {
+        let get = |name| reads(function(&documents, name));
+        assert_eq!(get("inner_skip"), [true, false, true, true]);
+        assert_eq!(get("inner_use"), [true, true, true, true]);
+        assert_eq!(get("twice"), [true, true, true]);
+        assert_eq!(get("own"), [true, true, true]);
+    }
+}

@@ -8,7 +8,7 @@
 
 mod cleanup;
 mod drop_scopes;
-mod ignored_patterns;
+mod outer_names;
 mod resource_writes;
 mod transfers;
 
@@ -786,8 +786,6 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             && self.typeck.expr_adjustments(init).is_empty()
         {
             self.unread.insert(id.clone());
-        } else if let Some(name) = self.ignored_upvar(local, init) {
-            self.unread.insert(self.id(name));
         }
         Some(id)
     }
@@ -1128,6 +1126,9 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 if let Res::Local(binding) = res {
                     let name = self.tcx.hir_name(binding);
                     self.check_written_name(expr.hir_id, None, name);
+                    if self.uncaptured(expr.hir_id, binding) {
+                        self.unread.insert(id.to_owned());
+                    }
                 }
                 self.path_reference(res)
             }
