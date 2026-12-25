@@ -8,7 +8,8 @@ fn profile() -> Profile {
     let producer = json!({"name": "sample", "versions": ["1"]});
     let words = json!({"producer": producer, "function_pointer": "sample:pointer",
                        "transparent_blocks": ["sample:trusted"],
-                       "fixed_bodies": ["sample:pure"]});
+                       "fixed_bodies": ["sample:pure"],
+                       "parameters": {"extension": "sample:takes", "kinds": "/own"}});
     serde_json::from_value(words).unwrap()
 }
 
@@ -53,10 +54,16 @@ fn types() -> Value {
     ])
 }
 
+/// What a definition says about the parameters it takes.
+fn taking(kinds: &[&str]) -> Value {
+    json!({"extensions": {"sample:takes": {"own": kinds}}})
+}
+
 fn definitions() -> Vec<Value> {
     let plain = |id: &str, kind: &str| {
-        json!({"id": id, "kind": kind, "name": id,
-        "stable_identity": id, "scope": "unit", "modifiers": []})
+        let row = json!({"id": id, "kind": kind, "name": id,
+                         "stable_identity": id, "scope": "unit", "modifiers": []});
+        with(row, taking(&[]))
     };
     let speaks = |id: &str, owner: &str| {
         let callable =
@@ -68,10 +75,16 @@ fn definitions() -> Vec<Value> {
     };
     vec![
         plain("Voice", "trait"),
-        with(plain("speak", "method"), json!({"owner": "Voice"})),
+        with(
+            plain("speak", "method"),
+            json!({"owner": "Voice", "modifiers": ["abstract"]}),
+        ),
         speaks("cat-speaks", "cat"),
         speaks("dog-speaks", "dog"),
-        speaks("held-speaks", "held"),
+        plain("cat", "type"),
+        plain("dog", "type"),
+        plain("cup", "type"),
+        with(plain("held", "type"), taking(&["type"])),
         plain("foreign", "function"),
         plain("table", "static"),
         plain("inc", "function"),
@@ -241,7 +254,6 @@ fn document(functions: Vec<Value>) -> Value {
         given("dec", &[]),
         given("cat-speaks", &[]),
         given("dog-speaks", &[]),
-        given("held-speaks", &[]),
     ];
     let functions = [functions, provided.to_vec()].concat();
     let covered = json!({"status": "supported", "description": "test"});
@@ -424,9 +436,12 @@ fn only_a_call_settles_what_its_parameter_is() {
 #[test]
 fn a_part_of_a_parameter_is_not_its_argument() {
     let mut functions = handed(pointer("a", "inc"));
-    functions[1]["symbols"][0]["type"] = json!("to-code");
     functions.reverse();
-    assert_eq!(entered(functions, &["inner"]), unknown("pattern"));
+    let mut destructured = functions.clone();
+    destructured[0]["signature"]["parameters"][0]["symbol"] = json!("whole");
+    assert_eq!(entered(destructured, &["inner"]), unknown("pattern"));
+    functions[0]["symbols"][0]["type"] = json!("to-code");
+    assert_eq!(entered(functions, &["inner"]), unknown("converted"));
 }
 
 #[test]
@@ -568,6 +583,36 @@ fn a_body_that_another_may_replace_is_not_the_one_a_call_runs() {
     for called in [by_name(), by_value()] {
         assert_eq!(run("sample:pure", called), bodies(&["fn:other"]));
     }
+}
+
+#[test]
+fn nothing_follows_from_a_body_that_another_may_replace() {
+    let gives = |mark: &str| {
+        let mut give = function("give", &[], pointer("given", "inc"));
+        give["signature"]["modifiers"] = json!([mark]);
+        entered(
+            vec![main(vec![through("c", call("g", "give", vec![]))]), give],
+            &["c"],
+        )
+    };
+    assert_eq!(gives("sample:pure"), bodies(&["fn:inc"]));
+    assert_eq!(gives("sample:open"), unknown("result"));
+    let chains = |mark: &str| {
+        let mut functions = handed(pointer("a", "inc"));
+        functions[1]["signature"]["modifiers"] = json!([mark]);
+        let (calls, _) = answers(document(functions));
+        calls
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["chain"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        chains("sample:pure"),
+        [json!(["outer"]), json!(["outer", "inner"])]
+    );
+    assert_eq!(chains("sample:open"), [json!(["outer"])]);
 }
 
 #[test]
@@ -763,33 +808,107 @@ fn spoken(ty: &str, change: impl Fn(&mut Value)) -> Value {
 #[test]
 fn an_object_needs_exactly_one_implementation() {
     assert_eq!(spoken("cat", |_| ()), chosen("fn:cat-speaks", "cat", "a"));
-    for ty in ["held", "any"] {
-        assert_eq!(spoken(ty, |_| ()), unknown("generic"), "{ty}");
-    }
-    assert_eq!(spoken("cup", |_| ()), unknown("implementation"));
-    assert_eq!(
-        spoken("some", |_| ()),
-        unknown("generic"),
-        "its length depends on a parameter"
-    );
-    let second = |unit: &mut Value, owner: &str| {
-        let mut other = unit["definitions"][3].clone();
-        other["id"] = json!("other-speaks");
-        other["callable"]["owner_type"] = json!(owner);
-        unit["definitions"].as_array_mut().unwrap().push(other);
-    };
-    for owner in ["cat", "any"] {
-        assert_eq!(
-            spoken("cat", |unit| second(unit, owner)),
-            unknown("implementation"),
-            "{owner}"
-        );
+    assert_eq!(spoken("any", |_| ()), unknown("generic"));
+    for ty in ["cup", "held", "some"] {
+        assert_eq!(spoken(ty, |_| ()), unknown("implementation"), "{ty}");
     }
     let bodiless = |unit: &mut Value| {
         let functions = unit["functions"].as_array_mut().unwrap();
         functions.retain(|function| function["definition"] != "cat-speaks");
     };
     assert_eq!(spoken("cat", bodiless), unknown("no_body"));
+}
+
+/// The definition or the type with this ID.
+fn row<'a>(unit: &'a mut Value, table: &str, id: &str) -> &'a mut Value {
+    let mut rows = unit[table].as_array_mut().unwrap().iter_mut();
+    rows.find(|row| row["id"] == id).unwrap()
+}
+
+#[test]
+fn an_implementation_that_defines_nothing_or_is_not_here_leaves_the_call_unknown() {
+    for change in [json!({"modifiers": []}), json!({"scope": "library"})] {
+        let found = spoken("cat", |unit| {
+            let member = row(unit, "definitions", "speak");
+            *member = with(member.clone(), change.clone());
+        });
+        assert_eq!(found, unknown("implementation"), "{change}");
+    }
+}
+
+#[test]
+fn an_object_has_to_be_of_a_type_that_its_definition_alone_shows() {
+    for kind in ["opaque", "tuple"] {
+        let found = spoken("cat", |unit| {
+            row(unit, "types", "cat")["kind"] = json!(kind);
+        });
+        assert_eq!(found, unknown("implementation"), "{kind}");
+    }
+    let nameless = |unit: &mut Value| {
+        let cat = row(unit, "types", "cat").as_object_mut().unwrap();
+        cat.remove("definition");
+    };
+    assert_eq!(spoken("cat", nameless), unknown("implementation"));
+    for change in [
+        json!({"scope": "library"}),
+        json!({"scope": "workspace"}),
+        taking(&["type"]),
+        taking(&["number"]),
+        json!({"extensions": {}}),
+        json!({"extensions": {"sample:takes": {}}}),
+        json!({"extensions": {"other": {"own": []}}}),
+    ] {
+        let found = spoken("cat", |unit| {
+            let cat = row(unit, "definitions", "cat");
+            *cat = with(cat.clone(), change.clone());
+        });
+        assert_eq!(found, unknown("implementation"), "{change}");
+    }
+}
+
+#[test]
+fn an_implementation_that_may_be_for_the_same_type_leaves_the_call_unknown() {
+    let more = json!([
+        {"id": "hidden", "kind": "opaque", "spelling": "hidden"},
+        {"id": "inline", "kind": "closure", "spelling": "inline", "definition": "inc"},
+        {"id": "far", "kind": "sum", "spelling": "far", "definition": "foreign"},
+        {"id": "pair", "kind": "tuple", "spelling": "pair", "items": ["byte", "cat"]},
+        {"id": "either", "kind": "sum", "spelling": "either", "definition": "cup"},
+    ]);
+    let beside = |owner: Value| {
+        spoken("cat", |unit| {
+            let types = unit["types"].as_array_mut().unwrap();
+            types.extend(more.as_array().unwrap().clone());
+            row(unit, "definitions", "foreign")["scope"] = json!("library");
+            let mut other = row(unit, "definitions", "dog-speaks").clone();
+            other["id"] = json!("other-speaks");
+            other["callable"]["owner_type"] = owner.clone();
+            unit["definitions"].as_array_mut().unwrap().push(other);
+        })
+    };
+    for owner in [
+        "cup", "either", "byte", "row", "pair", "to-cat", "box", "code",
+    ] {
+        let cat = chosen("fn:cat-speaks", "cat", "a");
+        assert_eq!(beside(json!(owner)), cat, "{owner}");
+    }
+    for owner in ["cat", "any", "held", "far", "hidden", "inline"] {
+        assert_eq!(beside(json!(owner)), unknown("implementation"), "{owner}");
+    }
+    assert_eq!(beside(json!(null)), unknown("implementation"));
+}
+
+#[test]
+fn a_selected_function_has_to_be_the_one_called() {
+    let choosing = |target: &str, selected: &str| {
+        let mut chosen = call("c", target, vec![]);
+        chosen["ref"]["selected"] = json!({"kind": "definition", "id": selected});
+        entered(vec![main(vec![chosen])], &["c"])
+    };
+    assert_eq!(choosing("speak", "cat-speaks"), bodies(&["fn:cat-speaks"]));
+    assert_eq!(choosing("inc", "inc"), bodies(&["fn:inc"]));
+    assert_eq!(choosing("speak", "inc"), unknown("implicit"));
+    assert_eq!(choosing("dec", "cat-speaks"), unknown("implicit"));
 }
 
 #[test]
@@ -824,11 +943,11 @@ fn an_object_that_cannot_be_followed_leaves_the_call_unknown() {
         assert_eq!(entered(vec![body], &["c"]), unknown(because), "{call}");
     }
     let mut own = speak("c", object("made", "a", "cat"));
-    own["ref"]["selected"] = json!({"kind": "definition", "id": "inc"});
+    own["ref"]["selected"] = json!({"kind": "definition", "id": "dog-speaks"});
     let body = main(vec![bind("a", "cat", vec![]), own]);
     assert_eq!(
         entered(vec![body], &["c"]),
-        bodies(&["fn:inc"]),
+        bodies(&["fn:dog-speaks"]),
         "the reference decides"
     );
 }

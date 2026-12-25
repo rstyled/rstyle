@@ -1,10 +1,11 @@
 //! Follows a value back to every expression that can have made it, through immutable locals,
 //! the arguments of the calls on the way and what followed calls return.
 
+use super::super::events::has_modifier;
 use super::super::flow::syntax_gap;
 use super::super::model::{
-    Adjustment, Coverage, Definition, DefinitionKind, Dispatch, Function, Node, NodeKind, Ref,
-    RefStatus, Symbol, TargetKind, Type, TypeKind,
+    self, Adjustment, Coverage, Definition, DefinitionKind, Dispatch, Function, Node, NodeKind,
+    Ref, RefStatus, Symbol, TargetKind, Type, TypeKind,
 };
 use super::super::tree::{Body, Tables, parents};
 use super::{Profile, Query, Reason};
@@ -299,7 +300,15 @@ impl<'q, 'a> Trace<'q, 'a> {
         if reference.selected.is_none() && self.query.tables.interface_member(definition) {
             return Err(Reason::Implementation);
         }
-        self.body(definition)
+        let function = self.body(definition)?;
+        let called = reference.target.as_ref().and_then(|it| it.id.as_deref());
+        let of_called = |id: Option<&str>| id.is_some() && id == called;
+        let chosen = of_called(Some(&definition.id)) || of_called(definition.implements.as_deref());
+        // A selected definition that isn't the called member's is what the call runs on the way.
+        match reference.selected.is_none() || chosen {
+            true => Ok(function),
+            false => Err(Reason::Implicit),
+        }
     }
 
     fn body(&self, definition: &'a Definition) -> Result<&'a Function, Reason> {
@@ -336,6 +345,11 @@ impl<'q, 'a> Trace<'q, 'a> {
         if interface.kind != TypeKind::Interface {
             return Err(Reason::Generic);
         }
+        // An implementation that leaves a member to its default body, or that another unit has,
+        // is no definition here that implements the member.
+        if !has_modifier(member, "abstract") || member.scope != model::Scope::Unit {
+            return Err(Reason::Implementation);
+        }
         let mut called = Called::default();
         for value in self.values(at, receiver)? {
             let Value::Address(place) = value else {
@@ -355,56 +369,52 @@ impl<'q, 'a> Trace<'q, 'a> {
         self.query.tables.ty(id).map_err(|_| Reason::Incomplete)
     }
 
-    /// The one definition that implements a member for a type. Nothing else that implements
-    /// the interface may apply to the same type, whatever its members are.
+    /// The one definition that implements a member for a type, if every implementation has to
+    /// define the member and is among those of this unit. The ID of a type doesn't show all of
+    /// its arguments, and two types of other units can share one. So the object's type and every
+    /// other that could be the same have to be exact.
     fn implementation(&self, member: &'a Definition, id: &str) -> Result<&'a Function, Reason> {
         let object = self.ty(id)?;
-        if self.open(object, &mut Vec::new()) {
+        if object.kind == TypeKind::Parameter {
             return Err(Reason::Generic);
         }
-        let interface = member.owner.as_deref().ok_or(Reason::Implementation)?;
-        let implementations = self.query.implementations.get(interface);
+        if !self.exact(object) {
+            return Err(Reason::Implementation);
+        }
         let mut chosen = None;
+        let implementations = self.query.implementations.get(member.id.as_str());
         for &definition in implementations.into_iter().flatten() {
             let owner = definition.callable.as_ref();
             let owner = owner.and_then(|callable| callable.owner_type.as_deref());
-            let owner = owner.ok_or(Reason::Implementation)?;
-            if owner != id {
-                if overlaps(self.ty(owner)?, object) {
-                    return Err(Reason::Implementation);
-                }
-                continue;
-            }
-            let implements = definition.implements.as_deref() == Some(member.id.as_str());
-            if implements && chosen.replace(definition).is_some() {
+            let owner = self.ty(owner.ok_or(Reason::Implementation)?)?;
+            let another = !matches!(
+                owner.kind,
+                TypeKind::Record
+                    | TypeKind::Sum
+                    | TypeKind::Parameter
+                    | TypeKind::Closure
+                    | TypeKind::Opaque
+            );
+            let second = owner.id == object.id && chosen.replace(definition).is_some();
+            if second || !(another || self.exact(owner)) {
                 return Err(Reason::Implementation);
             }
         }
         self.body(chosen.ok_or(Reason::Implementation)?)
     }
 
-    /// Whether a type depends on a parameter, so that one record of it stands for many types.
-    fn open(&self, ty: &'a Type, seen: &mut Vec<&'a str>) -> bool {
-        if seen.contains(&ty.id.as_str()) {
-            return false;
-        }
-        seen.push(&ty.id);
-        let unsized_array = ty.fixed == Some(true) && ty.length.is_none();
-        let lists = [&ty.arguments, &ty.items, &ty.parameters];
-        let fields = ty.fields.iter().flatten().map(|field| &field.ty);
-        let parts = lists.into_iter().flatten().flatten().chain(fields);
-        let single = [
-            &ty.element,
-            &ty.key_type,
-            &ty.value_type,
-            &ty.target,
-            &ty.result,
-        ];
-        ty.kind == TypeKind::Parameter
-            || unsized_array
-            || parts
-                .chain(single.into_iter().flatten())
-                .any(|part| self.ty(part).map_or(true, |part| self.open(part, seen)))
+    /// Whether a type is a record or a sum that this unit declares, without any parameter.
+    fn exact(&self, ty: &Type) -> bool {
+        let words = &self.query.profile.parameters;
+        let declared = self
+            .query
+            .tables
+            .named_definition(ty.definition.as_deref())
+            .filter(|definition| definition.scope == model::Scope::Unit);
+        let taken = declared
+            .and_then(|definition| definition.extensions.get(&words.extension))
+            .and_then(|extension| extension.pointer(&words.kinds)?.as_array());
+        matches!(ty.kind, TypeKind::Record | TypeKind::Sum) && taken.is_some_and(Vec::is_empty)
     }
 
     /// What an expression's value can be, after its adjustments.
@@ -684,7 +694,7 @@ impl<'q, 'a> Trace<'q, 'a> {
 
     /// The argument the activation's own call binds to a parameter.
     fn argument(&self, at: &At<'a>, symbol: &'a Symbol) -> Found<Value<'a>> {
-        let position = position(at.body().function, symbol).ok_or(Reason::Pattern)?;
+        let position = position(at.body().function, symbol)?;
         let (caller, call) = at.frame.caller.as_ref().ok_or(Reason::Parameter)?;
         let at = &at.within(caller);
         let dispatch = at.body().reference(&call.id).and_then(|it| it.dispatch);
@@ -708,26 +718,22 @@ impl<'q, 'a> Trace<'q, 'a> {
     }
 }
 
-/// The number of the argument a symbol is all of: a receiver's is 0. A symbol whose type isn't
-/// its parameter's refers to the argument, or is only a part of it.
-fn position(function: &Function, symbol: &Symbol) -> Option<usize> {
+/// The number of the argument a symbol is all of: a receiver's is 0. A pattern gives its parts
+/// symbols of their own. A symbol of another type than its parameter's can refer to the argument,
+/// or only spell the same type in another way.
+fn position(function: &Function, symbol: &Symbol) -> Result<usize, Reason> {
     let signature = &function.signature;
     let receiver = signature.receiver.as_ref();
     if receiver.is_some_and(|receiver| receiver.symbol == symbol.id) {
-        return Some(0);
+        return Ok(0);
     }
-    let parameter = signature
-        .parameters
-        .iter()
-        .find(|it| it.symbol == symbol.id)?;
-    let whole = symbol.ty.as_ref() == Some(&parameter.ty);
-    whole.then(|| parameter.position + usize::from(receiver.is_some()))
-}
-
-/// Whether an implementation for `owner` could also apply to another type like `object`.
-fn overlaps(owner: &Type, object: &Type) -> bool {
-    owner.kind == TypeKind::Parameter
-        || (owner.kind == object.kind && owner.definition == object.definition)
+    let mut parameters = signature.parameters.iter();
+    let parameter = parameters.find(|it| it.symbol == symbol.id);
+    let parameter = parameter.ok_or(Reason::Pattern)?;
+    if symbol.ty.as_ref() != Some(&parameter.ty) {
+        return Err(Reason::Converted);
+    }
+    Ok(parameter.position + usize::from(receiver.is_some()))
 }
 
 pub(super) fn dereference(node: &Node) -> bool {

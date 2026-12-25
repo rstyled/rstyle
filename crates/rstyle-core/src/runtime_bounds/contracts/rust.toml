@@ -32,11 +32,13 @@ shared_write = ["rust:unsafe_cell", "rust:Atomic"]
 section = "rust:link-section"
 
 # What a function value or an object can be is followed only through these conversions and blocks.
+# `targets::Profile` lists what a producer promises with this section.
 [targets]
 producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 function_pointer = "rust:pointer-coercion"
 transparent_blocks = ["unsafe", "rust:compiler-unsafe"]
 fixed_bodies = ["const", "unsafe", "variadic", "rust:foreign-abi"]
+parameters = { extension = "rust:compiler-identity", kinds = "/generics/own" }
 
 # A typed expression block yields its tail. Primitive operators have no
 # dispatch reference. Literal values have already been decoded by rustc.

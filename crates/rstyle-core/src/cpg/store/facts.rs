@@ -1043,6 +1043,7 @@ fn value_rules(profiles: &Profiles<'_>) -> Vec<u8> {
             &rules.function_pointer,
             &rules.transparent_blocks,
             &rules.fixed_bodies,
+            &rules.parameters,
         );
         serde_json::to_vec(&rules).expect("target rules serialize")
     });

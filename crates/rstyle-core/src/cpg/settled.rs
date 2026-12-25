@@ -5,7 +5,8 @@ use super::model::{Coverage, Function, Node, NodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// An `if` that takes the same arm whenever it runs. An arm it doesn't have is left out.
+/// An `if` that takes the same arm whenever it runs, in a program built with the configuration of
+/// the unit: another one can expand to another literal. An arm it doesn't have is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SettledBranch {
     pub branch: String,

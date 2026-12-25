@@ -24,6 +24,22 @@ mod trace;
 const READ: [&str; 4] = ["dispatch", "mutability", "resolution", "types"];
 
 /// The words one frontend uses for what no neutral field says.
+///
+/// A frontend whose profile has this section also promises that in its language and its graphs:
+/// - A block without modifiers has the value of its last child, and a body has the value of its
+///   root. Only a `return` or a `propagate` node lets a body return anything else.
+/// - A call of an `async` body, of one that yields, or of one that is a closure doesn't run it.
+/// - A receiver is argument 0 and the parameters follow it. The operands of an overloaded
+///   operator are the arguments of the function it calls, in the same order.
+/// - What a reference refers to before an `unsize` adjustment has exactly the type that the
+///   adjustment starts from.
+/// - An interface has at most one implementation that applies to a type, and nothing but the
+///   object's type and the interface's arguments chooses it. One for a type of this unit that an
+///   object of an interface of this unit has is itself in this unit.
+/// - Two definitions of one unit have different IDs. An `abstract` member has no body, so each
+///   implementation defines it. A type that a program declares is a record or a sum, or is opaque
+///   where another name hides it.
+/// - What `approximated` types and resolution leave out isn't stated as something else.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -34,6 +50,17 @@ pub struct Profile {
     pub transparent_blocks: Vec<String>,
     /// Modifiers of a function that leave a call with the body it names.
     pub fixed_bodies: Vec<String>,
+    pub parameters: Parameters,
+}
+
+/// Where a definition says which parameters it takes. The record of a type doesn't list an
+/// argument of every kind, so only a type that takes none is known by its definition alone.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parameters {
+    pub extension: String,
+    /// The path to the list with one entry for each parameter, in the extension's value.
+    pub kinds: String,
 }
 
 /// Why an answer isn't complete.
@@ -49,7 +76,8 @@ pub enum Reason {
     /// The value was read from a member, an element or a temporary.
     Stored,
     Global,
-    /// A conversion this can't follow.
+    /// A conversion this can't follow. A parameter whose type is written in another way in the
+    /// signature than in the body counts as one, as when only the signature names a lifetime.
     Converted,
     Closure,
     NoBody,
@@ -64,9 +92,9 @@ pub enum Reason {
     Expression,
     /// The target depends on a type parameter.
     Generic,
-    /// No single definition implements the member for the object's type.
+    /// Nothing shows that one definition alone implements the member for the object's type.
     Implementation,
-    /// A conversion that runs a function the graph doesn't name.
+    /// A conversion runs a function that the graph doesn't name, or names in the call's place.
     Implicit,
     /// More steps than this takes.
     Depth,
@@ -139,7 +167,8 @@ pub enum Reached {
 }
 
 /// Where control goes in one function: what its calls enter and reach, and the branches that
-/// take the same arm every time.
+/// take the same arm every time. A function whose tree can't be read has no calls or places here,
+/// and still its branches.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Targets {
     /// Which functions its calls can enter, where the unit settles it.
@@ -148,6 +177,7 @@ pub struct Targets {
     /// The places its overloaded dereferences and indexes can reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<ReachedPlaces>,
+    /// The branches that are settled in the unit's configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<SettledBranch>,
 }
@@ -156,7 +186,7 @@ pub struct Query<'t, 'a> {
     tables: &'t Tables<'a>,
     coverage: &'a Coverage,
     profile: &'a Profile,
-    /// The definitions that implement a member of each interface.
+    /// The definitions that implement each member of an interface.
     implementations: HashMap<&'a str, Vec<&'a Definition>>,
     /// The functions whose body a call may not run, and why.
     later: HashMap<&'a str, Reason>,
@@ -170,12 +200,8 @@ impl<'t, 'a> Query<'t, 'a> {
     ) -> Self {
         let mut implementations: HashMap<_, Vec<_>> = HashMap::new();
         for definition in &unit.definitions {
-            let member = tables.named_definition(definition.implements.as_deref());
-            if let Some(interface) = member.and_then(|member| member.owner.as_deref()) {
-                implementations
-                    .entry(interface)
-                    .or_default()
-                    .push(definition);
+            if let Some(member) = definition.implements.as_deref() {
+                implementations.entry(member).or_default().push(definition);
             }
         }
         let functions = unit.functions.iter().flatten();

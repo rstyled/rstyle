@@ -465,7 +465,7 @@ fn method(docs: &[Value], suffix: &str) -> Value {
 }
 
 /// One row of a report, by the function's name and the kind of fact.
-fn answers(report: &Value, name: &str, key: &str) -> Value {
+pub(super) fn answers(report: &Value, name: &str, key: &str) -> Value {
     let mut rows = report["functions"].as_array().unwrap().iter();
     rows.find(|row| row["name"] == name).unwrap()[key].clone()
 }
