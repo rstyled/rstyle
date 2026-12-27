@@ -55,7 +55,7 @@ pub fn positional_param(Duo(_a, _b): Duo) {}
 pub fn used_param((_a, _b): (Mark, Mark)) { drop(_a); }
 "#;
 
-const SPLIT: [(&str, bool, &[&str]); 11] = [
+const SPLIT: [(&str, bool, &[&str]); 12] = [
     ("record", false, &["_b", "_a"]),
     ("swapped", false, &["_a", "_b"]),
     ("built", false, &["_b", "_a"]),
@@ -67,10 +67,11 @@ const SPLIT: [(&str, bool, &[&str]); 11] = [
     ("tuple_param", false, &["_b", "_a"]),
     ("among", false, &["_d", "_c", "_b", "_a"]),
     ("returning", true, &["_e", "_d", "_c", "_b", "_a"]),
+    ("stored", false, &["_b", "_a"]),
 ];
 
 /// The optimizer may split a value that is only built and taken apart again.
-const LETS: [&str; 7] = [
+const LETS: [&str; 8] = [
     "record",
     "swapped",
     "built",
@@ -78,11 +79,13 @@ const LETS: [&str; 7] = [
     "tuple",
     "between",
     "returning",
+    "stored",
 ];
 
 /// Every part must have one plain binding and one known constructor or argument.
-/// Only a parameter keeps the part of a wildcard, see `fields`.
-const WHOLE: [&str; 22] = [
+/// Only a named value keeps the part of a wildcard, see `parts`, or a parameter, see
+/// `fields`.
+const WHOLE: [&str; 21] = [
     "rest",
     "unnamed",
     "borrowed",
@@ -97,7 +100,6 @@ const WHOLE: [&str; 22] = [
     "unlike",
     "produced",
     "based",
-    "stored",
     "positional",
     "otherwise",
     "used",

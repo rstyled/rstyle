@@ -1,8 +1,8 @@
 //! The compiler's side of values that no scope releases, and of variables that hold
 //! nothing to release.
 
-use super::super::{Builder, Held, Path, Value, kept};
-use super::{Event, Reader, receiver};
+use super::super::{Builder, Held, Holder, Path, Value, kept};
+use super::{Event, Reader, path, receiver};
 use rustc_hir::HirId;
 use rustc_middle::mir::{
     BasicBlock, Local, Place, Terminator, TerminatorKind, VarDebugInfo, VarDebugInfoContents,
@@ -51,15 +51,19 @@ impl<'tcx> Reader<'_, 'tcx> {
         *target
     }
 
-    /// A named reference to a whole named variable. It neither fills nor empties a
-    /// place.
+    /// A named reference to a named variable or to a part of it. It neither fills nor
+    /// empties a place. The source plan says which of the two it must be.
     pub(super) fn borrow(&mut self, target: Place<'tcx>, from: Place<'tcx>) -> Option<()> {
         let local = target.as_local()?;
         let ty = self.body.local_decls.get(local)?.ty;
         kept::reference(self.tcx, ty).then_some(())?;
         let root = self.slots.get(&local)?.root;
-        let whole = self.slots.get(&from.as_local()?)?.root;
-        self.events.push(Event::Borrow(root, whole));
+        let whole = self.slots.get(&from.local)?.root;
+        let from = Holder {
+            root: whole,
+            path: path(from)?,
+        };
+        self.events.push(Event::Borrow(root, from));
         Some(())
     }
 }

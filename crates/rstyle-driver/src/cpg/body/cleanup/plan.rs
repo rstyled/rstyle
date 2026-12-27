@@ -1,7 +1,8 @@
 //! Check direct compiler scope edges before scheduling each owner. A bare
 //! return exits every active scope and must end every enclosing block.
 //! A pattern binds its parts in written order and is one declaration, so its
-//! bindings share a region and close in the reverse of that order.
+//! bindings share a region and close in the reverse of that order. A part that it
+//! leaves out or only refers to stays in the variable or parameter it belongs to.
 //! The plan knows which places are full after each statement. An assignment
 //! evaluates its value first and then releases its target only if that is full,
 //! and the end of a scope releases only the places that are still full. What is
@@ -18,6 +19,7 @@ use rustc_middle::middle::region::{Scope, ScopeData, ScopeTree};
 use rustc_middle::ty::{Ty, TyCtxt, TypeckResults};
 use rustc_span::Span;
 use serde_json::Value as Json;
+use source::Part;
 use std::collections::{HashMap, HashSet};
 
 struct Walk<'tcx> {
@@ -92,35 +94,45 @@ impl<'tcx> Walk<'tcx> {
                 .all(|(place, id)| place["access"] == "write" && place["node"] == id)
     }
 
-    /// A plain parameter is its binding. Any other one stays a root of its own,
-    /// and its pattern moves parts out of it.
     fn parameters(&mut self, body: &Body<'_>, arguments: Scope) -> Option<()> {
         for param in body.params {
-            let root = param.pat.hir_id;
-            let whole = self.types.node_type_opt(root)?;
-            self.values
-                .insert(root, owners::given(self.tcx, whole, root)?);
-            let bound = if matches!(param.pat.kind, PatKind::Binding(..)) {
-                vec![self.name(param.pat)?]
-            } else {
-                self.unpack(param.pat, whole)?
-            };
+            let bound = self.receive(param.pat)?;
             self.acquire(bound, arguments)?;
         }
         Some(())
     }
 
-    /// The unnamed value of a parameter lives before the parts that leave it.
-    fn unpack(&mut self, pat: &Pat<'_>, whole: Ty<'tcx>) -> Option<Vec<HirId>> {
+    /// A plain parameter is its binding. Any other one stays a root of its own,
+    /// and its pattern moves parts out of it. That unnamed value lives before them.
+    fn receive(&mut self, pat: &Pat<'_>) -> Option<Vec<HirId>> {
         let root = pat.hir_id;
-        self.live.push(root);
-        let bound = self.pattern(pat, whole, true)?;
-        for &(step, id) in &bound {
-            let path = vec![step];
-            let value = self.take(&Holder { root, path })?;
-            self.fill(Holder::whole(id), value)?;
+        let whole = self.types.node_type_opt(root)?;
+        self.values
+            .insert(root, owners::given(self.tcx, whole, root)?);
+        if matches!(pat.kind, PatKind::Binding(..)) {
+            return Some(vec![self.name(pat)?]);
         }
-        Some(bound.into_iter().map(|(_, id)| id).collect())
+        self.live.push(root);
+        self.unpack(pat, root)
+    }
+
+    /// Each name takes its part out of the root, or refers to it there. The root
+    /// keeps every part that is not taken.
+    fn unpack(&mut self, pat: &Pat<'_>, root: HirId) -> Option<Vec<HirId>> {
+        let whole = self.types.node_type_opt(pat.hir_id)?;
+        (self.types.node_type_opt(root)? == whole).then_some(())?;
+        let bound = self.pattern(pat, whole, true)?;
+        for part in &bound {
+            let path = vec![part.step];
+            let from = Holder { root, path };
+            if part.borrowed {
+                self.events.push(Event::Borrow(part.id, from));
+            } else {
+                let value = self.take(&from)?;
+                self.fill(Holder::whole(part.id), value)?;
+            }
+        }
+        Some(bound.into_iter().map(|part| part.id).collect())
     }
 
     /// Bindings of one declaration start to live in order, in the same region.
@@ -164,17 +176,27 @@ impl<'tcx> Walk<'tcx> {
         Some(Held::from([(Path::new(), Value::Kept(init.span))]))
     }
 
+    /// What one part of a literal holds. The base of a struct update loses the field
+    /// that it gives, and a number in a union is nothing to release.
+    fn supply(&mut self, part: Part<'_>, union: bool) -> Option<Held> {
+        let init = match part {
+            Part::Written(init) => init,
+            Part::Omitted(from) => return Some(Held::from([(Path::new(), self.take(&from)?)])),
+        };
+        let ty = self.types.expr_ty_opt(init)?;
+        if union && ty.is_integral() {
+            self.written(init)?;
+            return Some(Held::new());
+        }
+        self.build(init, ty)
+    }
+
     /// Build every part of a literal in written order, then the whole, which can be
     /// one more value itself.
     fn group(&mut self, init: &Expr<'_>, whole: Ty<'tcx>) -> Option<Held> {
         let mut held = Held::new();
         for (step, part) in self.literal(init, whole)? {
-            let ty = self.types.expr_ty_opt(part)?;
-            if whole.is_union() && ty.is_integral() {
-                self.written(part)?;
-                continue;
-            }
-            for (below, value) in self.build(part, ty)? {
+            for (below, value) in self.supply(part, whole.is_union())? {
                 let first = held.insert(join(&[step], &below), value).is_none();
                 first.then_some(())?;
             }
@@ -191,7 +213,7 @@ impl<'tcx> Walk<'tcx> {
             self.written(init)?;
         } else {
             let whole = self.borrowed(init)?;
-            self.events.push(Event::Borrow(root, whole));
+            self.events.push(Event::Borrow(root, Holder::whole(whole)));
         }
         Some(Held::new())
     }
@@ -221,12 +243,12 @@ impl<'tcx> Walk<'tcx> {
         let whole = self.types.node_type_opt(pat.hir_id)?;
         let mut held = self.build(init, whole)?;
         let bound = self.pattern(pat, whole, false)?;
-        for &(step, id) in &bound {
-            let value = held.remove([step].as_slice())?;
-            self.fill(Holder::whole(id), value)?;
+        for part in &bound {
+            let value = held.remove([part.step].as_slice())?;
+            self.fill(Holder::whole(part.id), value)?;
         }
         held.is_empty()
-            .then(|| bound.into_iter().map(|(_, id)| id).collect())
+            .then(|| bound.into_iter().map(|part| part.id).collect())
     }
 
     /// The assigned value comes from a constructor call, or empties another place.
@@ -286,6 +308,20 @@ impl<'tcx> Walk<'tcx> {
         self.fill(holder, value)
     }
 
+    /// The bindings of a declaration, each with its value.
+    fn bound(&mut self, local: &LetStmt<'_>) -> Option<Vec<HirId>> {
+        match local.init {
+            None => Some(vec![self.empty(local.pat)?]),
+            Some(init) if matches!(local.pat.kind, PatKind::Binding(..)) => {
+                self.initialize(local.pat, init)
+            }
+            Some(init) => match self.named(init) {
+                Some(root) => self.unpack(local.pat, root),
+                None => self.split(local.pat, init),
+            },
+        }
+    }
+
     fn local(&mut self, local: &LetStmt<'_>, at: (HirId, usize), current: Scope) -> Option<Scope> {
         if local.ty.is_some()
             || local.els.is_some()
@@ -294,13 +330,7 @@ impl<'tcx> Walk<'tcx> {
         {
             return None;
         }
-        let bound = match local.init {
-            None => vec![self.empty(local.pat)?],
-            Some(init) if matches!(local.pat.kind, PatKind::Binding(..)) => {
-                self.initialize(local.pat, init)?
-            }
-            Some(init) => self.split(local.pat, init)?,
-        };
+        let bound = self.bound(local)?;
         let owner = self.tree.var_scope(bound.first()?.local_id)?;
         let ScopeData::Remainder(first) = owner.data else {
             return None;

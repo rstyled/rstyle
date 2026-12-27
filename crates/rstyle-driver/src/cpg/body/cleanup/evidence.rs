@@ -33,8 +33,8 @@ pub(super) enum Event {
     Replace(Holder, Span),
     Keep(Span, Held),
     Lose(Holder),
-    /// A reference in the first variable to the second one.
-    Borrow(HirId, HirId),
+    /// A reference in the variable to the place of a variable, or to a part of it.
+    Borrow(HirId, Holder),
 }
 
 struct Receiver {

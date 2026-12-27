@@ -11,13 +11,32 @@ use rustc_hir::{
 };
 use rustc_middle::ty::{self, Ty};
 
+/// One name of a flat pattern. It takes the part at this step, or refers to it.
+pub(super) struct Bound {
+    pub step: Step,
+    pub id: HirId,
+    pub borrowed: bool,
+}
+
+/// One part of a literal: an expression, or a field that a struct update leaves out
+/// and takes from its base.
+pub(super) enum Part<'h> {
+    Written(&'h Expr<'h>),
+    Omitted(Holder),
+}
+
 impl<'tcx> Walk<'tcx> {
     /// A name that takes a whole value, whether or not it can change later.
     pub(super) fn name(&self, pat: &Pat<'_>) -> Option<HirId> {
+        self.binding(pat, &[BindingMode::NONE, BindingMode::MUT])
+    }
+
+    /// A name that its pattern declares by itself, in one of these modes.
+    fn binding(&self, pat: &Pat<'_>, modes: &[BindingMode]) -> Option<HirId> {
         let PatKind::Binding(mode, id, _, None) = pat.kind else {
             return None;
         };
-        (matches!(mode, BindingMode::NONE | BindingMode::MUT)
+        (modes.contains(&mode)
             && id == pat.hir_id
             && id.owner == self.tree.root_body?.owner
             && !pat.span.from_expansion()
@@ -31,14 +50,19 @@ impl<'tcx> Walk<'tcx> {
         owners::alone(self.tcx, self.types.node_type_opt(id)?).then_some(id)
     }
 
-    /// One name for one owner inside a pattern. A `mut` there is outside this closed
-    /// form.
-    fn part(&self, pat: &Pat<'_>) -> Option<HirId> {
-        let PatKind::Binding(BindingMode::NONE, ..) = pat.kind else {
-            return None;
+    /// One name inside a pattern: for one owner, or with `ref` for a part that stays
+    /// where it is. A `mut` there is outside this closed form.
+    fn part(&self, step: Step, pat: &Pat<'_>, stays: bool) -> Option<Bound> {
+        let reference = self.binding(pat, &[BindingMode::REF]).filter(|_| stays);
+        let borrowed = reference.is_some();
+        let id = reference.or_else(|| self.binding(pat, &[BindingMode::NONE]))?;
+        let ty = self.types.node_type_opt(id)?;
+        let known = if borrowed {
+            kept::reference(self.tcx, ty)
+        } else {
+            owners::leaf(self.tcx, ty).is_some()
         };
-        let id = self.name(pat)?;
-        owners::leaf(self.tcx, self.types.node_type_opt(id)?).map(|_| id)
+        known.then_some(Bound { step, id, borrowed })
     }
 
     /// The variant that a path names directly, not through an alias. A struct or a
@@ -60,16 +84,17 @@ impl<'tcx> Walk<'tcx> {
         }
     }
 
-    /// The bindings of a flat pattern in written order, each with its part.
-    /// Only a parameter may keep a part that a wildcard leaves out. A rest, a
-    /// nested pattern and a field shorthand are outside this closed form.
+    /// The bindings of a flat pattern in written order, each with its part. Only a
+    /// value that stays in its variable or parameter may keep a part, which a
+    /// wildcard leaves out or `ref` refers to. A rest, a nested pattern and a field
+    /// shorthand are outside this closed form.
     pub(super) fn pattern(
         &self,
         pat: &Pat<'_>,
         whole: Ty<'tcx>,
-        parameter: bool,
-    ) -> Option<Vec<(Step, HirId)>> {
-        if parameter && matches!(pat.kind, PatKind::Wild) {
+        stays: bool,
+    ) -> Option<Vec<Bound>> {
+        if stays && matches!(pat.kind, PatKind::Wild) {
             return Some(Vec::new());
         }
         let items: Vec<(FieldIdx, &Pat<'_>)> = match pat.kind {
@@ -92,29 +117,41 @@ impl<'tcx> Walk<'tcx> {
         (complete && !pat.span.from_expansion()).then_some(())?;
         items
             .into_iter()
-            .filter(|(_, item)| !(parameter && matches!(item.kind, PatKind::Wild)))
-            .map(|(field, item)| Some((Step::Field(field), self.part(item)?)))
+            .filter(|(_, item)| !(stays && matches!(item.kind, PatKind::Wild)))
+            .map(|(field, item)| self.part(Step::Field(field), item, stays))
             .collect()
     }
 
-    /// The parts of a literal in evaluation order, each with its position.
+    /// The variable that a struct update names as its base, if there is an update.
+    fn base(&self, tail: StructTailExpr<'_>, whole: Ty<'tcx>) -> Option<Option<HirId>> {
+        match tail {
+            StructTailExpr::None => Some(None),
+            StructTailExpr::Base(base) if self.types.expr_ty_opt(base)? == whole => {
+                self.named(base).map(Some)
+            }
+            _ => None,
+        }
+    }
+
+    /// The parts of a literal in evaluation order, each with its position. The fields
+    /// that a struct update leaves out come last, in declaration order.
     pub(super) fn literal<'h>(
         &self,
         init: &Expr<'h>,
         whole: Ty<'tcx>,
-    ) -> Option<Vec<(Step, &'h Expr<'h>)>> {
+    ) -> Option<Vec<(Step, Part<'h>)>> {
         let plain = self.types.expr_adjustments(init).is_empty();
         (plain && self.types.expr_ty_opt(init)? == whole).then_some(())?;
         let numbered = |items: &'h [Expr<'h>]| items.iter().enumerate().collect::<Vec<_>>();
-        let (variant, items) = match init.kind {
-            ExprKind::Tup(items) | ExprKind::Array(items) => (FIRST_VARIANT, numbered(items)),
+        let (variant, items, base) = match init.kind {
+            ExprKind::Tup(items) | ExprKind::Array(items) => (FIRST_VARIANT, numbered(items), None),
             ExprKind::Call(callee, items) => {
                 let named = self.constructor(callee)?;
                 let mut variants = whole.ty_adt_def()?.variants().iter_enumerated();
                 let found = variants.find(|(_, variant)| variant.ctor_def_id() == Some(named))?;
-                (found.0, numbered(items))
+                (found.0, numbered(items), None)
             }
-            ExprKind::Struct(path, items, StructTailExpr::None) => {
+            ExprKind::Struct(path, items, tail) => {
                 let variant = self.record(path, init.hir_id, whole)?;
                 let items = items
                     .iter()
@@ -123,16 +160,25 @@ impl<'tcx> Walk<'tcx> {
                         Some((field.as_usize(), item.expr))
                     })
                     .collect::<Option<_>>()?;
-                (variant, items)
+                (variant, items, self.base(tail, whole)?)
             }
             _ => return None,
         };
         let parts = owners::members(self.tcx, whole, Some(variant))?;
-        (parts.len() == items.len()).then_some(())?;
-        items
-            .into_iter()
-            .map(|(index, item)| Some((parts.get(index)?.0, item)))
-            .collect()
+        let written = items
+            .iter()
+            .map(|&(index, item)| Some((parts.get(index)?.0, Part::Written(item))));
+        let left = parts.iter().enumerate();
+        let omitted = left
+            .filter(|(index, _)| items.iter().all(|(at, _)| at != index))
+            .map(|(_, &(step, ty))| Some((step, self.omitted(base?, step, ty)?)));
+        written.chain(omitted).collect()
+    }
+
+    /// A field that leaves the base of a struct update as one value.
+    fn omitted<'h>(&self, root: HirId, step: Step, ty: Ty<'tcx>) -> Option<Part<'h>> {
+        let path = vec![step];
+        owners::alone(self.tcx, ty).then_some(Part::Omitted(Holder { root, path }))
     }
 
     /// The constructor that a callee names directly.
@@ -189,7 +235,7 @@ impl<'tcx> Walk<'tcx> {
     }
 
     /// The local that a path names directly.
-    fn named(&self, expr: &Expr<'_>) -> Option<HirId> {
+    pub(super) fn named(&self, expr: &Expr<'_>) -> Option<HirId> {
         let ExprKind::Path(ref name) = expr.kind else {
             return None;
         };

@@ -5,6 +5,7 @@ mod assignments;
 mod fields;
 mod kept;
 mod packed;
+mod parts;
 mod patterns;
 
 const CASES: &str = r#"

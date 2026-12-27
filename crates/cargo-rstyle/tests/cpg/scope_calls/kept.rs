@@ -240,7 +240,7 @@ fn needs_release(unit: &Value, id: &Value) -> bool {
 }
 
 /// The variables of a function whose types need no release, as declared.
-fn silent<'a>(unit: &Value, body: &'a Value) -> Vec<&'a str> {
+pub(super) fn silent<'a>(unit: &Value, body: &'a Value) -> Vec<&'a str> {
     let mut symbols: Vec<_> = body["symbols"].as_array().unwrap().iter().collect();
     symbols.sort_by_key(|symbol| symbol["declared"]["start"].as_u64());
     symbols.retain(|symbol| !needs_release(unit, &symbol["type"]));

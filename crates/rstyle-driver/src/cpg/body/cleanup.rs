@@ -4,7 +4,9 @@
 //! destructor of each owner. A whole value releases itself first and then its
 //! parts, in the order of the compiler's own drop glue.
 //! A flat pattern may split a tuple or record of owners into bindings. What it
-//! leaves in a parameter is released with the parameter.
+//! leaves in a variable or parameter, or only refers to there, is released with it.
+//! A struct update moves the fields that it leaves out from its base, and the base
+//! keeps the others.
 //! An assignment may move an owner into a binding, or into a field of a record
 //! binding. It first releases the value that is still there.
 //! A binding may also hold a union or a `ManuallyDrop`, which no scope releases, or
