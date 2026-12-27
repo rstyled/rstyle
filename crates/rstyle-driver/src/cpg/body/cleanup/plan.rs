@@ -7,9 +7,11 @@
 //! evaluates its value first and then releases its target only if that is full,
 //! and the end of a scope releases only the places that are still full. What is
 //! left of one binding goes from its own destructor to its last part.
-//! An unnamed value has the region that the compiler gives it, see `values`.
+//! An unnamed value has the region that the compiler gives it, see `values`. A
+//! destructuring assignment is a block with two more of these regions, see `unpacked`.
 
 mod source;
+mod unpacked;
 mod values;
 
 use super::evidence::{self, Event};
@@ -23,6 +25,7 @@ use rustc_span::Span;
 use serde_json::Value as Json;
 use source::Part;
 use std::collections::{HashMap, HashSet};
+use unpacked::unpacks;
 use values::Regions;
 
 /// How the compiler reports the use of a place: its access and its mode.
@@ -42,6 +45,8 @@ struct Walk<'tcx> {
     tree: &'tcx ScopeTree,
     types: &'tcx TypeckResults<'tcx>,
     declared: HashSet<HirId>,
+    /// The names that the compiler gives to the parts of a tuple that is assigned.
+    parts: HashSet<HirId>,
     /// The roots of the open scopes, full or not, in the order they started. A
     /// parameter without a name comes before the bindings of its pattern.
     live: Vec<HirId>,
@@ -86,6 +91,7 @@ pub(super) fn plan<'tcx>(
         tree,
         types: builder.typeck,
         declared: HashSet::new(),
+        parts: HashSet::new(),
         live: Vec::new(),
         values: HashMap::new(),
         targets: Vec::new(),
@@ -99,7 +105,8 @@ pub(super) fn plan<'tcx>(
     if walk.releases.is_empty() || !walk.complete(builder, places) {
         return None;
     }
-    let observed = evidence::observed(builder, body, (&walk.temporaries, walk.unowned))?;
+    let unnamed = (&walk.parts, &walk.temporaries[..], walk.unowned);
+    let observed = evidence::observed(builder, body, unnamed)?;
     (observed == walk.events).then_some(Plan {
         releases: walk.releases,
         temporaries: walk.temporaries,
@@ -115,7 +122,8 @@ impl<'tcx> Walk<'tcx> {
             let [access, mode] = *used;
             place["node"] == builder.id(*id) && place["access"] == access && place["mode"] == mode
         };
-        self.declared == builder.bound
+        let names: HashSet<_> = self.declared.union(&self.parts).copied().collect();
+        names == builder.bound
             && self.values.is_empty()
             && places.len() == self.targets.len()
             && places.iter().zip(&self.targets).all(same)
@@ -404,6 +412,10 @@ impl<'tcx> Walk<'tcx> {
         under(self.tree, end, current)?;
         match stmt.kind {
             StmtKind::Let(_) => Some(false),
+            StmtKind::Semi(expr) if unpacks(expr) => {
+                under(self.tree, scope(expr.hir_id, ScopeData::Node), node)?;
+                self.unpack_into(expr, depth).map(|()| false)
+            }
             StmtKind::Semi(expr) if !matches!(expr.kind, ExprKind::Block(..)) => {
                 self.expression(expr, (node, stmt.hir_id), depth)
             }

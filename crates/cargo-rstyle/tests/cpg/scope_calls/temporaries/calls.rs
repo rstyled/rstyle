@@ -3,7 +3,7 @@ use super::super::assignments::{path, released};
 use super::super::{Value, find, json, target};
 
 /// The source text of a node.
-fn text<'a>(source: &'a str, node: &Value) -> &'a str {
+pub(super) fn text<'a>(source: &'a str, node: &Value) -> &'a str {
     let at = |side: &str| node["span"][side].as_u64().unwrap() as usize;
     &source[at("start")..at("end")]
 }

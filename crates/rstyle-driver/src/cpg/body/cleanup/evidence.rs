@@ -127,18 +127,18 @@ fn unnamed(
 
 /// Join by declaration, never by spelling alone or an assumed allocation order.
 /// Both debug information and actual places must have a one-to-one mapping. Only the
-/// variable of a literal has no place.
+/// variable of a literal has no place. The names of the parts of an assigned tuple are not
+/// in the source, and the debug information must not have them.
 fn slots<'tcx>(
     builder: &Builder<'_, 'tcx>,
-    source: &hir::Body<'tcx>,
+    (source, parts): (&hir::Body<'tcx>, &HashSet<HirId>),
     body: &Body<'tcx>,
 ) -> Option<Slots> {
-    let mut declarations: HashMap<_, _> = builder
-        .bound
-        .iter()
+    let written = || builder.bound.difference(parts);
+    let mut declarations: HashMap<_, _> = written()
         .map(|&id| (builder.tcx.hir_span(id), id))
         .collect();
-    if declarations.len() != builder.bound.len() {
+    if declarations.len() != written().count() {
         return None;
     }
     let mut slots = Slots::new();
@@ -285,7 +285,8 @@ impl<'tcx> Reader<'_, 'tcx> {
     }
 
     /// The parts move into their whole by position. The whole can be one more value
-    /// itself. A union can have a number as its part, which is a literal.
+    /// itself. A union can have a number as its part, which is a literal. The tuple of a
+    /// destructuring assignment can have parts that own nothing.
     fn group(
         &mut self,
         whole: ty::Ty<'tcx>,
@@ -298,6 +299,9 @@ impl<'tcx> Reader<'_, 'tcx> {
         for ((step, ty), field) in parts.into_iter().zip(fields) {
             if whole.is_union() && ty.is_integral() {
                 field.constant()?;
+                continue;
+            }
+            if self.unowned && owners::plain(self.tcx, ty) {
                 continue;
             }
             for (below, value) in self.take(field.place()?)? {
@@ -440,7 +444,7 @@ impl<'tcx> Reader<'_, 'tcx> {
 pub(super) fn observed<'tcx>(
     builder: &Builder<'_, 'tcx>,
     source: &hir::Body<'tcx>,
-    (kept, unowned): (&[Temporary], bool),
+    (parts, kept, unowned): (&HashSet<HirId>, &[Temporary], bool),
 ) -> Option<Vec<Event>> {
     let id = builder.owner.to_def_id();
     if !builder.tcx.is_mir_available(id) {
@@ -451,7 +455,7 @@ pub(super) fn observed<'tcx>(
     {
         return None;
     }
-    let mut slots = slots(builder, source, body)?;
+    let mut slots = slots(builder, (source, parts), body)?;
     values::temporaries(builder, body, (&mut slots, kept))?;
     let mut reader = Reader {
         tcx: builder.tcx,

@@ -129,7 +129,7 @@ impl<'tcx> Walk<'tcx> {
         Some(Place::Behind)
     }
 
-    fn plain(&mut self, expr: &Expr<'_>, regions: Regions) -> Option<()> {
+    pub(super) fn plain(&mut self, expr: &Expr<'_>, regions: Regions) -> Option<()> {
         let direct = self.types.expr_adjustments(expr).is_empty();
         (direct && owners::plain(self.tcx, self.types.expr_ty_opt(expr)?)).then_some(())?;
         self.unowned = true;
@@ -143,7 +143,7 @@ impl<'tcx> Walk<'tcx> {
 
     fn composed(&mut self, expr: &Expr<'_>, regions: Regions) -> Option<()> {
         match expr.kind {
-            ExprKind::Tup(items) => items.iter().try_for_each(|item| self.plain(item, regions)),
+            ExprKind::Tup(items) => items.iter().try_for_each(|item| self.item(item, regions)),
             ExprKind::Block(..) | ExprKind::Match(..) => self.scoped(expr, regions),
             _ => self.step(expr, regions).map(drop),
         }

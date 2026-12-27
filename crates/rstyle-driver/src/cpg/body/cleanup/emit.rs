@@ -51,19 +51,27 @@ enum Named {
 }
 
 impl Exit {
-    /// Whether a call can be attached to this node: its kind, and its written
-    /// children. A call can wrap any node that has a value.
-    fn fits(self, node: &Value) -> bool {
+    /// Whether a call can be attached to this node: its kind, and the number of its
+    /// written children. A call can wrap any node that has a value.
+    fn fits(self, node: &Value, children: usize) -> bool {
         let (kind, written) = match self {
             Exit::Block => ("block", None),
             Exit::Return => ("return", Some(0)),
             Exit::Assignment => ("assignment", Some(2)),
             Exit::Expression => return node["type"].is_string(),
         };
-        let children = node["children"].as_array().map(Vec::len);
-        node["kind"] == kind
-            && children.is_some_and(|found| written.is_none_or(|count| count == found))
+        node["kind"] == kind && written.is_none_or(|count| count == children)
     }
+}
+
+/// How many children of a node the program writes. The others are the statements that
+/// the compiler makes of a destructuring assignment.
+fn written(nodes: &HashMap<&str, &Value>, node: &Value) -> Option<usize> {
+    let mut count = 0;
+    for child in node["children"].as_array()? {
+        count += usize::from(nodes.get(child.as_str()?)?.get("synthetic").is_none());
+    }
+    Some(count)
 }
 
 /// Resolve every site before altering the graph.
@@ -91,7 +99,8 @@ fn sites<'tcx>(
         let anchor = builder.id(release.site);
         let node = nodes.get(anchor.as_str())?;
         let wraps = release.exit == Exit::Expression;
-        if !release.exit.fits(node) || wraps && !children.contains(anchor.as_str()) {
+        let fits = release.exit.fits(node, written(&nodes, node)?);
+        if !fits || wraps && !children.contains(anchor.as_str()) {
             return None;
         }
         let holder = release.holder;
@@ -368,9 +377,9 @@ impl Additions {
     }
 
     /// The children of a node with the generated calls. The calls around a written child
-    /// take its place. Others follow the children a program writes: those of a scope its
-    /// last statement, that of an assignment the value. The control flow says when each
-    /// runs.
+    /// take its place. Others follow all children that the node already has: those of a
+    /// scope its last statement, that of an assignment the value and what the compiler makes
+    /// of the assignment. The control flow says when each runs.
     fn listed(&self, node: &Value) -> Option<Vec<Value>> {
         let written = node["children"].as_array()?.iter().map(|child| {
             let call = child.as_str().and_then(|id| self.wrapped.get(id));

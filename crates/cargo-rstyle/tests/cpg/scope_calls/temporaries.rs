@@ -2,6 +2,7 @@
 //! statement, with the tail of a block, or with the block that a `let` extends it to.
 //! The call wraps the expression that ends there, and its receiver comes last.
 mod calls;
+mod destructured;
 mod joined;
 
 use super::{Value, captured_and_emitted, function, one_crate, parsed};

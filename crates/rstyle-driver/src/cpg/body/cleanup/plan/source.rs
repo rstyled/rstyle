@@ -46,10 +46,11 @@ impl<'tcx> Walk<'tcx> {
         .then_some(id)
     }
 
-    /// A name that gets one owner or kept value later.
+    /// A name that gets one owner or kept value later, or a value that owns nothing.
     pub(super) fn empty(&self, pat: &Pat<'_>) -> Option<HirId> {
         let id = self.name(pat)?;
-        owners::alone(self.tcx, self.types.node_type_opt(id)?).then_some(id)
+        let ty = self.types.node_type_opt(id)?;
+        (owners::alone(self.tcx, ty) || owners::plain(self.tcx, ty)).then_some(id)
     }
 
     /// One name inside a pattern: for one owner, or with `ref` for a part that stays

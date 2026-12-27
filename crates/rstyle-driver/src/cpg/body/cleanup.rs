@@ -14,6 +14,9 @@
 //! complete plan, which shows that nothing in it releases them in another way.
 //! A value without a name is released at the end of its statement, or later if a
 //! `let` extends its life. The function gets a symbol for each of them.
+//! A destructuring assignment may move one owner into its first target and write
+//! variables that own nothing after it. What its value leaves without a name is released
+//! before the targets are written, or after them if the assignment extends its life.
 
 mod emit;
 mod evidence;
@@ -32,7 +35,7 @@ use rustc_middle::middle::region::Scope;
 use rustc_middle::ty::{Ty, TyCtxt};
 use rustc_span::Span;
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// From a value to one of its direct parts. The order within one value is the
 /// order in which the language releases the parts.
@@ -195,7 +198,33 @@ impl<'tcx> Builder<'_, 'tcx> {
             && !self.tcx.is_const_fn(id)
             && !self.tcx.asyncness(id).is_async()
             && ordinary(self.tcx, id)
-            && self.nodes.iter().all(written)
+            && self.written()
+    }
+
+    /// The program writes every node, or it is what the compiler makes of a destructuring
+    /// assignment. The plan knows the form of that.
+    fn written(&self) -> bool {
+        let lowering = self.lowering_nodes();
+        self.nodes.iter().all(|node| {
+            let added = node["id"].as_str().is_some_and(|id| lowering.contains(id));
+            sourced(node) && node.get("synthetic").is_none() != added
+        })
+    }
+
+    /// A destructuring assignment has more children than its target and its value. They and
+    /// all nodes below them are such nodes. Each node comes after its children.
+    fn lowering_nodes(&self) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        for node in self.nodes.iter().rev() {
+            let own = match node["id"].as_str() {
+                Some(id) if found.contains(id) => 0,
+                _ if node["kind"] == "assignment" => 2,
+                _ => continue,
+            };
+            let children = node["children"].as_array().into_iter().flatten();
+            found.extend(children.skip(own).filter_map(Json::as_str));
+        }
+        found
     }
 
     /// Keep the source tree intact if any binding, transfer or write is unsupported.
@@ -227,9 +256,9 @@ fn ordinary(tcx: TyCtxt<'_>, id: DefId) -> bool {
         && !tcx.def_span(id).from_expansion()
 }
 
-fn written(node: &Json) -> bool {
+/// A node of the function's own text, not of a macro.
+fn sourced(node: &Json) -> bool {
     node["provenance"]["origin"] == "source"
-        && node.get("synthetic").is_none()
         && node.get("span").is_some()
         && node["children"].is_array()
 }

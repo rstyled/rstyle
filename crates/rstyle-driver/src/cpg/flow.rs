@@ -631,8 +631,8 @@ impl<'a> Walk<'_, 'a> {
     }
 
     /// The value of an assignment is evaluated before the place it is written to. A
-    /// generated release of the old value follows them in the tree and runs between them:
-    /// the node of the place stands for the write.
+    /// generated release of the old value is the last child in the tree and runs between
+    /// them: the node of the place stands for the write.
     fn assignment(
         &mut self,
         id: &'a str,
@@ -640,7 +640,7 @@ impl<'a> Walk<'_, 'a> {
         incoming: Transfers<'a>,
     ) -> Transfers<'a> {
         let order: Vec<&'a str> = match *children {
-            [target, value, release] if self.is_release(release) => vec![value, release, target],
+            [target, value, .., last] if self.is_release(last) => vec![value, last, target],
             _ => children.iter().take(2).rev().copied().collect(),
         };
         let evaluated = self.sequence(&order, incoming);
