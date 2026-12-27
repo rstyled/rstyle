@@ -1,6 +1,7 @@
 //! The arm of a `match` takes parts out of a variable or parameter, and releases them at
 //! its own end. The variable keeps the other parts, and can be filled again.
 use super::{Value, assignments::releases, captured_and_emitted, function, one_crate, parsed};
+use super::{find, json, target};
 use super::{kept::silent, patterns::built_with, patterns::scheduled, patterns::unscheduled};
 
 const SOURCE: &str = r#"
@@ -152,12 +153,47 @@ const OPEN: [&str; 30] = [
     "no_semicolon",
 ];
 
+/// Both arms of one_by_one have the text `{}`. Identify each by its own byte range,
+/// then follow its pattern binding through to the receiver in that very block.
+fn arm_site(body: &Value, text: &str, field: usize, name: &str) {
+    let start = SOURCE.find("pub fn one_by_one()").unwrap();
+    let at = start + SOURCE[start..].find(text).unwrap();
+    let end = at + text.len();
+    let span = |start: usize| json!({"file": body["span"]["file"], "start": start, "end": end});
+    let arm = find(&body["nodes"], "span", &span(at));
+    assert_eq!(arm["kind"], "match_arm");
+    let child = |node: &Value, i: usize| find(&body["nodes"], "id", &node["children"][i]);
+    let pattern = child(arm, 0);
+    assert_eq!(pattern["kind"], "pattern_tuple");
+    let binding = child(pattern, field);
+    let symbol = find(&body["symbols"], "node", &binding["id"]);
+    assert_eq!(binding["binding_mode"], "value");
+    assert_eq!(symbol["name"], name);
+    assert_eq!(symbol["declared"], binding["span"]);
+
+    let block = child(arm, 1);
+    assert_eq!(block["kind"], "block");
+    assert_eq!(block["span"], span(end - 2));
+    let statement = child(block, 0);
+    let call = child(statement, 0);
+    assert_eq!(statement["original_kind"], "scope_statement");
+    assert_eq!(call["original_kind"], "scope_call");
+    for generated in [statement, call] {
+        assert_eq!(generated["provenance"]["call_site"], block["span"]);
+    }
+    assert_eq!(target(body, child(call, 1))["id"], symbol["id"]);
+}
+
 fn check(documents: &[Value], (name, quiet, expected): Row) {
     let unit = &documents[0]["unit"];
     let body = function(documents, name);
     assert_eq!(silent(unit, body), quiet, "{name}");
     let found = releases(unit, body, name == "leaving");
     assert_eq!(found, expected, "{name}");
+    if name == "one_by_one" {
+        arm_site(body, "(_a, _) => {}", 0, "_a");
+        arm_site(body, "(_, _c) => {}", 1, "_c");
+    }
 }
 
 #[test]
