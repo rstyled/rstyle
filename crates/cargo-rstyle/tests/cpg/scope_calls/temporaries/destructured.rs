@@ -311,6 +311,13 @@ fn check_replacements(documents: &[Value], name: &str, expected: usize) {
         assert!(lowering.iter().all(|id| node(id)["synthetic"] == true));
         let order = [value, last, target, &assignment["id"]].map(at);
         assert!(order.is_sorted(), "{name}: {order:?}");
+        let leaves = node(target)["children"].as_array().unwrap();
+        let mut previous = at(last);
+        for leaf in leaves {
+            let write = at(leaf);
+            assert!(previous < write && write < at(target), "{name}: {leaf}");
+            previous = write;
+        }
     }
     assert_eq!(found, expected, "{name}");
 }
@@ -322,6 +329,28 @@ const REACHING: [Row; 3] = [
     ("twice", &["Mark(1)", "mut _x", "Mark(3)", "_x", "_x"]),
 ];
 
+/// Repeated targets can have the same text. Identify the last write by node ID.
+fn last_write<'a>(body: &'a Value, steps: &[&Value], receiver: &Value) -> &'a Value {
+    let accesses = &body["accesses"];
+    let symbol = &find(accesses, "node", receiver)["symbol"];
+    let at = steps
+        .iter()
+        .position(|step| &step["id"] == receiver)
+        .unwrap();
+    let writes = accesses.as_array().unwrap().iter();
+    let writes = writes.filter(|row| row["mode"] == "write" && &row["symbol"] == symbol);
+    let order = |row: &Value| {
+        steps[..at]
+            .iter()
+            .position(|step| step["id"] == row["node"])
+    };
+    writes
+        .filter_map(|row| order(row).map(|index| (index, &row["node"])))
+        .max_by_key(|(index, _)| *index)
+        .unwrap()
+        .1
+}
+
 fn check_reaching(root: &Path, document: &str) {
     let done = rstyle(root, &["--format", "json", "cpg", "flow", document]);
     assert_eq!(done.status.code(), Some(0), "{done:?}");
@@ -331,14 +360,19 @@ fn check_reaching(root: &Path, document: &str) {
         let body = function(&documents, name);
         let row = find(&report["functions"], "name", &body["name"]);
         let edges = row["flow"]["data"].as_array().unwrap();
-        let steps = path(body, false).into_iter();
+        let steps = path(body, false);
         let found: Vec<_> = steps
+            .iter()
             .filter(|step| step["original_kind"] == "scope_call")
             .map(|call| {
                 let receiver = call["children"].as_array().unwrap().last().unwrap();
                 let into = edges.iter().filter(|edge| &edge["target"] == receiver);
                 let sources: Vec<_> = into.map(|edge| &edge["source"]).collect();
-                assert_eq!(sources.len(), 1, "{name}: {call}");
+                assert_eq!(
+                    sources,
+                    [last_write(body, &steps, receiver)],
+                    "{name}: {call}"
+                );
                 text(SOURCE, find(&body["nodes"], "id", sources[0]))
             })
             .collect();
