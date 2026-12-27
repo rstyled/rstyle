@@ -76,12 +76,17 @@ impl<'tcx> Walk<'tcx> {
     }
 
     /// Write a variable. If it gets an owner, it first releases the one it still has.
-    fn put(&mut self, target: &Expr<'_>, held: Held, site: HirId) -> Option<()> {
+    fn put(&mut self, target: &Expr<'_>, mut held: Held, site: HirId) -> Option<()> {
         self.named(target)?;
-        let Some(value) = held.into_values().next() else {
+        let ty = self.types.expr_ty_opt(target)?;
+        let Some((path, value)) = held.pop_first() else {
+            owners::plain(self.tcx, ty).then_some(())?;
             self.targets.push((target.hir_id, WRITTEN));
             return Some(());
         };
+        // A transfer here moves exactly one whole owner, never part of a group.
+        (path.is_empty() && held.is_empty()).then_some(())?;
+        owners::leaf(self.tcx, ty)?;
         let holder = self.target(target, site)?;
         self.fill(holder, value)
     }
