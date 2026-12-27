@@ -3,7 +3,7 @@
 //! the graph, and two types can be printed alike.
 
 use super::values::{answers, value_report};
-use super::{TempDir, Value, captured_and_emitted, one_crate};
+use super::{TempDir, Value, captured_and_emitted, function, one_crate, parsed};
 
 const DEFAULTS: &str = r#"
 pub struct Unit;
@@ -85,6 +85,62 @@ pub fn direct(n: u16) -> Fault { Fault::from(n) }
 
 pub fn plain(way: fn(u8) -> u8) -> u8 { way(1) }
 pub fn named<'a>(way: fn(&'a u8) -> u8, x: &'a u8) -> u8 { way(x) }
+"#;
+
+const NESTED: &str = r#"
+pub trait Both { fn both(&self) -> u8; }
+pub fn nested() -> (u8, u8) {
+    let first = {
+        mod m {
+            pub struct R;
+            pub trait T { fn t(&self) -> u8; }
+            impl T for R { fn t(&self) -> u8 { 3 } }
+            impl crate::Both for R { fn both(&self) -> u8 { 5 } }
+        }
+        let r = m::R;
+        let own: &dyn m::T = &r;
+        let both: &dyn Both = &r;
+        own.t() * 10 + both.both()
+    };
+    let second = {
+        mod m {
+            pub struct R;
+            pub trait T { fn t(&self) -> u8; }
+            impl T for R { fn t(&self) -> u8 { 4 } }
+            impl crate::Both for R { fn both(&self) -> u8 { 6 } }
+        }
+        let r = m::R;
+        let own: &dyn m::T = &r;
+        let both: &dyn Both = &r;
+        own.t() * 10 + both.both()
+    };
+    (first, second)
+}
+"#;
+
+const REFERENCES: &str = r#"
+pub struct A;
+pub trait Pick { fn pick(&self) -> u8; }
+impl Pick for A { fn pick(&self) -> u8 { 1 } }
+impl<T> Pick for &T { fn pick(&self) -> u8 { 2 } }
+pub fn owned() -> u8 { let a = A; let object: &dyn Pick = &a; object.pick() }
+pub fn borrowed() -> u8 { let a = A; let r = &a; let object: &dyn Pick = &r; object.pick() }
+"#;
+
+const PROJECTED: &str = r#"
+pub trait Config { type Item; const K: usize; }
+pub struct X;
+pub struct Y;
+impl Config for X { type Item = Y; const K: usize = 2; }
+pub trait Slot<const N: usize> { fn get(&self) -> u8; }
+impl Slot<1> for Y { fn get(&self) -> u8 { 1 } }
+impl Slot<{ X::K }> for <X as Config>::Item { fn get(&self) -> u8 { 2 } }
+pub fn first() -> u8 { let y = Y; let object: &dyn Slot<1> = &y; object.get() }
+pub fn second() -> u8 { let y = Y; let object: &dyn Slot<{ X::K }> = &y; object.get() }
+
+pub trait Plain { fn plain(&self) -> u8; }
+impl Plain for Y { fn plain(&self) -> u8 { 5 } }
+pub fn plain() -> u8 { let y = Y; let object: &dyn Plain = &y; object.plain() }
 "#;
 
 /// What each call of a function enters, by name, or why that isn't known.
@@ -184,6 +240,72 @@ fn what_runs_on_the_way_is_not_what_a_call_enters() {
             ("direct", &["<Fault as std::convert::From<u16>>::from"]),
             ("plain", &["?parameter"]),
             ("named", &["?converted"]),
+        ],
+    );
+}
+
+/// The row of a list that has this ID in a field.
+fn identified<'a>(rows: &'a Value, field: &str, id: &Value) -> &'a Value {
+    let mut rows = rows.as_array().unwrap().iter();
+    rows.find(|row| row[field] == *id).unwrap()
+}
+
+/// The two traits `T`, and their bodies, are printed alike. So only the IDs tell which one a call
+/// means. The two types `R` still share one ID, so what both of them implement has no answer.
+#[test]
+fn traits_that_are_printed_alike_are_told_apart_by_their_ids() {
+    let dir = one_crate(NESTED);
+    let (_, captured, emitted) = captured_and_emitted(dir.path());
+    for paths in [captured, emitted] {
+        let documents = parsed(&paths);
+        let unit = &documents[0]["unit"];
+        let report = serde_json::from_str(&value_report(&paths, "json")).unwrap();
+        let alike = "<nested::m::R as nested::m::T>::t";
+        assert_eq!(
+            entered(&report, "nested"),
+            [alike, "?implementation", alike, "?implementation"]
+        );
+
+        let calls = answers(&report, "nested", "call_targets");
+        let references = &function(&documents, "nested")["refs"];
+        let [first, second] = [(0, "3"), (2, "4")].map(|(at, value)| {
+            let reference = identified(references, "node", &calls[at]["chain"][0]);
+            let member = reference["target"]["id"].as_str().unwrap();
+            let body = &calls[at]["bodies"][0];
+            let definition = &identified(&unit["functions"], "id", body)["definition"];
+            let definition = identified(&unit["definitions"], "id", definition);
+            assert_eq!(definition["implements"], member);
+            let known = identified(&report["functions"], "function", body)["known"].as_object();
+            let known: Vec<_> = known.unwrap().values().map(|it| &it["value"]).collect();
+            assert_eq!(known, [value], "{member}");
+            (member, body)
+        });
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+    }
+}
+
+#[test]
+fn an_implementation_for_every_reference_leaves_the_answer_for_a_type() {
+    answered(
+        &one_crate(REFERENCES),
+        &[
+            ("owned", &["<A as Pick>::pick"]),
+            ("borrowed", &["?implementation"]),
+        ],
+    );
+}
+
+/// `<X as Config>::Item` is `Y`, and `X::K` is 2. So `Y` has both implementations, and only one of
+/// them is written for `Y`.
+#[test]
+fn an_implementation_for_an_associated_type_leaves_the_call_unknown() {
+    answered(
+        &one_crate(PROJECTED),
+        &[
+            ("first", &["?implementation"]),
+            ("second", &["?implementation"]),
+            ("plain", &["<Y as Plain>::plain"]),
         ],
     );
 }

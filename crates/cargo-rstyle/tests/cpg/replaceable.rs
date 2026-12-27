@@ -243,3 +243,46 @@ fn a_replaceable_function_of_another_unit_has_no_complete_cost_either() {
     assert_eq!(rows, bound_rows(&documents["runtime_bounds"]));
     left_open(&rows["twice"], "::spin");
 }
+
+const STEPS: &str = r#"
+#![feature(linkage)]
+#[linkage = "weak"]
+pub fn marked(x: u32) -> u32 { x + 3 }
+pub fn fixed(x: u32) -> u32 { x + 4 }
+"#;
+
+const STAGES: &str = r#"
+pub fn calls_marked(n: u32) -> u32 { io::marked(n) }
+pub fn calls_fixed(n: u32) -> u32 { io::fixed(n) }
+pub fn maps_marked(n: u32) -> u32 { (0..n).map(io::marked).sum() }
+pub fn maps_fixed(n: u32) -> u32 { (0..n).map(io::fixed).sum() }
+"#;
+
+#[test]
+fn an_iterator_over_a_function_of_another_unit_has_a_complete_cost_if_its_body_is_fixed() {
+    let dir = crossing_workspace();
+    for (name, source) in [("io", STEPS), ("caller", STAGES)] {
+        std::fs::write(dir.path().join(name).join("src/lib.rs"), source).unwrap();
+    }
+    let (route, documents) = routes_over(dir.path(), &["--complexity"]);
+    let rows = route_bounds(&route);
+    assert_eq!(rows, bound_rows(&documents["runtime_bounds"]));
+
+    for name in ["calls_marked", "maps_marked"] {
+        left_open(&rows[name], "/io::marked");
+    }
+    for name in ["calls_fixed", "maps_fixed"] {
+        assert_eq!(summarized(&rows[name]), ["fixed"], "{name}");
+        let callee = &rows[name]["composed"]["Proven"]["resolved_callees"][0];
+        assert!(callee.as_str().unwrap().ends_with("/io::fixed"), "{callee}");
+    }
+    // The stage runs once for each item. What that costs is known only for the fixed body.
+    let items = json!({"Input": "n"});
+    let fixed = &rows["maps_fixed"]["composed"]["Proven"];
+    assert_eq!(fixed["loop_body_entries"], items);
+    assert_eq!(fixed["workspace_invocations"], items);
+    let entries = &rows["maps_marked"]["composed"]["Partial"]["loop_body_entries"];
+    let another = json!({"Opaque": {"kind": "Call", "site": "io::marked"}});
+    let inside = json!({"Mul": [items, another]});
+    assert_eq!(*entries, json!({"Add": [items, inside]}));
+}
