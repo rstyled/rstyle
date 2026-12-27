@@ -29,6 +29,8 @@ pub struct Records<'a> {
     pub symbols: &'a [Value],
     pub refs: &'a [Value],
     pub unread: &'a HashSet<String>,
+    /// Uses of values without a name: the node, then the symbol.
+    pub reads: &'a [(String, String)],
     pub places: &'a [Value],
 }
 
@@ -70,6 +72,13 @@ impl<'a> Accesses<'a> {
                 Mode::Read
             };
             self.note(node, reference["target"]["id"].as_str(), mode);
+        }
+    }
+
+    /// No reference names a value without a name, so its uses are listed.
+    fn unnamed(&mut self, reads: &'a [(String, String)]) {
+        for (node, symbol) in reads {
+            self.note(Some(node), Some(symbol), Mode::Read);
         }
     }
 
@@ -144,6 +153,7 @@ pub fn accesses(records: &Records<'_>) -> Vec<Value> {
     let mut found = Accesses::default();
     found.declarations(records.symbols);
     found.references(records, &patterns);
+    found.unnamed(records.reads);
     found.captures(records.nodes);
     found.places(records.places, &compound_targets);
 

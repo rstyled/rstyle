@@ -7,6 +7,7 @@ mod kept;
 mod packed;
 mod parts;
 mod patterns;
+mod temporaries;
 
 const CASES: &str = r#"
 pub struct Mark(pub u16);
@@ -218,7 +219,6 @@ fn constructor_paths(unit: &Value, documents: &[Value]) {
 
 fn excluded(documents: &[Value]) {
     let skipped = [
-        "temporary",
         "ignored",
         "explicit",
         "branch",

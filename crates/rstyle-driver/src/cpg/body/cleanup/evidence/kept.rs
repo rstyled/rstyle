@@ -3,7 +3,7 @@
 
 use super::super::{Builder, Held, Holder, Path, Value, kept};
 use super::{Event, Reader, path, receiver};
-use rustc_hir::HirId;
+use rustc_hir::{HirId, Node};
 use rustc_middle::mir::{
     BasicBlock, Local, Place, Terminator, TerminatorKind, VarDebugInfo, VarDebugInfoContents,
 };
@@ -52,13 +52,15 @@ impl<'tcx> Reader<'_, 'tcx> {
     }
 
     /// A named reference to a named variable or to a part of it. It neither fills nor
-    /// empties a place. The source plan says which of the two it must be.
+    /// empties a place. The source plan says which of the two it must be. An unnamed
+    /// value has the slot of its expression, and no such event.
     pub(super) fn borrow(&mut self, target: Place<'tcx>, from: Place<'tcx>) -> Option<()> {
         let local = target.as_local()?;
         let ty = self.body.local_decls.get(local)?.ty;
         kept::reference(self.tcx, ty).then_some(())?;
         let root = self.slots.get(&local)?.root;
         let whole = self.slots.get(&from.local)?.root;
+        matches!(self.tcx.hir_node(whole), Node::Pat(_)).then_some(())?;
         let from = Holder {
             root: whole,
             path: path(from)?,

@@ -7,33 +7,51 @@
 //! evaluates its value first and then releases its target only if that is full,
 //! and the end of a scope releases only the places that are still full. What is
 //! left of one binding goes from its own destructor to its last part.
+//! An unnamed value has the region that the compiler gives it, see `values`.
 
 mod source;
+mod values;
 
 use super::evidence::{self, Event};
-use super::{Builder, Exit, Held, Holder, Path, Release, Value, join, kept, owners};
+use super::{Builder, Exit, Held, Holder, Path, Release, Temporary, Value, join, kept, owners};
 use rustc_hir::{
     BlockCheckMode, Body, Expr, ExprKind, HirId, LetStmt, LocalSource, Pat, PatKind, Stmt, StmtKind,
 };
-use rustc_middle::middle::region::{Scope, ScopeData, ScopeTree};
+use rustc_middle::middle::region::{FirstStatementIndex, Scope, ScopeData, ScopeTree};
 use rustc_middle::ty::{Ty, TyCtxt, TypeckResults};
 use rustc_span::Span;
 use serde_json::Value as Json;
 use source::Part;
 use std::collections::{HashMap, HashSet};
+use values::Regions;
+
+/// How the compiler reports the use of a place: its access and its mode.
+type Use = [&'static str; 2];
+const WRITTEN: Use = ["write", "value"];
+const BORROWED: Use = ["read", "exclusive"];
+
+/// The releases in their order, and the unnamed values among the holders. Those
+/// that only refer to other values are listed too.
+pub(super) struct Plan {
+    pub releases: Vec<Release>,
+    pub temporaries: Vec<Temporary>,
+}
 
 struct Walk<'tcx> {
     tcx: TyCtxt<'tcx>,
     tree: &'tcx ScopeTree,
     types: &'tcx TypeckResults<'tcx>,
     declared: HashSet<HirId>,
-    /// The roots of the open scopes, full or not, in declaration order. A
+    /// The roots of the open scopes, full or not, in the order they started. A
     /// parameter without a name comes before the bindings of its pattern.
     live: Vec<HirId>,
     /// What each root holds now.
     values: HashMap<HirId, Held>,
-    /// The targets of all assignments so far.
-    targets: Vec<HirId>,
+    /// The targets of all assignments so far, and the places borrowed to be written.
+    targets: Vec<(HirId, Use)>,
+    temporaries: Vec<Temporary>,
+    /// Whether the source has any value that owns nothing.
+    unowned: bool,
     releases: Vec<Release>,
     events: Vec<Event>,
 }
@@ -49,11 +67,11 @@ fn under(tree: &ScopeTree, child: Scope, parent: Scope) -> Option<()> {
     (tree.opt_encl_scope(child) == Some(parent)).then_some(())
 }
 
-pub(super) fn releases<'tcx>(
+pub(super) fn plan<'tcx>(
     builder: &Builder<'_, 'tcx>,
     body: &Body<'tcx>,
     places: &[Json],
-) -> Option<Vec<Release>> {
+) -> Option<Plan> {
     let tree = builder.tcx.region_scope_tree(builder.owner);
     let root = body.value.hir_id;
     if tree.root_body != Some(root) {
@@ -71,27 +89,36 @@ pub(super) fn releases<'tcx>(
         live: Vec::new(),
         values: HashMap::new(),
         targets: Vec::new(),
+        temporaries: Vec::new(),
+        unowned: false,
         releases: Vec::new(),
         events: Vec::new(),
     };
     walk.parameters(body, arguments)?;
     walk.block(body.value, destruction, 0)?;
-    if walk.declared != builder.bound || !walk.values.is_empty() || !walk.writes(builder, places) {
+    if walk.releases.is_empty() || !walk.complete(builder, places) {
         return None;
     }
-    (evidence::observed(builder, body)? == walk.events).then_some(walk.releases)
+    let observed = evidence::observed(builder, body, (&walk.temporaries, walk.unowned))?;
+    (observed == walk.events).then_some(Plan {
+        releases: walk.releases,
+        temporaries: walk.temporaries,
+    })
 }
 
 impl<'tcx> Walk<'tcx> {
-    /// The compiler reports every write to a place of this body, in source
-    /// order. Each one must be the target of an assignment in this plan.
-    fn writes(&self, builder: &Builder<'_, 'tcx>, places: &[Json]) -> bool {
-        let targets = self.targets.iter().map(|&id| builder.id(id));
-        places.len() == self.targets.len()
-            && places
-                .iter()
-                .zip(targets)
-                .all(|(place, id)| place["access"] == "write" && place["node"] == id)
+    /// Every name was met, and every value has left its place. The compiler reports
+    /// every write to a place of this body and every exclusive borrow of one, in source
+    /// order. Each one must be a target in this plan.
+    fn complete(&self, builder: &Builder<'_, 'tcx>, places: &[Json]) -> bool {
+        let same = |(place, (id, used)): (&Json, &(HirId, Use))| {
+            let [access, mode] = *used;
+            place["node"] == builder.id(*id) && place["access"] == access && place["mode"] == mode
+        };
+        self.declared == builder.bound
+            && self.values.is_empty()
+            && places.len() == self.targets.len()
+            && places.iter().zip(&self.targets).all(same)
     }
 
     fn parameters(&mut self, body: &Body<'_>, arguments: Scope) -> Option<()> {
@@ -207,32 +234,48 @@ impl<'tcx> Walk<'tcx> {
         Some(held)
     }
 
-    /// A binding of a literal or of a reference holds nothing to release.
+    /// A binding of a literal, or of a reference to a whole variable. Neither holds
+    /// anything to release.
     fn idle(&mut self, root: HirId, init: &Expr<'_>) -> Option<Held> {
-        if kept::scalar(self.types.node_type_opt(root)?) {
+        let ty = self.types.node_type_opt(root)?;
+        if kept::scalar(ty) {
             self.written(init)?;
         } else {
+            kept::reference(self.tcx, ty).then_some(())?;
             let whole = self.borrowed(init)?;
             self.events.push(Event::Borrow(root, Holder::whole(whole)));
         }
         Some(Held::new())
     }
 
-    /// One binding gets what a literal or a call builds, or the value of another place.
-    fn first(&mut self, root: HirId, init: &Expr<'_>) -> Option<Held> {
-        let ty = self.types.node_type_opt(root)?;
-        if kept::scalar(ty) || kept::reference(self.tcx, ty) {
-            self.idle(root, init)
-        } else if matches!(init.kind, ExprKind::Path(_) | ExprKind::Field(..)) {
-            Some(Held::from([(Path::new(), self.assigned(init)?)]))
-        } else {
-            self.build(init, ty)
+    /// One binding gets the value of another place, what a literal or a call builds, or
+    /// a part of an unnamed value.
+    fn owned(&mut self, init: &Expr<'_>, regions: Regions) -> Option<Held> {
+        if self.holder(init).is_some() {
+            return Some(Held::from([(Path::new(), self.assigned(init)?)]));
         }
+        self.initial(init, regions)
     }
 
-    fn initialize(&mut self, pat: &Pat<'_>, init: &Expr<'_>) -> Option<Vec<HirId>> {
+    /// What one binding gets first. One without an owner can refer to an unnamed value.
+    fn first(&mut self, root: HirId, init: &Expr<'_>, regions: Regions) -> Option<Held> {
+        if let Some(nothing) = self.idle(root, init) {
+            return Some(nothing);
+        }
+        if owners::plain(self.tcx, self.types.node_type_opt(root)?) {
+            return self.referred(init, regions).map(|()| Held::new());
+        }
+        self.owned(init, regions)
+    }
+
+    fn initialize(
+        &mut self,
+        pat: &Pat<'_>,
+        init: &Expr<'_>,
+        regions: Regions,
+    ) -> Option<Vec<HirId>> {
         let root = self.name(pat)?;
-        for (path, value) in self.first(root, init)? {
+        for (path, value) in self.first(root, init, regions)? {
             self.fill(Holder { root, path }, value)?;
         }
         Some(vec![root])
@@ -291,7 +334,7 @@ impl<'tcx> Walk<'tcx> {
         let holder = self.holder(target)?;
         let whole = self.types.node_type_opt(holder.root)?;
         owners::along(self.tcx, whole, &holder.path)?;
-        self.targets.push(target.hir_id);
+        self.targets.push((target.hir_id, WRITTEN));
         self.replace(&holder, target.span, site);
         Some(holder)
     }
@@ -308,12 +351,13 @@ impl<'tcx> Walk<'tcx> {
         self.fill(holder, value)
     }
 
-    /// The bindings of a declaration, each with its value.
-    fn bound(&mut self, local: &LetStmt<'_>) -> Option<Vec<HirId>> {
+    /// The bindings of one declaration. What its initializer leaves without a name
+    /// ends with the statement, or with the bindings if it is extended.
+    fn bound(&mut self, local: &LetStmt<'_>, regions: Regions) -> Option<Vec<HirId>> {
         match local.init {
             None => Some(vec![self.empty(local.pat)?]),
             Some(init) if matches!(local.pat.kind, PatKind::Binding(..)) => {
-                self.initialize(local.pat, init)
+                self.initialize(local.pat, init, regions)
             }
             Some(init) => match self.named(init) {
                 Some(root) => self.unpack(local.pat, root),
@@ -322,7 +366,7 @@ impl<'tcx> Walk<'tcx> {
         }
     }
 
-    fn local(&mut self, local: &LetStmt<'_>, at: (HirId, usize), current: Scope) -> Option<Scope> {
+    fn local(&mut self, local: &LetStmt<'_>, regions: Regions) -> Option<()> {
         if local.ty.is_some()
             || local.els.is_some()
             || local.super_.is_some()
@@ -330,17 +374,13 @@ impl<'tcx> Walk<'tcx> {
         {
             return None;
         }
-        let bound = self.bound(local)?;
-        let owner = self.tree.var_scope(bound.first()?.local_id)?;
-        let ScopeData::Remainder(first) = owner.data else {
-            return None;
-        };
-        if owner.local_id != at.0.local_id || first.as_u32() as usize != at.1 {
-            return None;
+        let bound = self.bound(local, regions)?;
+        (!bound.is_empty()).then_some(())?;
+        self.acquire(bound, regions.rest?.0)?;
+        if let Some(init) = local.init {
+            self.end(regions.inner.0, init.hir_id);
         }
-        under(self.tree, owner, current)?;
-        self.acquire(bound, owner)?;
-        Some(owner)
+        Some(())
     }
 
     /// Release what the ending roots still hold, the last root first. The order
@@ -364,18 +404,27 @@ impl<'tcx> Walk<'tcx> {
         under(self.tree, end, current)?;
         match stmt.kind {
             StmtKind::Let(_) => Some(false),
-            StmtKind::Semi(expr) if matches!(expr.kind, ExprKind::Ret(None)) => {
-                under(self.tree, scope(expr.hir_id, ScopeData::Node), node)?;
-                self.close(expr.hir_id, 0, Exit::Return);
-                Some(true)
-            }
-            StmtKind::Semi(expr) if matches!(expr.kind, ExprKind::Assign(..)) => {
-                under(self.tree, scope(expr.hir_id, ScopeData::Node), node)?;
-                self.assignment(expr)?;
-                Some(false)
+            StmtKind::Semi(expr) if !matches!(expr.kind, ExprKind::Block(..)) => {
+                self.expression(expr, (node, stmt.hir_id), depth)
             }
             StmtKind::Semi(expr) | StmtKind::Expr(expr) => self.block(expr, node, depth + 1),
             StmtKind::Item(_) => None,
+        }
+    }
+
+    /// Whether the statement leaves the function.
+    fn expression(&mut self, expr: &Expr<'_>, inner: (Scope, HirId), depth: usize) -> Option<bool> {
+        under(self.tree, scope(expr.hir_id, ScopeData::Node), inner.0)?;
+        match expr.kind {
+            ExprKind::Ret(None) => {
+                self.close(expr.hir_id, 0, Exit::Return);
+                Some(true)
+            }
+            ExprKind::Assign(..) => self.assignment(expr).map(|()| false),
+            _ => {
+                let rest = None;
+                self.discard(expr, Regions { inner, rest, depth })
+            }
         }
     }
 
@@ -396,7 +445,17 @@ impl<'tcx> Walk<'tcx> {
         under(self.tree, current, outer)?;
         for (i, stmt) in block.stmts.iter().enumerate() {
             if let StmtKind::Let(local) = stmt.kind {
-                current = self.local(local, (block.hir_id, i), current)?;
+                let first = FirstStatementIndex::from_usize(i);
+                let rest = scope(block.hir_id, ScopeData::Remainder(first));
+                under(self.tree, rest, current)?;
+                let node = scope(stmt.hir_id, ScopeData::Node);
+                let regions = Regions {
+                    inner: (node, local.hir_id),
+                    rest: Some((rest, expr.hir_id)),
+                    depth,
+                };
+                self.local(local, regions)?;
+                current = rest;
             }
             if self.statement(stmt, current, depth)? {
                 return (i + 1 == block.stmts.len()).then_some(true);

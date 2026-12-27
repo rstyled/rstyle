@@ -46,6 +46,8 @@ pub struct Builder<'u, 'tcx> {
     pub unread: HashSet<String>,
     pub symbols: Vec<Value>,
     pub refs: Vec<Value>,
+    /// The nodes that use a value without a name, each with the symbol of the value.
+    pub reads: Vec<(String, String)>,
     /// Compiler observations keyed by node, separate from the shared syntax fields.
     pub node_observations: serde_json::Map<String, Value>,
 }
@@ -90,6 +92,7 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             unread: HashSet::new(),
             symbols: vec![],
             refs: vec![],
+            reads: vec![],
             node_observations: serde_json::Map::new(),
         }
     }

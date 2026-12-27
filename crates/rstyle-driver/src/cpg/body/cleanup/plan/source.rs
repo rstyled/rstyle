@@ -4,12 +4,14 @@
 use super::super::{Holder, Path, Step, kept, owners};
 use super::Walk;
 use rustc_abi::{FIRST_VARIANT, FieldIdx, VariantIdx};
+use rustc_ast::LitKind;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::DefId;
 use rustc_hir::{
-    BindingMode, BorrowKind, Expr, ExprKind, HirId, Mutability, Pat, PatKind, QPath, StructTailExpr,
+    BindingMode, BorrowKind, Expr, ExprKind, HirId, Mutability, Pat, PatKind, QPath,
+    StructTailExpr, UnOp,
 };
-use rustc_middle::ty::{self, Ty};
+use rustc_middle::ty::{self, Ty, consts::ConstExt};
 
 /// One name of a flat pattern. It takes the part at this step, or refers to it.
 pub(super) struct Bound {
@@ -267,5 +269,61 @@ impl<'tcx> Walk<'tcx> {
         let plain = self.types.expr_adjustments(expr).is_empty();
         (plain && owners::alone(self.tcx, self.types.expr_ty_opt(expr)?))
             .then_some(Holder { root, path })
+    }
+
+    /// The expression that a place expression starts from, and the step from its
+    /// value. A reference leads to its value without one.
+    pub(super) fn above<'h>(&self, expr: &'h Expr<'h>) -> Option<(&'h Expr<'h>, Option<Step>)> {
+        self.types.expr_adjustments(expr).is_empty().then_some(())?;
+        match expr.kind {
+            ExprKind::Field(base, _) => {
+                let field = self.types.opt_field_index(expr.hir_id)?;
+                Some((base, Some(Step::Field(field))))
+            }
+            ExprKind::Index(base, at, _) => Some((base, Some(self.element(base, at)?))),
+            ExprKind::Unary(UnOp::Deref, base) => {
+                let reference = matches!(self.types.expr_ty_opt(base)?.kind(), ty::Ref(..));
+                reference.then_some((base, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// A written index that is in range, so its check always passes.
+    fn element(&self, base: &Expr<'_>, at: &Expr<'_>) -> Option<Step> {
+        let ty::Array(_, length) = *self.types.expr_ty_opt(base)?.kind() else {
+            return None;
+        };
+        let ExprKind::Lit(literal) = at.kind else {
+            return None;
+        };
+        let LitKind::Int(value, _) = literal.node else {
+            return None;
+        };
+        let index = u64::try_from(value.get()).ok()?;
+        (self.types.expr_adjustments(at).is_empty()
+            && self.types.expr_ty_opt(at)?.is_usize()
+            && index < length.try_to_target_usize(self.tcx)?)
+        .then_some(Step::Element(index))
+    }
+
+    /// The name that a pattern copies out of one owner, if it has one.
+    pub(super) fn copied(&self, pat: &Pat<'_>, whole: Ty<'tcx>) -> Option<Vec<HirId>> {
+        let direct = self.types.node_type_opt(pat.hir_id)? == whole;
+        (direct && !pat.span.from_expansion()).then_some(())?;
+        let (path, item) = match pat.kind {
+            PatKind::Wild => return Some(Vec::new()),
+            PatKind::TupleStruct(ref path, [item], rest) if rest.as_opt_usize().is_none() => {
+                (path, item)
+            }
+            _ => return None,
+        };
+        let Res::Def(DefKind::Ctor(..), named) = self.types.qpath_res(path, pat.hir_id) else {
+            return None;
+        };
+        let PatKind::Binding(BindingMode::NONE, ..) = item.kind else {
+            return None;
+        };
+        (named == owners::leaf(self.tcx, whole)?.constructor).then_some(vec![self.name(item)?])
     }
 }

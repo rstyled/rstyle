@@ -172,7 +172,7 @@ fn spelled(body: &Value, place: &Value) -> String {
 }
 
 /// The place that a generated call releases, borrowed as its destructor asks.
-fn released(unit: &Value, body: &Value, call: &Value) -> String {
+pub(super) fn released(unit: &Value, body: &Value, call: &Value) -> String {
     assert_eq!(call["provenance"]["origin"], "desugaring");
     assert_eq!(call["provenance"]["construct"], "scope");
     let callee = find(&body["nodes"], "id", &call["children"][0]);
@@ -188,7 +188,7 @@ fn released(unit: &Value, body: &Value, call: &Value) -> String {
 }
 
 /// The nodes that run on the only path of a body, in order.
-fn path(body: &Value, returning: bool) -> Vec<&Value> {
+pub(super) fn path(body: &Value, returning: bool) -> Vec<&Value> {
     let edges = &body["cfg"]["edges"];
     let exit = &body["cfg"]["exits"][0]["id"];
     let mut edge = find(edges, "source", &body["cfg"]["entry"]);

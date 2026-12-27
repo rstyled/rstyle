@@ -35,6 +35,12 @@ impl Drop for Watched { fn drop(&mut self) {} }
 #[repr(LAYOUT)]
 pub union Slot { pub one: ManuallyDrop<Mark> }
 pub enum Choice { Held(Whole), Plain(Mark) }
+pub struct Byte(pub u8);
+impl Drop for Byte { fn drop(&mut self) {} }
+#[repr(LAYOUT)]
+pub struct Bytes { pub one: Byte, pub two: Byte }
+#[repr(LAYOUT)]
+pub struct Outer { pub w: Whole }
 
 pub fn emptied() {
     let _p = Whole { one: Mark(1), two: Mark(2) };
@@ -64,6 +70,22 @@ pub fn partly_moved() {
 pub fn watched() {
     let _k = Watched { one: ManuallyDrop::new(Mark(1)), two: ManuallyDrop::new(Mark(2)) };
     let _o = Mark(3);
+}
+pub fn leaf_wild(Tight { 0: _ }: Tight, _o: Mark) {}
+
+pub fn into_record() {
+    let _p = Whole { one: Mark(1), two: Mark(2) };
+    let mut _r = Pair { left: Mark(3), right: Mark(4) };
+    _r.left = _p.one;
+    let _y;
+    _y = _p.two;
+}
+pub fn onto_full() {
+    let _p = Whole { one: Mark(1), two: Mark(2) };
+    let mut _x = Mark(3);
+    _x = _p.one;
+    let _y;
+    _y = _p.two;
 }
 
 pub fn kept() { let _p = Whole { one: Mark(1), two: Mark(2) }; let _o = Mark(3); }
@@ -114,15 +136,32 @@ pub fn slot_again() {
     let _o = Mark(2);
     _u.one = ManuallyDrop::new(Mark(3));
 }
+pub fn bytes_kept() { let _p = Bytes { one: Byte(1), two: Byte(2) }; let _o = Mark(3); }
+pub fn bytes_half() { let _p = Bytes { one: Byte(1), two: Byte(2) }; let _x; _x = _p.one; }
+pub fn bytes_refilled() {
+    let mut _p = Bytes { one: Byte(1), two: Byte(2) };
+    let mut _x;
+    _x = _p.one;
+    _p.one = Byte(3);
+    let _y;
+    _y = _p.one;
+    _x = _p.two;
+}
+pub fn outer_kept() {
+    let _n = Outer { w: Whole { one: Mark(1), two: Mark(2) } };
+    let _o = Mark(3);
+}
 "#;
 
 /// In the first layout a `Mark` is not aligned, and the compiler drops a copy of
-/// it. In the second one it is dropped inside the packed value.
-const PACKED: [&str; 2] = ["C, packed", "C, packed(2)"];
+/// it. In the second one it is dropped inside the packed value. A `Byte` is aligned
+/// in both, so only the check of the driver keeps its releases out.
+const PACKED: [&str; 2] = [UNALIGNED, "C, packed(2)"];
+const UNALIGNED: &str = "C, packed";
 
 /// No owner is left in a packed value, at most a kept one. A packed owner in a
 /// place of its own, or in a value that is not packed, is no part of a packed value.
-const EMPTIED: [(&str, bool, &[&str]); 10] = [
+const EMPTIED: [(&str, bool, &[&str]); 11] = [
     ("emptied", false, &["_y", "_x"]),
     ("split", false, &["_b", "_a"]),
     ("split_param", false, &["_b", "_a"]),
@@ -133,11 +172,23 @@ const EMPTIED: [(&str, bool, &[&str]); 10] = [
     ("partly_late", false, &["_x"]),
     ("partly_moved", false, &["_x"]),
     ("watched", false, &["_o", "_k"]),
+    ("leaf_wild", false, &["_o", "_"]),
+];
+
+/// An owner is still inside when another place releases its old value. If it is not
+/// aligned there, the path that unwinds drops a copy of it, and no release is given.
+const BETWEEN: [(&str, bool, &[&str]); 2] = [
+    (
+        "into_record",
+        false,
+        &["=_r.left", "_y", "_r.left", "_r.right"],
+    ),
+    ("onto_full", false, &["=_x", "_y", "_x"]),
 ];
 
 /// The releases if nothing is packed. Otherwise at least one of them, or the
 /// target of an assignment, is inside a packed value.
-const HELD: [(&str, bool, &[&str]); 16] = [
+const HELD: [(&str, bool, &[&str]); 20] = [
     ("kept", false, &["_o", "_p.one", "_p.two"]),
     ("kept_param", false, &["_o", "_p.one", "_p.two"]),
     ("half", false, &["_x", "_p.two"]),
@@ -154,6 +205,10 @@ const HELD: [(&str, bool, &[&str]); 16] = [
     ("partly", false, &["_o", "_k.own"]),
     ("nothing_again", false, &["_o"]),
     ("slot_again", false, &["_o"]),
+    ("bytes_kept", false, &["_o", "_p.one", "_p.two"]),
+    ("bytes_half", false, &["_x", "_p.two"]),
+    ("bytes_refilled", false, &["=_x", "_y", "_x"]),
+    ("outer_kept", false, &["_o", "_n.w.one", "_n.w.two"]),
 ];
 
 fn source(layout: &str) -> String {
@@ -173,8 +228,9 @@ fn the_same_functions_release_every_part_if_nothing_is_packed() {
     let dir = one_crate(&source("C"));
     let (_, captured, emitted) = captured_and_emitted(dir.path());
     for documents in [parsed(&captured), parsed(&emitted)] {
-        check(&documents, &EMPTIED);
-        check(&documents, &HELD);
+        for closed in [&EMPTIED[..], &BETWEEN, &HELD] {
+            check(&documents, closed);
+        }
     }
 }
 
@@ -186,6 +242,13 @@ fn only_owners_that_left_a_packed_value_are_released() {
         for documents in [parsed(&captured), parsed(&emitted)] {
             check(&documents, &EMPTIED);
             for (name, ..) in HELD {
+                unscheduled(&documents, name);
+            }
+            if layout != UNALIGNED {
+                check(&documents, &BETWEEN);
+                continue;
+            }
+            for (name, ..) in BETWEEN {
                 unscheduled(&documents, name);
             }
         }
@@ -200,8 +263,8 @@ fn optimized_packed_values_are_scheduled_exactly_or_not_at_all() {
         for flag in ["-Copt-level=2", "-Zmir-opt-level=3"] {
             for documents in built_with(&source(layout), flag) {
                 assert!(scheduled(&documents, "tight"), "{layout} {flag}");
-                let found = EMPTIED.map(|case| scheduled(&documents, case.0).then_some(case));
-                let found: Vec<_> = found.into_iter().flatten().collect();
+                let exact = EMPTIED.iter().chain(&BETWEEN).copied();
+                let found: Vec<_> = exact.filter(|at| scheduled(&documents, at.0)).collect();
                 check(&documents, &found);
                 for (name, ..) in HELD {
                     unscheduled(&documents, name);

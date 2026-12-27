@@ -1,6 +1,7 @@
 //! A flat pattern gives each part of a value its own owner. The parts close in
 //! the reverse of their written order, not of their field or payload order.
 use super::{Value, captured_and_emitted, function, one_crate, order, parsed};
+use tempfile::TempDir;
 
 const SOURCE: &str = r#"
 pub struct Mark(pub u16);
@@ -122,7 +123,10 @@ pub(super) fn unscheduled(documents: &[Value], name: &str) {
 
 /// The captured and the emitted documents of a source under one compiler flag.
 pub(super) fn built_with(source: &str, flag: &str) -> [Vec<Value>; 2] {
-    let dir = one_crate(source);
+    rebuilt(&one_crate(source), flag)
+}
+
+pub(super) fn rebuilt(dir: &TempDir, flag: &str) -> [Vec<Value>; 2] {
     let cargo = dir.path().join(".cargo");
     std::fs::create_dir_all(&cargo).unwrap();
     let config = format!("[build]\nrustflags=['{flag}']\n");

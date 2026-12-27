@@ -5,7 +5,7 @@ use super::{Builder, Exit, Path, Release, Root, Step, owners};
 use rustc_abi::FIRST_VARIANT;
 use rustc_middle::ty::Ty;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One release, resolved before the graph changes. The places lead from the
 /// whole value to the released one.
@@ -17,6 +17,8 @@ struct Site<'tcx> {
     places: Vec<Ty<'tcx>>,
     method: owners::Method<'tcx>,
     exit: Exit,
+    /// The type of the value that the call hands on, if it wraps an expression.
+    wraps: Option<String>,
 }
 
 /// The types and the definition of one call, as the unit names them.
@@ -49,13 +51,18 @@ enum Named {
 }
 
 impl Exit {
-    /// The kind of the node that a call is attached to, and its written children.
-    fn anchor(self) -> (&'static str, Option<usize>) {
-        match self {
+    /// Whether a call can be attached to this node: its kind, and its written
+    /// children. A call can wrap any node that has a value.
+    fn fits(self, node: &Value) -> bool {
+        let (kind, written) = match self {
             Exit::Block => ("block", None),
             Exit::Return => ("return", Some(0)),
             Exit::Assignment => ("assignment", Some(2)),
-        }
+            Exit::Expression => return node["type"].is_string(),
+        };
+        let children = node["children"].as_array().map(Vec::len);
+        node["kind"] == kind
+            && children.is_some_and(|found| written.is_none_or(|count| count == found))
     }
 }
 
@@ -73,19 +80,25 @@ fn sites<'tcx>(
     if nodes.len() != builder.nodes.len() {
         return None;
     }
+    let children: HashSet<_> = builder
+        .nodes
+        .iter()
+        .flat_map(|node| node["children"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
     let mut sites = Vec::new();
     for release in releases {
         let anchor = builder.id(release.site);
         let node = nodes.get(anchor.as_str())?;
-        let (kind, written) = release.exit.anchor();
-        let children = node["children"].as_array()?.len();
-        if node["kind"] != kind || written.is_some_and(|count| count != children) {
+        let wraps = release.exit == Exit::Expression;
+        if !release.exit.fits(node) || wraps && !children.contains(anchor.as_str()) {
             return None;
         }
         let holder = release.holder;
         let root = roots.iter().find(|root| root.id == holder.root)?;
         let places = owners::along(builder.tcx, root.ty, &holder.path)?;
         sites.push(Site {
+            wraps: node["type"].as_str().filter(|_| wraps).map(str::to_owned),
             anchor,
             span: node.get("span")?.clone(),
             symbol: root.symbol.clone(),
@@ -159,12 +172,12 @@ fn suffix(step: Step) -> String {
 
 impl Site<'_> {
     /// The stem comes from the symbol and the path in its value, independent of
-    /// the cleanup order. A block or return releases each place at most once. An
-    /// assignment releases one place at most, and its target already names that.
+    /// the cleanup order. An assignment releases one place at most, and its target
+    /// already names that. Any other exit releases each place at most once.
     fn stem(&self) -> String {
         let path: String = match self.exit {
-            Exit::Block | Exit::Return => self.path.iter().copied().map(suffix).collect(),
             Exit::Assignment => String::new(),
+            _ => self.path.iter().copied().map(suffix).collect(),
         };
         format!("{}.cleanup.{}{path}", self.anchor, self.symbol)
     }
@@ -242,15 +255,25 @@ impl Site<'_> {
         }
     }
 
-    fn subtree(&self, types: &Types) -> Call {
+    /// A call that wraps an expression runs after it and has its value. The receiver
+    /// comes last then, and the call says which child is bound to it.
+    fn subtree(&self, types: &Types, inner: &str) -> Call {
         let call = self.stem();
         let callee = format!("{call}.callee");
         let value = format!("{call}.value");
         let mut nodes = vec![self.identifier(&callee, "scope_callee", &types.callee)];
         let receiver = self.receiver(&value, types);
         nodes.extend(receiver.nodes);
-        let invoke = ("call", "scope_call", types.result.as_str());
-        nodes.push(self.typed(&call, invoke, &[&callee, &value]));
+        let target = json!({"kind":"definition", "id":types.definition});
+        let mut invoked =
+            json!({"node":call, "status":"resolved", "target":target, "dispatch":"static"});
+        let mut children = vec![callee.as_str(), &value];
+        if self.wraps.is_some() {
+            children.insert(1, inner);
+            invoked["arguments"] = json!([{}, {"position":0}]);
+        }
+        let result = self.wraps.as_ref().unwrap_or(&types.result);
+        nodes.push(self.typed(&call, ("call", "scope_call", result), &children));
         let child = if self.exit == Exit::Block {
             let stmt = format!("{call}.statement");
             let statement = ("expression_statement", "scope_statement");
@@ -259,12 +282,11 @@ impl Site<'_> {
         } else {
             call.clone()
         };
-        let target = json!({"kind":"definition", "id":types.definition});
         let symbol = json!({"kind":"symbol", "id":self.symbol});
         let refs = vec![
             json!({"node":callee, "status":"resolved", "target":target}),
             json!({"node":receiver.root, "status":"resolved", "target":symbol}),
-            json!({"node":call, "status":"resolved", "target":target, "dispatch":"static"}),
+            invoked,
         ];
         let variants = receiver.variants;
         Call {
@@ -301,6 +323,8 @@ struct Records {
 #[derive(Default)]
 struct Additions {
     children: HashMap<String, Vec<Value>>,
+    /// The outermost call around each wrapped expression.
+    wrapped: HashMap<String, String>,
     records: Records,
 }
 
@@ -308,12 +332,9 @@ fn subtrees<'tcx>(builder: &mut Builder<'_, 'tcx>, sites: Vec<Site<'tcx>>) -> Ad
     let mut extra = Additions::default();
     for site in sites {
         let types = types(builder, &site);
-        let call = site.subtree(&types);
-        extra
-            .children
-            .entry(site.anchor)
-            .or_default()
-            .push(call.child.into());
+        let inner = extra.wrapped.get(&site.anchor).unwrap_or(&site.anchor);
+        let call = site.subtree(&types, inner);
+        extra.child(&site, call.child);
         extra.records.extend(call.records);
     }
     extra
@@ -336,30 +357,52 @@ impl Records {
 }
 
 impl Additions {
-    /// Generated calls follow the children a program writes: those of a scope its last
-    /// statement, that of an assignment the value. The control flow says when each runs.
+    /// The first release at the end of an expression is the innermost call.
+    fn child(&mut self, site: &Site<'_>, child: String) {
+        let anchor = site.anchor.clone();
+        if site.wraps.is_some() {
+            self.wrapped.insert(anchor, child);
+        } else {
+            self.children.entry(anchor).or_default().push(child.into());
+        }
+    }
+
+    /// The children of a node with the generated calls. The calls around a written child
+    /// take its place. Others follow the children a program writes: those of a scope its
+    /// last statement, that of an assignment the value. The control flow says when each
+    /// runs.
+    fn listed(&self, node: &Value) -> Option<Vec<Value>> {
+        let written = node["children"].as_array()?.iter().map(|child| {
+            let call = child.as_str().and_then(|id| self.wrapped.get(id));
+            call.map_or_else(|| child.clone(), |call| json!(call))
+        });
+        let extra = node["id"].as_str().and_then(|id| self.children.get(id));
+        Some(
+            written
+                .chain(extra.into_iter().flatten().cloned())
+                .collect(),
+        )
+    }
+
     fn attach(self, builder: &mut Builder<'_, '_>) {
         for node in &mut builder.nodes {
-            let Some(id) = node["id"].as_str() else {
-                continue;
-            };
-            let Some(extra) = self.children.get(id) else {
-                continue;
-            };
-            if let Some(list) = node["children"].as_array_mut() {
-                list.extend_from_slice(extra);
+            if let Some(children) = self.listed(node) {
+                node["children"] = children.into();
             }
         }
         self.records.attach(builder);
     }
 }
 
+/// Whether every release has its call now. Otherwise the graph is as before.
 pub(super) fn append<'tcx>(
     builder: &mut Builder<'_, 'tcx>,
     roots: &[Root<'tcx>],
     releases: Vec<Release>,
-) {
-    if let Some(sites) = sites(builder, roots, releases) {
-        subtrees(builder, sites).attach(builder);
-    }
+) -> bool {
+    let Some(sites) = sites(builder, roots, releases) else {
+        return false;
+    };
+    subtrees(builder, sites).attach(builder);
+    true
 }

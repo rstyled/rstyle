@@ -415,6 +415,7 @@ fn control_flow(
         symbols: &builder.symbols,
         refs: &builder.refs,
         unread: &builder.unread,
+        reads: &builder.reads,
         places: &[places, nested].concat(),
     });
 

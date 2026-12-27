@@ -4,10 +4,15 @@
 //! Each value is followed from its constructor through every place that holds it,
 //! so neither equal payloads nor equal types can stand in for it. A place must be
 //! empty when a value enters it, and holds nothing after a move or a drop.
+//! A value without a name has the one local that is declared at its expression with
+//! its type, see `values`.
 
 mod kept;
+mod values;
 
-use super::{Builder, Held, Holder, Path, Step, Value, glue, join, kept as types, owners};
+use super::{
+    Builder, Held, Holder, Path, Step, Temporary, Value, glue, join, kept as types, owners,
+};
 use rustc_abi::{FIRST_VARIANT, VariantIdx};
 use rustc_hir::{self as hir, HirId};
 use rustc_middle::middle::region::{Scope, ScopeData};
@@ -59,7 +64,7 @@ fn direct_local<'tcx>(
         return None;
     }
     let ty = body.local_decls.get(slot)?.ty;
-    let known = owners::carried(tcx, ty) || types::reference(tcx, ty);
+    let known = owners::carried(tcx, ty) || types::reference(tcx, ty) || owners::plain(tcx, ty);
     (slot != RETURN_PLACE && var.composite.is_none() && known).then_some(slot)
 }
 
@@ -202,6 +207,9 @@ struct Reader<'a, 'tcx> {
     /// What each local holds now, with or without a source name.
     held: HashMap<Local, Held>,
     assigned: HashSet<Local>,
+    /// Whether the source has any value that owns nothing. A body that has only
+    /// owners never copies, borrows or checks anything.
+    unowned: bool,
     events: Vec<Event>,
 }
 
@@ -336,7 +344,16 @@ impl<'tcx> Reader<'_, 'tcx> {
     fn assign(&mut self, statement: &Statement<'tcx>) -> Option<()> {
         let (place, value) = statement.kind.as_assign()?;
         self.assigned.insert(place.local);
-        self.enter(*place, value, statement.source_info.span)
+        let span = statement.source_info.span;
+        if let Rvalue::Ref(_, BorrowKind::Shared, from) = value
+            && self.borrow(*place, *from).is_some()
+        {
+            return Some(());
+        }
+        if self.unowned && self.owns_nothing(*place, value).is_some() {
+            return Some(());
+        }
+        self.enter(*place, value, span)
     }
 
     fn enter(&mut self, place: Place<'tcx>, value: &Rvalue<'tcx>, span: Span) -> Option<()> {
@@ -347,7 +364,6 @@ impl<'tcx> Reader<'_, 'tcx> {
             Rvalue::Use(operand, _) => self
                 .marks(place, operand)
                 .or_else(|| self.transfer(place, operand)),
-            Rvalue::Ref(_, BorrowKind::Shared, from) => self.borrow(place, *from),
             _ => None,
         }
     }
@@ -399,7 +415,7 @@ impl<'tcx> Reader<'_, 'tcx> {
         let mut seen = HashSet::new();
         let mut block = START_BLOCK;
         // Each step must end in the drop of a full place, in a call that keeps a value,
-        // or in the unique normal return.
+        // in the check of an index, or in the unique normal return.
         // Optimizations or instrumentation can erase evidence. Omit the entire plan.
         loop {
             seen.insert(block).then_some(())?;
@@ -414,6 +430,7 @@ impl<'tcx> Reader<'_, 'tcx> {
             }
             block = match term.kind {
                 TerminatorKind::Call { .. } => self.keep(term)?,
+                TerminatorKind::Assert { .. } => self.checked(term)?,
                 _ => self.release(term)?,
             };
         }
@@ -423,6 +440,7 @@ impl<'tcx> Reader<'_, 'tcx> {
 pub(super) fn observed<'tcx>(
     builder: &Builder<'_, 'tcx>,
     source: &hir::Body<'tcx>,
+    (kept, unowned): (&[Temporary], bool),
 ) -> Option<Vec<Event>> {
     let id = builder.owner.to_def_id();
     if !builder.tcx.is_mir_available(id) {
@@ -433,12 +451,15 @@ pub(super) fn observed<'tcx>(
     {
         return None;
     }
+    let mut slots = slots(builder, source, body)?;
+    values::temporaries(builder, body, (&mut slots, kept))?;
     let mut reader = Reader {
         tcx: builder.tcx,
         body,
-        slots: slots(builder, source, body)?,
+        slots,
         held: HashMap::new(),
         assigned: HashSet::new(),
+        unowned,
         events: Vec::new(),
     };
     reader.arguments(source)?;

@@ -206,6 +206,22 @@ fn closed<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, keeps: bool) -> bool {
     true
 }
 
+/// A value that owns nothing: integers, references to supported values, and tuples
+/// and references of such values. Nothing in it is ever released.
+pub(super) fn plain<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>) -> bool {
+    let mut open = vec![whole];
+    while let Some(ty) = open.pop() {
+        match *ty.kind() {
+            ty::Ref(_, inner, _) if supported(tcx, inner) => {}
+            ty::Ref(_, inner, _) => open.push(inner),
+            ty::Tuple(items) => open.extend(items),
+            _ if ty.is_integral() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// What a parameter holds when the function starts. The variant of an enum is
 /// unknown there.
 pub(super) fn given<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, root: HirId) -> Option<Held> {
@@ -226,8 +242,10 @@ pub(super) fn given<'tcx>(tcx: TyCtxt<'tcx>, whole: Ty<'tcx>, root: HirId) -> Op
 }
 
 /// The type of each place on the way from a value to one of its parts. Every
-/// release needs this way. No part of a packed value has one, however deep it is:
-/// it may be unaligned there, and the compiler then drops a copy of it.
+/// release needs this way. No part of a packed value has one, however deep it is.
+/// The compiler drops a copy of a part that is not aligned there, and such a
+/// release has no place in the source. This check is wider than that: it does not
+/// ask for the alignment, so it also refuses a part that is dropped in place.
 pub(super) fn along<'tcx>(
     tcx: TyCtxt<'tcx>,
     whole: Ty<'tcx>,
