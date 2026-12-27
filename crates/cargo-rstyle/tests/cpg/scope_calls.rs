@@ -4,6 +4,7 @@ use super::{Value, captured_and_emitted, function, json, one_crate, parsed};
 mod assignments;
 mod fields;
 mod kept;
+mod matches;
 mod packed;
 mod parts;
 mod patterns;

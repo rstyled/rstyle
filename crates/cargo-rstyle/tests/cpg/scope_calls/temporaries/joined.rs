@@ -25,6 +25,8 @@ pub fn kept_matched() { let _x = ManuallyDrop::new(Mark(1)); match _x { _ => { l
 pub fn all_leaving(_a: Mark) { let _x = ManuallyDrop::new(Mark(1)); let _n = 2; let _t = Mark(3); let _q = &_t; let _r = &Mark(4); { Mark(5); return; }; }
 pub fn kept_unfinished(_a: Mark) { let _x = ManuallyDrop::new(Mark(1)); (Mark(2), return); }
 pub fn parts_between() { let _v = (Mark(1), Mark(2)); Mark(3); let (_b, ref _r) = _v; Mark(4); }
+pub fn arm_grouped() { let _v = (Mark(1), Mark(2)); (match _v { (_a, _) => {} }, &Mark(3)); let _b = Mark(4); }
+pub fn arm_statement() { let _v = (Mark(1), Mark(2)); match _v { (_a, ref _r) => { Mark(3); } }; Mark(4); }
 pub fn update_statement() { let _p = Pair { left: Mark(1), right: Mark(2) }; Pair { left: Mark(3), .._p }; Mark(4); }
 pub fn update_taken() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _x = Pair { left: Mark(3), .._p }.right; let _y = Mark(4); }
 pub fn update_extended() { let _p = Pair { left: Mark(1), right: Mark(2) }; let _r = &Pair { left: Mark(3), .._p }; Mark(4); }
@@ -38,7 +40,7 @@ pub fn part_borrowed() { let _v = (Mark(1), Mark(2)); let _r = &_v.0; Mark(3); }
 "#;
 
 /// The releases on the normal path, as in the tests of the unnamed values.
-const CLOSED: [(&str, &[&str]); 17] = [
+const CLOSED: [(&str, &[&str]); 19] = [
     ("kept_statement", &["Mark(2) after Mark(2)", "_b"]),
     ("kept_borrowed", &["Mark(2) after Mark(2)"]),
     ("referred_statement", &["Mark(2) after Mark(2)", "_t"]),
@@ -84,6 +86,24 @@ const CLOSED: [(&str, &[&str]); 17] = [
             "Mark(3) after Mark(3)",
             "Mark(4) after Mark(4)",
             "_b",
+            "_v.1",
+        ],
+    ),
+    (
+        "arm_grouped",
+        &[
+            "_a",
+            "Mark(3) after (match _v { (_a, _) => {} }, &Mark(3))",
+            "_b",
+            "_v.1",
+        ],
+    ),
+    (
+        "arm_statement",
+        &[
+            "Mark(3) after Mark(3)",
+            "_a",
+            "Mark(4) after Mark(4)",
             "_v.1",
         ],
     ),

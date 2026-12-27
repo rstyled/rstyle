@@ -256,7 +256,8 @@ impl<'tcx> Walk<'tcx> {
         Some(())
     }
 
-    /// The scrutinee is a place, and stays where it is while the arm runs.
+    /// The scrutinee is a place, and stays where it is while the arm runs. The arm can
+    /// take single parts out of it if it is a variable or a parameter.
     fn matched(
         &mut self,
         expr: &Expr<'_>,
@@ -265,13 +266,17 @@ impl<'tcx> Walk<'tcx> {
     ) -> Option<()> {
         self.place(scrutinee, expr.hir_id, regions)?;
         let whole = self.types.expr_ty_opt(scrutinee)?;
-        let names = self.copied(arm.pat, whole)?;
+        let names = match self.copied(arm.pat, whole) {
+            Some(names) => names,
+            None => self.unpack(arm.pat, self.named(scrutinee)?)?,
+        };
         let end = scope(arm.hir_id, ScopeData::Destruction);
         under(self.tree, end, scope(expr.hir_id, ScopeData::Node))?;
         self.arm(arm, names, regions.depth + 1)
     }
 
-    /// The one arm always runs, and must not leave the function.
+    /// The one arm always runs, and must not leave the function. What its names still
+    /// hold is released at the end of its block.
     fn arm(&mut self, arm: &Arm<'_>, names: Vec<HirId>, depth: usize) -> Option<()> {
         let region = scope(arm.hir_id, ScopeData::Node);
         under(self.tree, region, scope(arm.hir_id, ScopeData::Destruction))?;
@@ -279,8 +284,9 @@ impl<'tcx> Walk<'tcx> {
         let base = self.live.len();
         self.acquire(names, region)?;
         let leaves = self.block(arm.body, region, depth)?;
-        self.live.truncate(base);
-        (!leaves).then_some(())
+        (!leaves).then_some(())?;
+        self.close(arm.body.hir_id, base, Exit::Block);
+        Some(())
     }
 
     /// A tuple with a return in it. The items before the return have their values, which
