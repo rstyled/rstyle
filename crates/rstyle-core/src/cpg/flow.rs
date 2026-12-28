@@ -1170,7 +1170,7 @@ fn derived_of(
         data,
         control,
         execution: execution_edges(flow, &dominators),
-        results: results::derive(function, flow, &dominators, &post),
+        results: results::derive(function, (flow, &dominators, &post), tables),
         iteration_storage,
         iteration_phases,
         loops: loops(flow),

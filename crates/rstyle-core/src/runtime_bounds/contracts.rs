@@ -265,6 +265,13 @@ pub struct PureExpressions {
     /// A childless tuple construction with unit type is the empty product.
     #[serde(default)]
     pub unit_tuple: bool,
+    /// A non-synthetic block's children are its statements, then its tail expression if it
+    /// has one. The transfers that reach a block's, loop's or pre-test loop's own vertex are
+    /// its completions: a normal one from inside a block after its last child, a break from a
+    /// non-synthetic break node to that target with its one operand, and a pre-test loop's
+    /// false exit from its guard. A completion without an operand delivers the empty product.
+    #[serde(default)]
+    pub unit_completions: bool,
     pub constructors: Option<SumConstructors>,
     pub tuple_payloads: Option<TuplePayloads>,
     /// Exact declaration values have the type and identity of the referenced constant.

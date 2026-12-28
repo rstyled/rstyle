@@ -1,11 +1,13 @@
 //! Explicit return operands that reach a normal exit in this flow.
 
 use super::super::model::{Function, Literal, Node, NodeKind, Value};
-use super::super::tree::{Body, scope_end};
+use super::super::tree::{Body, Tables, scope_end};
 use super::{Flow, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+
+mod completion;
 
 /// The expression is evaluated before this return, which transfers to the exit.
 /// A value on a return describes that path only. A qualified value additionally
@@ -30,6 +32,8 @@ struct Delivery<'a, 'f> {
     exit: usize,
     /// The exceptional exits, where an exception leaves the function.
     raises: Vec<usize>,
+    /// The unit's types, where its producer's contract says what blocks and loops complete with.
+    completions: Option<&'a Tables<'a>>,
 }
 
 impl Delivery<'_, '_> {
@@ -176,7 +180,10 @@ impl Delivery<'_, '_> {
         let (value, context) = if trailing {
             (None, None)
         } else {
-            index.values(expr, ret, cleanup).unwrap_or_default()
+            let completed = || self.completion(index, expr);
+            index
+                .values((expr, ret), cleanup, completed)
+                .unwrap_or_default()
         };
         if cleanup {
             context.as_ref()?;
@@ -222,9 +229,8 @@ fn preserves_return(node: &Node) -> bool {
 
 pub(super) fn derive(
     function: &Function,
-    flow: &Flow<'_>,
-    dom: &Tree,
-    post: &Tree,
+    (flow, dom, post): (&Flow<'_>, &Tree, &Tree),
+    tables: &Tables<'_>,
 ) -> Vec<ResultEdge> {
     if flow.closure.is_some() {
         return vec![];
@@ -252,12 +258,16 @@ pub(super) fn derive(
         .filter(|exit| exit.kind == "exceptional")
         .filter_map(|exit| flow.vertex(&exit.id))
         .collect();
+    let unit_completions = tables
+        .pure_expressions()
+        .is_some_and(|p| p.unit_completions);
     let delivery = Delivery {
         flow,
         dom,
         post,
         exit,
         raises,
+        completions: unit_completions.then_some(tables),
     };
     let index = Index::new(function);
     returns
@@ -371,11 +381,15 @@ impl<'a> Index<'a> {
     // agrees with the operand's ordinary value: a finally suite could mutate that object.
     fn values(
         &self,
-        expr: &Node,
-        ret: &Node,
+        (expr, ret): (&Node, &Node),
         cleanup: bool,
+        completed: impl FnOnce() -> Option<Json>,
     ) -> Option<(Option<Json>, Option<String>)> {
-        let known = self.ordinary(expr)?.or_else(|| self.tuple(expr));
+        // A completion only fills in what the operand's own value leaves unknown.
+        let known = self
+            .ordinary(expr)?
+            .or_else(|| self.tuple(expr))
+            .or_else(completed);
         let Some((context, first)) = self
             .initial
             .filter(|(_, f)| f["return"] == ret.id && f["expression"] == expr.id)

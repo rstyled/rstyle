@@ -63,6 +63,11 @@ ordered_patterns = true
 tuple_patterns = true
 tuple_locals = true
 unit_tuple = true
+# The driver emits a source block's statements, then its tail if HIR has one (only a
+# lowering, whose nodes are synthetic, leaves one out). A block's vertex is reached by its
+# fall-through and by breaks labeled with it; a loop's by its breaks; a `while`'s also by
+# its guard's false exit. A unit block without tail, `break;` and a finished `while` give `()`.
+unit_completions = true
 record_locals = true
 named_constants = true
 modular_literals = true
