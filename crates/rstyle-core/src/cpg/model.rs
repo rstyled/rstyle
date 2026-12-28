@@ -645,6 +645,15 @@ pub struct Node {
     pub reason: Option<String>,
 }
 
+impl Node {
+    /// An absent adjustment list and an empty one both leave the expression unchanged.
+    pub(crate) fn has_adjustments(&self) -> bool {
+        self.adjustments
+            .as_ref()
+            .is_some_and(|steps| !steps.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {

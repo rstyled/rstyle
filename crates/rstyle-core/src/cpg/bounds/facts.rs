@@ -50,9 +50,7 @@ impl<'a> Facts<'_, 'a> {
     }
 
     pub fn adjusted_of(&self, node: &Node) -> bool {
-        node.adjustments
-            .as_ref()
-            .is_some_and(|adjustments| !adjustments.is_empty())
+        node.has_adjustments()
     }
 
     /// A primitive integer with an exact width the analysis models. An unbounded integer reads as

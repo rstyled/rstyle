@@ -99,7 +99,7 @@ impl Completion<'_> {
             site.kind,
             NodeKind::Block | NodeKind::Loop | NodeKind::While
         );
-        if depth > DEPTH || !construct || site.synthetic || adjusted(site) {
+        if depth > DEPTH || !construct || site.synthetic || site.has_adjustments() {
             return None;
         }
         let at = self.flow.vertex(&site.id)?;
@@ -202,7 +202,11 @@ impl Completion<'_> {
 
     /// The value an operand gives `site`: unchanged, so of the same type and unadjusted.
     fn operand(&self, (site, operand): (&Node, &Node), depth: usize) -> Option<Json> {
-        if operand.synthetic || adjusted(operand) || operand.ty.is_none() || operand.ty != site.ty {
+        if operand.synthetic
+            || operand.has_adjustments()
+            || operand.ty.is_none()
+            || operand.ty != site.ty
+        {
             return None;
         }
         let value = self
@@ -298,10 +302,6 @@ impl Completion<'_> {
             && ty.modifiers.is_empty();
         unit.then(|| json!({"kind": "tuple", "items": []}))
     }
-}
-
-fn adjusted(node: &Node) -> bool {
-    node.adjustments.as_ref().is_some_and(|a| !a.is_empty())
 }
 
 /// Whether an integer's decimal text is in the range of its type's fixed width.
