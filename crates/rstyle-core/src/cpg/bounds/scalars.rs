@@ -48,6 +48,8 @@ pub(super) enum Scalar {
     StringView(storage::View),
     RawPointer(Option<pointers::Address>, Option<String>),
     AddressWord(address_words::Word),
+    /// The number a thin raw pointer holds, for pure expressions only. It names no storage.
+    ExactAddress(i128),
     Sequence(Arc<[Scalar]>),
     Slice(storage::View),
     Map(Option<usize>),

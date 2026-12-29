@@ -53,6 +53,19 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return self.store_aggregate(pattern, init, depth);
         }
+        self.declare_single(node, (pattern, init), depth)
+    }
+
+    /// A declaration of one symbol: a thin pointer's exact address or a primitive value.
+    fn declare_single(
+        &mut self,
+        node: &Node,
+        (pattern, init): (&Node, &Node),
+        depth: usize,
+    ) -> Option<()> {
+        if self.address_declaration(node) {
+            return self.declare_address(pattern, init, depth);
+        }
         self.kind(node)?;
         if !pattern.children.is_empty() {
             return None;

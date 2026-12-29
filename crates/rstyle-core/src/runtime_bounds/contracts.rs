@@ -6,6 +6,7 @@
 //! The same files declare each operation's iteration and extent roles, so a frontend
 //! recognizes traversals by key instead of carrying its own method tables.
 mod accesses;
+mod addresses;
 mod allocation;
 mod argument_reads;
 mod call_roles;
@@ -24,6 +25,7 @@ mod scalar_rules;
 mod state;
 
 pub use accesses::{ElementAccesses, Lookup, Overflow, RequiredConstants};
+pub use addresses::AddressTransfer;
 pub use allocation::{Allocation, Storage};
 pub use argument_reads::ArgumentReads;
 pub(crate) use argument_reads::{ArgumentScalar, FunctionPointer, UnnamedType};
@@ -329,9 +331,18 @@ pub struct PureExpressions {
     /// Permitted direct projections from fully evaluated aggregates.
     #[serde(default)]
     pub projections: std::collections::BTreeSet<String>,
+    /// Exact numeric addresses through casts between unsigned integers and thin raw pointers.
+    pub address_transfer: Option<AddressTransfer>,
 }
 
 impl PureExpressions {
+    fn validate_addresses(&self) -> Result<(), String> {
+        match &self.address_transfer {
+            Some(transfer) => transfer.validate(self),
+            None => Ok(()),
+        }
+    }
+
     /// The accesses and the constants share the proof of what is reached with the outcomes.
     fn validate_accesses(&self, namespace: &str) -> Result<(), String> {
         let (accesses, constants) = (&self.element_accesses, &self.required_constants);
@@ -783,6 +794,7 @@ impl Contracts {
         }
         if let Some(profile) = pure {
             profile.validate_accesses(ns)?;
+            profile.validate_addresses()?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }

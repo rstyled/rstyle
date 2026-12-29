@@ -2,6 +2,7 @@
 //! Only publish the root. A statically reducible operand can still be skipped
 //! by short circuiting. Never infer that the skipped node executed.
 
+mod addresses;
 mod bytes;
 mod constructors;
 mod destructure;
@@ -150,8 +151,10 @@ impl Evaluator<'_, '_, '_> {
 
     fn cast_value(&self, node: &Node, kind: Kind, depth: usize) -> Option<Scalar> {
         let arg = self.facts.body.node(node.children.first()?).ok()?;
-        if self.facts.ty(arg)?.kind == TypeKind::Sum {
-            return self.tag_operand(node);
+        match self.facts.ty(arg)?.kind {
+            TypeKind::Sum => return self.tag_operand(node),
+            TypeKind::Pointer => return self.address_cast(node, kind, depth),
+            _ => {}
         }
         let from = self.kind(arg)?;
         match self.value(arg, depth) {
