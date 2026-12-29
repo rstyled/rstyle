@@ -161,6 +161,24 @@ pub(super) fn keep_documents(units: &[SealedUnit], directory: &Path) -> Result<u
     Ok(kept)
 }
 
+fn is_rename_collision(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::DirectoryNotEmpty
+            | std::io::ErrorKind::IsADirectory
+    )
+}
+
+// rstyle-allow(side_effect_density): IO boundary: attempts one atomic run publish rename
+fn try_publish_rename(staged: &Path, target: &Path) -> Result<bool, String> {
+    match std::fs::rename(staged, target) {
+        Ok(()) => Ok(true),
+        Err(error) if is_rename_collision(&error) => Ok(false),
+        Err(error) => Err(format!("Cannot publish the run: {error}")),
+    }
+}
+
 /// Two runs can finish within a second, so a taken name gets a counter.
 // rstyle-allow(side_effect_density): IO boundary: renames the finished run into place
 fn publish_run(staged: &Path, runs: &Runs, now: SystemTime) -> Result<PathBuf, String> {
@@ -170,12 +188,9 @@ fn publish_run(staged: &Path, runs: &Runs, now: SystemTime) -> Result<PathBuf, S
             0 => runs.parent.join(&name),
             _ => runs.parent.join(format!("{name}-{attempt}")),
         };
-        if target.exists() {
-            continue;
+        if try_publish_rename(staged, &target)? {
+            return Ok(target);
         }
-        return std::fs::rename(staged, &target)
-            .map(|()| target)
-            .map_err(|error| format!("Cannot publish the run: {error}"));
     }
     Err(format!(
         "{} already holds too many runs named {name}",
@@ -507,5 +522,18 @@ mod tests {
         );
         runs(dir.path(), "go", Some(1)).prune(&dir.path().join("none"));
         assert_eq!(names(dir.path()), [".staging-live"]);
+    }
+
+    #[test]
+    fn try_publish_rename_retries_on_non_empty_collision_and_errors_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join(".staging-a");
+        let existing = dir.path().join("20260101T000000Z-go");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("run.json"), "{}").unwrap();
+        assert!(!try_publish_rename(&staged, &existing).unwrap());
+        assert!(try_publish_rename(&staged, &dir.path().join("20260101T000000Z-go-1")).unwrap());
+        assert!(try_publish_rename(&staged, &dir.path().join("missing-src")).is_err());
     }
 }
