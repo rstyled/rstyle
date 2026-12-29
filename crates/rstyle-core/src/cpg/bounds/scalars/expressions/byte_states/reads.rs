@@ -46,13 +46,11 @@ impl<'a> Evaluator<'_, '_, 'a> {
             return None;
         }
         let result = self.facts.ty(call)?;
-        let Layout::Primitive(kind, width) = self.layout(result)? else {
+        let Layout::Primitive(kind, _) = self.layout(result)? else {
             return None;
         };
+        // Both operations preserve width. The source reader checks the final byte count.
         let bytes = self.bytes(operand, depth)?;
-        if bytes.len() != width {
-            return None;
-        }
         let word = self.word(&bytes);
         let status = if bytes.contains(&Byte::Uninit) {
             Validity::Invalid

@@ -63,7 +63,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        self.named_callee(callee, definition, call)?;
+        self.named_callee(callee, definition, call, inner)?;
         Some((definition.operation.as_deref()?, inner))
     }
 
@@ -74,13 +74,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     /// The callee names the same definition, with the function type of this call.
-    fn named_callee(&self, callee: &Node, definition: &Definition, call: &Node) -> Option<()> {
+    fn named_callee(
+        &self,
+        callee: &Node,
+        definition: &Definition,
+        call: &Node,
+        inner: &Type,
+    ) -> Option<()> {
         let reference = self.facts.reference(callee)?;
         let ty = self.facts.ty(callee)?;
-        let operands: Vec<_> = call.children[1..]
-            .iter()
-            .map(|id| self.facts.body.node(id).ok()?.ty.clone())
-            .collect::<Option<_>>()?;
+        let parameters = ty.parameters.as_deref()?;
+        let expected = std::iter::repeat_n(&inner.id, call.children.len() - 1);
         (callee.kind == NodeKind::Identifier
             && callee.children.is_empty()
             && callee.modifiers.is_empty()
@@ -94,7 +98,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             && ty.kind == TypeKind::Function
             && ty.definition.as_deref() == Some(definition.id.as_str())
             && ty.result == call.ty
-            && ty.parameters.as_deref() == Some(operands.as_slice()))
+            && parameters.iter().eq(expected))
         .then_some(())
     }
 }

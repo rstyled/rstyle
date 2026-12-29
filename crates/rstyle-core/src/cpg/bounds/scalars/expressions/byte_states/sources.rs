@@ -20,7 +20,9 @@ impl<'a> Evaluator<'_, '_, 'a> {
             (Layout::Address, NodeKind::Reference) => self.address_bytes(node, width)?,
             _ if self.facts.adjusted_of(node) => return None,
             (Layout::Primitive(kind, _), _) => self.primitive_bytes(node, (kind, width), depth),
-            (_, NodeKind::Array) => self.elements(node, ty, depth)?,
+            (Layout::Array(element, length), NodeKind::Array) => {
+                self.elements(node, element, length, depth)?
+            }
             (_, NodeKind::Call) => self.call_bytes(node, depth)?,
             (Layout::Array(..) | Layout::Wrapper(_), NodeKind::Identifier) => {
                 self.bytes(self.initializer(node)?, depth)?
@@ -43,16 +45,15 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 
     /// Listed elements in order, or a single repeated one.
-    fn elements(&self, node: &Node, ty: &'a Type, depth: usize) -> Option<Vec<Byte>> {
-        let Layout::Array(element, length) = self.layout(ty)? else {
-            return None;
-        };
+    /// The nonzero, bounded array width also bounds the number of elements.
+    fn elements(
+        &self,
+        node: &Node,
+        element: &Type,
+        length: u64,
+        depth: usize,
+    ) -> Option<Vec<Byte>> {
         if !self.plain(node) {
-            return None;
-        }
-        // A zero-sized element never supplies a byte. Bound iteration independently
-        // of the array's byte count even for a very large repeat of empty arrays.
-        if length > super::MAX_BYTES as u64 || self.width(element, depth)? == 0 {
             return None;
         }
         let count = u64::try_from(node.children.len()).ok()?;
