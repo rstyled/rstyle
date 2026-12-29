@@ -2,7 +2,14 @@
 //! variant of the same sum, not merely a different constructor reference.
 
 use super::{DefinitionKind, Evaluator, Node, NodeKind, Payload, TargetKind, TypeKind};
-use crate::cpg::model::{Type, Variant};
+use crate::cpg::model::{Type, TypeField, Variant};
+
+fn single_field(fields: &[TypeField]) -> Option<&TypeField> {
+    let [field] = fields else {
+        return None;
+    };
+    Some(field)
+}
 
 impl Evaluator<'_, '_, '_> {
     pub(super) fn payload_tags(&self, ty: &Type) -> Option<()> {
@@ -40,9 +47,7 @@ impl Evaluator<'_, '_, '_> {
     }
 
     fn payload_tag(&self, owner: &super::Definition, variant: &Variant) -> Option<u64> {
-        let [field] = variant.fields.as_deref()? else {
-            return None;
-        };
+        let field = single_field(variant.fields.as_deref()?)?;
         let id = variant.definition.as_deref()?;
         let member = self.facts.tables.definition(id).ok()?;
         self.sum_member(owner, member)?;
@@ -79,9 +84,7 @@ impl Evaluator<'_, '_, '_> {
         if actual == other || self.optional_fields(pattern)?.is_some() {
             return None;
         }
-        let [field] = self.payload_fields(subject, pattern, candidate)? else {
-            return None;
-        };
+        let field = single_field(self.payload_fields(subject, pattern, candidate)?)?;
         self.skipped_binding(pattern, &field.ty)?;
         Some(true)
     }

@@ -99,10 +99,8 @@ impl Evaluator<'_, '_, '_> {
         if from.signed || from.bits > self.facts.pointer_bits {
             return None;
         }
-        match self.value(operand, depth)? {
-            Scalar::Int(n) if n >= 0 => Some(n),
-            _ => None,
-        }
+        let value = self.value(operand, depth)?.into_integer()?;
+        (value >= 0).then_some(value)
     }
 
     /// A plain declaration of a thin pointer local.
