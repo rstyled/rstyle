@@ -210,10 +210,10 @@ fn a_static_call_of_an_array_type_is_no_wrapper_constructor() {
 fn a_list_of_elements_needs_an_array_layout() {
     let mut doc = graph(INIT);
     let array = |n: &Node| n.kind == NodeKind::Array;
-    assert_eq!(bytes_of(&doc, "pair", array).as_deref(), Some("1 2"));
-    let pair = function(&mut doc, "pair");
-    row(pair, "nodes", |n| n["kind"] == "array")["type"] = json!(WRAPPED);
-    assert_eq!(bytes_of(&doc, "pair", array), None);
+    assert_eq!(bytes_of(&doc, "flag", array).as_deref(), Some("1"));
+    let flag = function(&mut doc, "flag");
+    row(flag, "nodes", |n| n["kind"] == "array")["type"] = json!(WRAPPED);
+    assert_eq!(bytes_of(&doc, "flag", array), None);
 }
 
 #[test]
