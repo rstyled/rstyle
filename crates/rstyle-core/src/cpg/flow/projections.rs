@@ -64,12 +64,13 @@ impl<'f> Parts<'f> {
         let enabled = tables
             .projection_profile()
             .is_some_and(|profile| profile.disjoint.contains(&Projection::TupleField));
-        if !enabled || !function.nodes.iter().any(|node| sole_capture(node).is_some()) {
+        let mut captures = function.nodes.iter().filter_map(sole_capture).peekable();
+        if !enabled || captures.peek().is_none() {
             return Self::default();
         }
         let steps = Steps::new(function, tables);
         let mut parts = Self::default();
-        for (node, capture) in function.nodes.iter().filter_map(sole_capture) {
+        for (node, capture) in captures {
             let Some(path) = steps.capture(capture) else {
                 continue;
             };
