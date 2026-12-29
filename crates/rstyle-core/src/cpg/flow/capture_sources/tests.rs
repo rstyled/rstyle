@@ -672,3 +672,35 @@ fn shared_tuple_types_are_classified_once_per_remaining_depth() {
     assert!(!env.classify(&last, depth - 1, &mut memo).structural);
     assert_eq!(memo.len(), usize::from(depth) * 2 + 1);
 }
+
+#[test]
+fn uncertain_routes_withhold_otherwise_supported_sources() {
+    let mut case = copied_item();
+    let mut coroutine = typed("g", "closure", "type:closure", &[]);
+    coroutine["modifiers"] = json!(["coroutine"]);
+    case.beside.push(coroutine);
+    assert!(case.sources().is_empty());
+    let kinds = [
+        "unsupported",
+        "extension",
+        "propagate",
+        "yield",
+        "break",
+        "continue",
+    ];
+    for kind in kinds {
+        case.beside = vec![typed("g", kind, U8, &[])];
+        assert!(case.sources().is_empty());
+    }
+}
+
+#[test]
+fn repeat_scans_are_bounded_by_the_total_number_of_slots() {
+    let mut function = copied_item().function();
+    let captures = function.nodes[3].captures.as_mut().unwrap();
+    let capture = captures[0].clone();
+    captures.resize(128, capture.clone());
+    assert!(super::eligible(&function));
+    function.nodes[3].captures.as_mut().unwrap().push(capture);
+    assert!(!super::eligible(&function));
+}

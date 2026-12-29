@@ -187,6 +187,36 @@ impl<'a> Chain<'a> {
     }
 }
 
+/// In-place coroutine traversal can end a route that really continues past construction.
+/// An opaque exit, a caught residual or a jump with an ambiguous label can also hide a
+/// reaching definition. Do not use partial paths to characterize stored values.
+fn uncertain(node: &Node) -> bool {
+    match node.kind {
+        NodeKind::Closure => node.modifiers.iter().any(|m| m == "coroutine"),
+        NodeKind::Unsupported
+        | NodeKind::Extension
+        | NodeKind::Propagate
+        | NodeKind::Yield
+        | NodeKind::Break
+        | NodeKind::Continue => true,
+        _ => false,
+    }
+}
+
+/// Limit the number of per-root scans, including across nested closure flows.
+fn eligible(function: &Function) -> bool {
+    const MAX_SLOTS: usize = 128;
+    let mut remaining = MAX_SLOTS;
+    for node in &function.nodes {
+        let slots = node.captures.as_ref().map_or(0, Vec::len);
+        if slots > remaining || uncertain(node) {
+            return false;
+        }
+        remaining -= slots;
+    }
+    true
+}
+
 /// Each closure made in this flow whose environment the graph proves, by its node.
 pub(super) fn derive(
     (coverage, tables): (&Coverage, &Tables<'_>),
@@ -205,6 +235,9 @@ pub(super) fn derive(
     let (Some(profile), Some(reaching)) = (profile, reaching) else {
         return BTreeMap::new();
     };
+    if !eligible(function) {
+        return BTreeMap::new();
+    }
     if made.peek().is_none() || complete_accesses(coverage, function).is_err() {
         return BTreeMap::new();
     }
