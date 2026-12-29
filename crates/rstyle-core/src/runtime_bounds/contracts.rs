@@ -112,6 +112,7 @@ struct File {
     resources: Option<ResourceProfile>,
     storage: Option<crate::cpg::storage::Profile>,
     targets: Option<crate::cpg::targets::Profile>,
+    projected_flow: Option<crate::cpg::flow::ProjectionProfile>,
     #[serde(default)]
     contract: Vec<Entry>,
     #[serde(default)]
@@ -559,6 +560,7 @@ pub(crate) struct Profiles<'a> {
     pub resources: Option<&'a ResourceProfile>,
     pub storage: Option<&'a crate::cpg::storage::Profile>,
     pub targets: Option<&'a crate::cpg::targets::Profile>,
+    pub projected_flow: Option<&'a crate::cpg::flow::ProjectionProfile>,
 }
 
 /// Contracts by namespaced operation key.
@@ -571,6 +573,7 @@ pub struct Contracts {
     resources: BTreeMap<String, ResourceProfile>,
     storage: BTreeMap<String, crate::cpg::storage::Profile>,
     targets: BTreeMap<String, crate::cpg::targets::Profile>,
+    projected_flow: BTreeMap<String, crate::cpg::flow::ProjectionProfile>,
     stages: BTreeMap<String, Iteration<StageEffect>>,
     consumers: BTreeMap<String, Iteration<ConsumerEffect>>,
     extents: BTreeMap<String, Extent>,
@@ -651,6 +654,13 @@ impl Contracts {
         self.targets.get(namespace)
     }
 
+    pub(crate) fn projected_flow(
+        &self,
+        namespace: &str,
+    ) -> Option<&crate::cpg::flow::ProjectionProfile> {
+        self.projected_flow.get(namespace)
+    }
+
     /// Select the same optional analyses for computation and cache invalidation.
     pub(crate) fn profiles(
         &self,
@@ -676,6 +686,9 @@ impl Contracts {
                 .filter(|p| p.producer.accepts(producer)),
             targets: self
                 .targets(language)
+                .filter(|p| p.producer.accepts(producer)),
+            projected_flow: self
+                .projected_flow(language)
                 .filter(|p| p.producer.accepts(producer)),
         }
     }
@@ -727,6 +740,14 @@ impl Contracts {
         let ns = file.namespace.as_str();
         declare_profile(&mut self.scalar, (ns, "scalar"), file.scalar.as_ref())?;
         declare_profile(&mut self.flow, (ns, "flow"), file.flow.as_ref())?;
+        self.extend_places(file)
+    }
+
+    /// What a producer says of storage: what changes it, and which of its parts are apart.
+    fn extend_places(&mut self, file: &File) -> Result<(), String> {
+        let ns = file.namespace.as_str();
+        let projected = file.projected_flow.as_ref();
+        declare_profile(&mut self.projected_flow, (ns, "projected_flow"), projected)?;
         declare_profile(&mut self.storage, (ns, "storage"), file.storage.as_ref())
     }
 

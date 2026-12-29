@@ -24,6 +24,8 @@ mod channels;
 pub(crate) use channels::attach as attach_channels;
 mod evaluation_order;
 pub(crate) use evaluation_order::attach as attach_evaluation_order;
+mod projections;
+pub use projections::Profile as ProjectionProfile;
 mod call_frames;
 pub(crate) use call_frames::attach as attach_call_frames;
 mod iterator_calls;
@@ -1237,16 +1239,19 @@ fn tree_map(flow: &Flow<'_>, tree: &Tree) -> BTreeMap<String, String> {
 }
 
 /// Each read with each write it can see; one of a symbol something else can change too is
-/// approximate.
+/// approximate. A closure's change confined to one scalar item of a tuple binding that a read
+/// provably doesn't see gives that read no edge.
 fn data_edges(
     function: &Function,
     flow: &Flow<'_>,
     unshown: &BTreeSet<&str>,
     tables: &Tables<'_>,
 ) -> Vec<DataEdge> {
+    let parts = projections::Parts::of(function, tables);
     Reaching::of(function, flow, tables)
         .data_dependence()
         .into_iter()
+        .filter(|&(source, target, symbol)| !parts.apart(flow.id(source), flow.id(target), symbol))
         .map(|(source, target, symbol)| DataEdge {
             source: flow.id(source).to_owned(),
             target: flow.id(target).to_owned(),

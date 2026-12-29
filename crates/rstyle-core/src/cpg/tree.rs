@@ -25,6 +25,7 @@ pub struct Tables<'a> {
     pure_expressions: Option<&'a PureExpressions>,
     storage_profile: Option<&'a super::storage::Profile>,
     targets_profile: Option<&'a super::targets::Profile>,
+    projection_profile: Option<&'a super::flow::ProjectionProfile>,
     extensions: Option<&'a serde_json::Map<String, serde_json::Value>>,
     functions: BTreeMap<&'a str, Option<&'a Function>>,
 }
@@ -54,6 +55,7 @@ impl<'a> Tables<'a> {
                 resources: contracts.resources(&unit.language.name),
                 storage: contracts.storage(&unit.language.name),
                 targets: contracts.targets(&unit.language.name),
+                projected_flow: contracts.projected_flow(&unit.language.name),
             },
         )
     }
@@ -89,6 +91,7 @@ impl<'a> Tables<'a> {
             pure_expressions: profiles.pure_expressions,
             storage_profile: profiles.storage,
             targets_profile: profiles.targets,
+            projection_profile: profiles.projected_flow,
             extensions: unit.extensions.as_ref(),
             functions,
         })
@@ -121,6 +124,11 @@ impl<'a> Tables<'a> {
 
     pub(crate) fn targets_profile(&self) -> Option<&'a super::targets::Profile> {
         self.targets_profile
+    }
+
+    /// Which projections the producer records as disjoint parts of their base, if any.
+    pub(crate) fn projection_profile(&self) -> Option<&'a super::flow::ProjectionProfile> {
+        self.projection_profile
     }
 
     /// Only an unambiguous declaration fact can supply a constant at its uses.
