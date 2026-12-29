@@ -189,12 +189,15 @@ impl<'a> Chain<'a> {
 
 /// In-place coroutine traversal can end a route that really continues past construction.
 /// An opaque exit, a caught residual or a jump with an ambiguous label can also hide a
-/// reaching definition. Do not use partial paths to characterize stored values.
+/// reaching definition. An or-pattern may bind the same symbol at alternative sites,
+/// which sequential traversal treats as successive writes to that symbol.
+/// Do not use partial paths to characterize stored values.
 fn uncertain(node: &Node) -> bool {
     match node.kind {
         NodeKind::Closure => node.modifiers.iter().any(|m| m == "coroutine"),
         NodeKind::Unsupported
         | NodeKind::Extension
+        | NodeKind::PatternOr
         | NodeKind::Propagate
         | NodeKind::Yield
         | NodeKind::Break

@@ -683,6 +683,7 @@ fn uncertain_routes_withhold_otherwise_supported_sources() {
     let kinds = [
         "unsupported",
         "extension",
+        "pattern_or",
         "propagate",
         "yield",
         "break",
