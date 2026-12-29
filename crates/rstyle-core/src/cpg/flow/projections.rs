@@ -35,6 +35,9 @@ use std::collections::{BTreeSet, HashMap};
 pub struct Profile {
     pub producer: ProducerContract,
     pub disjoint: BTreeSet<Projection>,
+    /// What a closure's environment stores of each capture, where the producer says.
+    #[serde(default)]
+    pub captures: Option<super::capture_sources::Profile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -285,7 +288,7 @@ impl<'t, 'f> Steps<'t, 'f> {
 }
 
 /// A reference that only resolves a name to the binding: no call, dispatch or selection.
-fn resolves_to(reference: &Ref, symbol: &str) -> bool {
+pub(super) fn resolves_to(reference: &Ref, symbol: &str) -> bool {
     let Ref {
         node: _,
         status,

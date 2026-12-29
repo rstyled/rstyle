@@ -47,6 +47,18 @@ parameters = { extension = "rust:compiler-identity", kinds = "/generics/own" }
 producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 disjoint = ["tuple_field"]
 
+# A closure type's environment is the tuple of what its captures store, in the order the
+# captures are listed: a by-value capture stores the place's own type, a borrow a reference
+# of that mode to it (`unique` and `use` captures are not described). Primitive scalars,
+# `()`, shared references and `Copy` types are copied, and so are tuples and arrays of them;
+# a type with drop glue, a `Box` and an aggregate holding either are never `Copy`.
+[projected_flow.captures]
+by_value = ["value"]
+borrows = { shared = "shared", exclusive = "exclusive" }
+aggregates = true
+copied = { kinds = ["integer", "float", "bool", "char", "unit"], modifiers = ["rust:copy"], references = ["shared"] }
+moved = { modifiers = ["rust:needs-drop"], pointers = ["owned"] }
+
 # A typed expression block yields its tail. Primitive operators have no
 # dispatch reference. Literal values have already been decoded by rustc.
 [pure_expressions]

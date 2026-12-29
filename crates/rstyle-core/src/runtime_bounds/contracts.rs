@@ -776,6 +776,9 @@ impl Contracts {
     fn extend_places(&mut self, file: &File) -> Result<(), String> {
         let ns = file.namespace.as_str();
         let projected = file.projected_flow.as_ref();
+        if let Some(captures) = projected.and_then(|profile| profile.captures.as_ref()) {
+            captures.validate()?;
+        }
         declare_profile(&mut self.projected_flow, (ns, "projected_flow"), projected)?;
         declare_profile(&mut self.storage, (ns, "storage"), file.storage.as_ref())
     }

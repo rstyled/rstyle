@@ -26,6 +26,8 @@ mod evaluation_order;
 pub(crate) use evaluation_order::attach as attach_evaluation_order;
 mod projections;
 pub use projections::Profile as ProjectionProfile;
+mod capture_sources;
+pub use capture_sources::{CaptureSource, SlotUse, Step as SlotStep, Storage as SlotStorage};
 mod call_frames;
 pub(crate) use call_frames::attach as attach_call_frames;
 mod iterator_calls;
@@ -887,6 +889,11 @@ pub struct Derived {
     /// Address-taking and closure sites with a known loop binding lifetime.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub iteration_storage: Vec<iteration_storage::IterationStorage>,
+    /// Closures made in this flow whose environment the producer's contract and the graph
+    /// prove, by node: what each slot holds, the definitions a stored value comes from, and the
+    /// reads of it in the closure's body. Data edges and every other field are as without it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capture_sources: BTreeMap<String, Vec<CaptureSource>>,
     pub standing: Standing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
@@ -1101,6 +1108,12 @@ pub mod syntax_gap_text {
 /// be said to be unused.
 pub fn with_accesses<'f>(coverage: &Coverage, function: &'f Function) -> Result<Flow<'f>, String> {
     let flow = declared_flow(coverage, function)?;
+    complete_accesses(coverage, function)?;
+    Ok(flow)
+}
+
+/// Why a function's syntax, accesses, aliasing or call resolution are not all known, if not.
+fn complete_accesses(coverage: &Coverage, function: &Function) -> Result<(), String> {
     let (_, capabilities) = entries(coverage, function);
     if let Some(gap) = syntax_gap(coverage, function) {
         return Err(gap.into());
@@ -1115,7 +1128,7 @@ pub fn with_accesses<'f>(coverage: &Coverage, function: &'f Function) -> Result<
     if !usable(declared(capabilities, "resolution")) {
         return Err("The frontend does not say what this function's calls resolve to".into());
     }
-    Ok(flow)
+    Ok(())
 }
 
 /// Everything derived of a function under this coverage. Unknown where the frontend emits
@@ -1153,8 +1166,11 @@ fn derived_of(
     let aliased = changed_elsewhere(function, flow);
     let late = written_late(function, flow);
     let unshown: BTreeSet<&str> = aliased.union(&late).copied().collect();
-    let data =
-        accesses_recorded(coverage, function).then(|| data_edges(function, flow, &unshown, tables));
+    let reaching =
+        accesses_recorded(coverage, function).then(|| Reaching::of(function, flow, tables));
+    let data = reaching
+        .as_ref()
+        .map(|reaching| data_edges((function, flow), reaching, &unshown, tables));
 
     let (control, too_large) = control_edges(flow, &post);
     let read = (data.is_some(), capabilities, tables.wording());
@@ -1183,6 +1199,11 @@ fn derived_of(
         iteration_phases,
         loops: loops(flow),
         permanent_blocks: permanent_blocks(tables, function, flow),
+        capture_sources: capture_sources::derive(
+            (coverage, tables),
+            (function, flow),
+            (reaching.as_ref(), &unshown),
+        ),
         ..Derived::default()
     }
 }
@@ -1248,13 +1269,13 @@ fn tree_map(flow: &Flow<'_>, tree: &Tree) -> BTreeMap<String, String> {
 /// approximate. A closure's change confined to one scalar item of a tuple binding that a read
 /// provably doesn't see gives that read no edge.
 fn data_edges(
-    function: &Function,
-    flow: &Flow<'_>,
+    (function, flow): (&Function, &Flow<'_>),
+    reaching: &Reaching<'_>,
     unshown: &BTreeSet<&str>,
     tables: &Tables<'_>,
 ) -> Vec<DataEdge> {
     let parts = projections::Parts::of(function, tables);
-    Reaching::of(function, flow, tables)
+    reaching
         .data_dependence()
         .into_iter()
         .filter(|&(source, target, symbol)| !parts.apart(flow.id(source), flow.id(target), symbol))
