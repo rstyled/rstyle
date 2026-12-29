@@ -1,4 +1,4 @@
-use super::super::{ExactValue, PureExpressions, result};
+use super::super::{Evaluator, ExactValue, PureExpressions, Scalar, result};
 use crate::cpg::bounds::scalars::test_support::with_facts;
 use crate::cpg::model::Document;
 use serde_json::{Value, json};
@@ -241,4 +241,90 @@ fn a_pointer_is_never_a_result() {
     nodes.remove(1);
     nodes[0] = node("top.block", "block", "ptr", &["in"]);
     check(document(64, nodes), None);
+}
+
+#[test]
+fn a_pointer_sized_destination_must_have_the_target_width() {
+    let to_word = |bits: u32| {
+        let mut doc = document(64, direct(258, "short", "ptr", "word"));
+        doc["unit"]["types"][0]["bits"] = json!(bits);
+        doc
+    };
+    check(to_word(64), Some("258"));
+    // The kind takes the target's width, but the type's own width disagrees.
+    check(to_word(32), None);
+}
+
+#[test]
+fn only_a_plain_cast_or_a_local_is_followed_to_an_address() {
+    check(document(64, direct(258, "word", "ptr", "byte")), Some("2"));
+    // `{ n as ptr } as byte`: a block that yields the pointer is not followed.
+    let mut nodes = direct(258, "word", "ptr", "byte");
+    nodes[1]["children"] = json!(["inner"]);
+    nodes.push(node("inner", "block", "ptr", &["in"]));
+    check(document(64, nodes), None);
+    // A cast that resolves to a declared conversion is not a plain cast.
+    let mut converted = document(64, direct(258, "word", "ptr", "byte"));
+    converted["unit"]["functions"][1]["refs"] = json!([{"node":"in","status":"resolved",
+        "target":{"kind":"definition","id":"def:larger"}}]);
+    check(converted, None);
+}
+
+#[test]
+fn a_known_non_integer_source_is_not_an_address() {
+    let mut roles = roles();
+    roles.types.insert("example:flag".into());
+    let flagged = |nodes: Vec<Value>| {
+        let mut doc = document(64, nodes);
+        doc["unit"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"flag","kind":"bool","spelling":"flag","key":"example:flag"}));
+        doc
+    };
+    let word = flagged(direct(1, "word", "ptr", "byte"));
+    assert_eq!(evaluate(word, &roles).as_deref(), Some("1"));
+    // `true as ptr as byte`: the source has a known value, but no address.
+    let mut nodes = direct(1, "word", "ptr", "byte");
+    nodes[3] = node("n", "literal", "flag", &[]);
+    nodes[3]["value"] = json!({"kind":"bool","value":"true"});
+    assert_eq!(evaluate(flagged(nodes), &roles), None);
+}
+
+#[test]
+fn a_destructuring_declaration_binds_no_address() {
+    let mut doc = staged(258, "byte", false);
+    let nodes = doc["unit"]["functions"][1]["nodes"].as_array_mut().unwrap();
+    nodes[2]["children"] = json!(["inner"]);
+    let mut inner = node("inner", "pattern_binding", "ptr", &[]);
+    inner["binding_mode"] = json!("value");
+    nodes.push(inner);
+    check(doc, None);
+}
+
+/// The address of the staged read after its local is bound to `binding`.
+fn read_address(binding: Scalar) -> Option<i128> {
+    let parsed: Document = serde_json::from_value(staged(258, "byte", false)).unwrap();
+    let roles = roles();
+    let mut found = None;
+    with_facts(&parsed, "top", |facts| {
+        let mut eval = Evaluator {
+            facts,
+            profile: &roles,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        eval.locals.insert("pat".into(), binding);
+        found = eval.address(facts.body.node("read").unwrap(), 8);
+    });
+    found
+}
+
+#[test]
+fn a_pointer_read_has_an_address_only_from_an_address_binding() {
+    assert_eq!(read_address(Scalar::ExactAddress(258)), Some(258));
+    // Declarations never bind a number to a pointer local; such a binding is still no address.
+    for other in [Scalar::Int(258), Scalar::Bool(true)] {
+        assert_eq!(read_address(other), None);
+    }
 }

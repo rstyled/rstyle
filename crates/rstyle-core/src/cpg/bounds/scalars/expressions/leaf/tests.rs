@@ -100,14 +100,19 @@ fn explicit_return() -> Value {
 }
 
 fn check(doc: Value, enabled: bool, expected: Option<i32>) {
+    let roles = enabled.then(|| LeafCalls {
+        modifiers: Default::default(),
+        bottom_coercion: "bottom".into(),
+    });
+    check_roles(doc, roles, expected);
+}
+
+fn check_roles(doc: Value, roles: Option<LeafCalls>, expected: Option<i32>) {
     let parsed: Document = serde_json::from_value(doc).unwrap();
     let mut profile = profile();
     profile.local_bindings = true;
     profile.operators.insert("sub".into());
-    profile.leaf_calls = enabled.then(|| LeafCalls {
-        modifiers: Default::default(),
-        bottom_coercion: "bottom".into(),
-    });
+    profile.leaf_calls = roles;
     with_facts(&parsed, "top", |facts| {
         let want = expected.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
         assert_eq!(result(facts, &profile), want);
@@ -246,5 +251,53 @@ fn a_returned_operand_must_be_eager_and_within_the_tree_depth_limit() {
         let mut short = super::OperandOrder::default();
         assert!(!eval.operand_order(root, &mut short, 2));
         assert!(short.order.is_empty());
+    });
+}
+
+#[test]
+fn every_callee_modifier_must_be_listed_and_declared() {
+    let modified = |tags: Value| {
+        let mut doc = call();
+        doc["unit"]["definitions"][1]["callable"]["modifiers"] = tags.clone();
+        doc["unit"]["functions"][0]["signature"]["modifiers"] = tags;
+        doc
+    };
+    let listed = |tags: &[&str]| {
+        Some(LeafCalls {
+            modifiers: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            bottom_coercion: "bottom".into(),
+        })
+    };
+    check_roles(modified(json!(["inline"])), listed(&["inline"]), Some(3));
+    check_roles(modified(json!(["inline"])), listed(&[]), None);
+    check_roles(
+        modified(json!(["inline", "other"])),
+        listed(&["inline"]),
+        None,
+    );
+    // The body's modifiers must also be the declared ones.
+    let mut doc = modified(json!(["inline"]));
+    doc["unit"]["definitions"][1]["callable"]["modifiers"] = json!([]);
+    check_roles(doc, listed(&["inline"]), None);
+}
+
+#[test]
+fn a_node_outside_the_frame_has_no_operand_order() {
+    let parsed: Document = serde_json::from_value(call()).unwrap();
+    let caller = &parsed.unit.as_ref().unwrap().functions.as_ref().unwrap()[1];
+    let roles = profile();
+    with_facts(&parsed, "larger", |facts| {
+        let eval = super::Evaluator {
+            facts,
+            profile: &roles,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        // The caller's block names a call that the callee's body does not contain.
+        let outer = caller.nodes.iter().find(|n| n.id == "top.block").unwrap();
+        assert_eq!(outer.children, ["sum"]);
+        let mut order = super::OperandOrder::default();
+        assert!(!eval.operand_order(outer, &mut order, 3));
+        assert!(order.order.is_empty());
     });
 }
