@@ -360,6 +360,17 @@ borrow = "&"
 modifiers = ["const"]
 overflow = "checked"
 
+# `[x; n]` evaluates `x` n times when it's a `const` block or a path to a constant item, so not
+# at all when n is 0. Any other operand, a call or a constant parameter among them, is evaluated
+# once. rustc fixes n in the array's type; the driver gives each path its resolved declaration
+# and that declaration's kind.
+[pure_expressions.repeat_demand]
+repeat = "expr_repeat"
+blocks = ["const"]
+identity = "rust:compiler-identity"
+declaration_kind = "def_kind"
+items = ["Const", "AssocConst"]
+
 [pure_expressions.constructors]
 identity = "rust:compiler-identity"
 nominal = "enum"

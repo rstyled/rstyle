@@ -37,8 +37,10 @@ pub(crate) use selects::attach as attach_select_cases;
 mod iteration_storage;
 mod map_updates;
 mod range_items;
+mod repeat_demand;
 mod type_switch;
 pub(crate) use range_items::attach as attach_range_items;
+pub(crate) use repeat_demand::attach as attach_repeat_demands;
 pub(crate) use type_switch::attach as attach_type_switches;
 
 use super::model::{
@@ -869,6 +871,10 @@ pub struct Derived {
     /// Types and finite items offered by range iteration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub range_items: BTreeMap<String, range_items::RangeItems>,
+    /// Constant operands of repeats, by operand: how many times each evaluation of the repeat
+    /// evaluates one. Any other operand is evaluated once, and has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repeat_demands: BTreeMap<String, repeat_demand::Demand>,
     /// Reachable operations with no successor because execution permanently blocks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub permanent_blocks: BTreeMap<String, String>,

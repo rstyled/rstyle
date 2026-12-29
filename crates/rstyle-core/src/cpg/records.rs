@@ -526,6 +526,7 @@ fn flow_of(
         let mut derived = super::flow::derive(&document.coverage, function, tables);
         super::flow::attach_type_switches(tables, function, &mut derived);
         super::flow::attach_range_items(tables, function, &mut derived);
+        super::flow::attach_repeat_demands(tables, function, &mut derived);
         super::flow::attach_iterator_calls(tables, function, &mut derived);
         super::flow::attach_call_frames(tables, function, &mut derived);
         super::flow::attach_output(tables, function, &mut derived);

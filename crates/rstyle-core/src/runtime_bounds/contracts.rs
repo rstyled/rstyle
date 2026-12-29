@@ -21,6 +21,7 @@ mod local_initialization;
 mod loops;
 mod outcomes;
 mod ranges;
+mod repeats;
 mod representations;
 mod scalar_rules;
 mod state;
@@ -48,6 +49,7 @@ pub use iteration::{
 pub use loops::{Guard, LoopForm, OperatorRole};
 pub use outcomes::{Cause, IntegerOutcomes};
 pub use ranges::{RangeForm, Traversal};
+pub use repeats::RepeatDemand;
 pub use representations::{BitDomain, Reinterpretation};
 
 use super::Bound;
@@ -337,6 +339,8 @@ pub struct PureExpressions {
     pub address_transfer: Option<AddressTransfer>,
     /// Byte-level states of fixed-layout values read back as primitives.
     pub byte_states: Option<ByteStates>,
+    /// How many times a repeat evaluates an operand that is a constant.
+    pub repeat_demand: Option<RepeatDemand>,
 }
 
 impl PureExpressions {
@@ -346,6 +350,13 @@ impl PureExpressions {
         }
         match &self.address_transfer {
             Some(transfer) => transfer.validate(self),
+            None => Ok(()),
+        }
+    }
+
+    fn validate_repeats(&self) -> Result<(), String> {
+        match &self.repeat_demand {
+            Some(demand) => demand.validate(self),
             None => Ok(()),
         }
     }
@@ -802,6 +813,7 @@ impl Contracts {
         if let Some(profile) = pure {
             profile.validate_accesses(ns)?;
             profile.validate_addresses()?;
+            profile.validate_repeats()?;
         }
         declare_profile(&mut self.pure_expressions, role, pure)
     }
