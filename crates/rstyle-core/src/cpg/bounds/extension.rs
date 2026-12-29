@@ -1,7 +1,9 @@
 //! Nodes of a language's own registered extensions, lowered by the role library contract data
 //! gives each one, so core needs no table of any language's syntax.
 
-use super::super::model::{AccessMode, Node, NodeKind, Ref, RefStatus, Spread, TargetKind};
+use super::super::model::{
+    AccessMode, Dispatch, Node, NodeKind, Ref, RefStatus, Spread, TargetKind,
+};
 use super::super::tree::{Argument, passes_alone, spread_of};
 use super::Collector;
 use super::frame::is_pattern;
@@ -80,8 +82,24 @@ impl<'a> Collector<'_, '_, 'a> {
         if unpacked && !alone {
             return Ok(true);
         }
-        let handed = written.id == node.id && self.drains(reference, &arguments[at], (role, alone));
+        let made = self.makes_its_receiver(call, reference);
+        let handed =
+            written.id == node.id && self.drains(reference, &arguments[at], (role, alone, made));
         Ok((unpacked || handed) && !self.written_beside(node, &arguments, at)?)
+    }
+
+    /// Whether a call makes the receiver of what it runs itself, as a class's call binds the
+    /// `self` or `cls` of its `__init__` or `__new__`, so what it's handed first binds the
+    /// parameter after that.
+    fn makes_its_receiver(&self, call: &'a Node, reference: &Ref) -> bool {
+        let method = matches!(
+            reference.dispatch,
+            Some(Dispatch::Method | Dispatch::Dynamic)
+        );
+        let callee = (!method).then(|| self.facts.body.child(call, 0).ok());
+        callee
+            .flatten()
+            .is_some_and(|callee| self.facts.type_call(call, callee).is_some())
     }
 
     /// The call a lazy node is written as an argument of, and that argument: the node, or what
@@ -102,16 +120,16 @@ impl<'a> Collector<'_, '_, 'a> {
     }
 
     /// Whether the operation a call runs drains the lazy node it's handed as `argument`: its first
-    /// positional one, to an operation `consumed_by` names, unless `compared_by` names it too and
-    /// the call passes other values by position, which it compares the node with instead, and can
-    /// return it unrun.
+    /// positional one, after any receiver the call `made`, to an operation `consumed_by` names,
+    /// unless `compared_by` names it too and the call passes other values by position, which it
+    /// compares the node with instead, and can return it unrun.
     fn drains(
         &self,
         reference: &Ref,
         argument: &Argument<'_>,
-        (role, alone): (&Extension, bool),
+        (role, alone, made): (&Extension, bool, bool),
     ) -> bool {
-        let first = argument.position == Some(0) && argument.parameter.is_none();
+        let first = argument.position == Some(usize::from(made)) && argument.parameter.is_none();
         let operation = (reference.status == RefStatus::Resolved)
             .then(|| self.facts.declared(reference))
             .flatten()
