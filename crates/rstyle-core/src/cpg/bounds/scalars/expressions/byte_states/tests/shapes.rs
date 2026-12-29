@@ -207,6 +207,31 @@ fn a_static_call_of_an_array_type_is_no_wrapper_constructor() {
 }
 
 #[test]
+fn constructors_need_their_instantiated_parameter_list() {
+    let source = graph(INIT);
+    assert_eq!(observe(&source, "kept").root, integer(7));
+    assert_eq!(observe(&source, "zero").root, integer(0));
+    for (name, definition, parameters) in [
+        ("kept", super::NEW, Value::Null),
+        ("kept", super::NEW, json!([])),
+        ("kept", super::NEW, json!(["type:u32"])),
+        ("zero", super::ZEROED, Value::Null),
+        ("zero", super::ZEROED, json!(["type:u8"])),
+    ] {
+        let mut doc = source.clone();
+        let types = doc["unit"]["types"].as_array_mut().unwrap();
+        let ty = types
+            .iter_mut()
+            .find(|t| t["definition"] == definition)
+            .unwrap();
+        ty["parameters"] = parameters;
+        let result = observe(&doc, name);
+        assert!(result.entries.is_empty(), "{name} {definition}");
+        assert_eq!(result.root, None);
+    }
+}
+
+#[test]
 fn a_list_of_elements_needs_an_array_layout() {
     let mut doc = graph(INIT);
     let array = |n: &Node| n.kind == NodeKind::Array;
