@@ -79,7 +79,7 @@ stands whatever else is unclear, and what can't be seen can't be rated away. The
 | Reason | Meaning |
 | --- | --- |
 | `pdg_change`, on a `text only` or `unknown` function | Its text changed and the compared facts don't say how |
-| `unresolved_calls` | A changed or new function makes a call whose target can't be known more often than the base did, so call rules can't speak for what it newly calls. A call it already made, or stops making, hides nothing new |
+| `unresolved_calls` | A changed or new function makes an unclassified call whose target can't be known (such as a function pointer, workspace interface, or unlisted library interface) more often than the base did, so call rules can't speak for what it newly calls. A dynamic call to a library interface classified by an effect contract or `[side_effects.paths]` is known; a call it already made, or stops making, hides nothing new |
 | `unclassified_call` | It newly calls a library function that nothing says the effect of |
 | `analysis_unavailable` | A file changed outside any function, or a function a macro or a build writes changed |
 

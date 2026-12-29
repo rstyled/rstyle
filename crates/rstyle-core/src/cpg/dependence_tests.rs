@@ -264,3 +264,94 @@ fn graph_inputs_must_be_present() {
         "Symbol top.a has no type"
     );
 }
+
+fn switch_case_nodes(op: &str, end: usize) -> Value {
+    let s = |start: usize, stop: usize| json!({"file": "f0", "start": start, "end": stop});
+    let p = || json!({"origin": "source"});
+    json!([
+        {"id": "n_body", "kind": "block", "original_kind": "BlockStmt", "type": "t_unit", "span": s(18, end), "children": ["n_match"], "provenance": p()},
+        {"id": "n_match", "kind": "match", "original_kind": "SwitchStmt", "type": "t_unit", "span": s(20, end - 2), "children": ["n_arm"], "provenance": p()},
+        {"id": "n_arm", "kind": "match_arm", "original_kind": "CaseClause", "type": "t_unit", "span": s(30, end - 4), "children": ["n_pat", "n_arm_body"], "provenance": p()},
+        {"id": "n_pat", "kind": "pattern_literal", "original_kind": "CaseClause.value", "type": "t_bool", "span": s(35, 45), "children": ["n_cmp"], "provenance": p()},
+        {"id": "n_cmp", "kind": "operator", "original_kind": "BinaryExpr", "type": "t_bool", "operator": op, "span": s(35, 45), "children": ["n_x", "n_mode"], "provenance": p()},
+        {"id": "n_x", "kind": "identifier", "original_kind": "Ident", "type": "t_int", "span": s(35, 36), "children": [], "provenance": p()},
+        {"id": "n_mode", "kind": "identifier", "original_kind": "Ident", "type": "t_int", "span": s(40, 44), "children": [], "provenance": p()},
+        {"id": "n_arm_body", "kind": "block", "original_kind": "BlockStmt", "type": "t_unit", "span": s(46, end - 4), "children": [], "provenance": p()}
+    ])
+}
+
+fn switch_case_doc(op: &str, const_val: &str, src: &str) -> Value {
+    let mut doc = example();
+    doc["producer"]["namespace"] = json!("go");
+    let unit = &mut doc["unit"];
+    let s = |start: usize, stop: usize| json!({"file": "f0", "start": start, "end": stop});
+    let end = src.len();
+    unit["files"] = json!([{"id": "f0", "path": "pkg/lock.go", "digest": format!("d-{op}-{const_val}"), "origin": "source", "test": false, "content": src}]);
+    unit["definitions"] = json!([
+        {"id": "d_fn", "kind": "function", "name": "check", "stable_identity": "go::pkg.check", "scope": "unit"},
+        {"id": "d_c", "kind": "constant", "name": "mode", "stable_identity": "go::pkg.mode", "scope": "unit"}
+    ]);
+    unit["types"] = json!([
+        {"id": "t_unit", "kind": "unit", "spelling": "()"},
+        {"id": "t_int", "kind": "integer", "spelling": "int", "bits": 64, "signed": true},
+        {"id": "t_bool", "kind": "bool", "spelling": "bool"}
+    ]);
+    unit["functions"] = json!([{
+        "id": "fn0", "definition": "d_fn", "name": "check", "span": s(0, end), "root": "n_body",
+        "signature": {"parameters": [{"position": 0, "symbol": "s_x", "type": "t_int", "span": s(11, 16)}], "result": "t_unit", "generics": [], "lifetimes": [], "outlives": [], "modifiers": [], "span": s(0, 17)},
+        "nodes": switch_case_nodes(op, end),
+        "symbols": [{"id": "s_x", "name": "x", "kind": "parameter", "scope": "fn0", "type": "t_int", "declared": s(11, 12), "mutable": false}],
+        "accesses": [{"node": "n_x", "symbol": "s_x", "mode": "read"}],
+        "places": [],
+        "refs": [{"node": "n_x", "status": "resolved", "target": {"kind": "symbol", "id": "s_x"}}, {"node": "n_mode", "status": "resolved", "target": {"kind": "definition", "id": "d_c"}}],
+        "values": [{"node": "n_mode", "type": "t_int", "value": {"kind": "integer", "value": const_val}}],
+        "cfg": {"entry": "n_body", "exits": [{"id": "n_body", "kind": "return"}], "edges": []}
+    }]);
+    doc
+}
+
+#[test]
+fn pattern_literal_expressions_and_function_values_drive_merge_risk() {
+    use crate::config::Config;
+    use crate::cpg::records::Demand;
+    use crate::cpg::run_records;
+    use crate::merge_risk::{self, ChangeKind, Snapshot, SourceFiles};
+
+    let demand = Demand {
+        graphs: true,
+        bounds: false,
+        flow: false,
+        values: false,
+        defects: false,
+    };
+    let config = Config::default();
+    let snap = |doc: Value| {
+        let recs = run_records(vec![doc], demand).unwrap();
+        Snapshot::of(recs, SourceFiles::default(), &config).unwrap()
+    };
+
+    let base_op = switch_case_doc(
+        "==",
+        "1",
+        "func check(x int) { switch { case x == mode: {} } }",
+    );
+    let head_op = switch_case_doc(
+        "!=",
+        "1",
+        "func check(x int) { switch { case x != mode: {} } }",
+    );
+    let report_op = merge_risk::compare(&snap(base_op.clone()), &snap(head_op), &config);
+    assert_eq!(report_op.changes.len(), 1);
+    assert_eq!(report_op.changes[0].kind, ChangeKind::Changed);
+    assert!(report_op.changes[0].graph.nodes_added > 0);
+
+    let head_val = switch_case_doc(
+        "==",
+        "2",
+        "func check(x int) { switch { case x == mode: {} } }",
+    );
+    let report_val = merge_risk::compare(&snap(base_op), &snap(head_val), &config);
+    assert_eq!(report_val.changes.len(), 1);
+    assert_eq!(report_val.changes[0].kind, ChangeKind::Changed);
+    assert!(report_val.changes[0].values_changed);
+}

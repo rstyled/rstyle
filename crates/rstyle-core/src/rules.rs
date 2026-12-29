@@ -248,16 +248,20 @@ fn call_effect(call: &CallEvent, cfg: &Config) -> Option<EffectKind> {
     }
 }
 
+/// Whether a call's effect is known from config or a library contract (and not unknown).
+pub fn is_classified_call(call: &CallEvent, cfg: &Config) -> bool {
+    match call_effect(call, cfg) {
+        Some(kind) => kind != EffectKind::Unknown,
+        None => call.library.is_some(),
+    }
+}
+
 /// The callee of a library call nothing says the effect of, neither the config nor a contract, so
 /// what it does can't be told from here. Density is right not to count one: nobody classified it.
 /// A comparison can't call it clean, though. A call with an unknown target is its own matter.
 pub fn unclassified_callee<'c>(call: &'c CallEvent, cfg: &Config) -> Option<&'c str> {
     let callee = call.library_callee.as_deref().filter(|_| !call.dynamic)?;
-    let classified = match call_effect(call, cfg) {
-        Some(kind) => kind != EffectKind::Unknown,
-        None => call.library.is_some(),
-    };
-    (!classified).then_some(callee)
+    (!is_classified_call(call, cfg)).then_some(callee)
 }
 
 /// Weighted effect sum per statement, in thousandths (integer math only).

@@ -1,6 +1,8 @@
 use super::*;
 use crate::cpg::records::DeclaredType;
-use crate::facts::{CallEvent, Edge, EdgeKind, EffectEvent, EffectKind, PdgEdge, Receiver, sample};
+use crate::facts::{
+    CallEvent, Edge, EdgeKind, EffectEvent, EffectKind, LibraryClass, PdgEdge, Receiver, sample,
+};
 use crate::shape::fixtures::method;
 
 fn signature(result: &str) -> DeclaredSignature {
@@ -633,4 +635,91 @@ fn what_needs_a_look_first_comes_first() {
     );
     let kinds: Vec<ChangeKind> = report.changes.iter().map(|change| change.kind).collect();
     assert_eq!(kinds, [ChangeKind::Changed, ChangeKind::Added]);
+}
+
+fn dynamic_call(
+    callee: &str,
+    library: Option<LibraryClass>,
+    library_callee: Option<&str>,
+) -> CallEvent {
+    CallEvent {
+        callee: callee.into(),
+        line: 1,
+        dynamic: true,
+        library,
+        library_callee: library_callee.map(str::to_owned),
+    }
+}
+
+fn edited_with(calls: Vec<CallEvent>) -> FnFacts {
+    FnFacts {
+        source: "fn f() { /* edited */ }".into(),
+        ..making("f", calls)
+    }
+}
+
+#[test]
+fn classified_dynamic_library_calls_are_known() {
+    let pure = dynamic_call(
+        "go::(go/types.Type).Underlying",
+        Some(LibraryClass::Pure),
+        Some("go::(go/types.Type).Underlying"),
+    );
+    let io = dynamic_call(
+        "go::(io.Writer).Write",
+        Some(LibraryClass::Effect(EffectKind::Io)),
+        Some("go::(io.Writer).Write"),
+    );
+
+    let pure_report = report(
+        vec![making("f", vec![])],
+        vec![edited_with(vec![pure.clone()])],
+    );
+    assert!(!only(&pure_report).unresolved_calls);
+    assert!(only(&pure_report).calls_unclassified.is_empty());
+    assert!(!only(&report(vec![], vec![making("f", vec![pure])])).unresolved_calls);
+
+    let io_report = report(vec![making("f", vec![])], vec![edited_with(vec![io])]);
+    assert!(!only(&io_report).unresolved_calls);
+    assert!(
+        only(&io_report)
+            .effects_gained
+            .iter()
+            .any(|e| e.kind == "io")
+    );
+}
+
+#[test]
+fn unclassified_and_workspace_dynamic_calls_stay_unknown_until_configured() {
+    let unknown = dynamic_call(
+        "go::(example.com/x.Store).Put",
+        Some(LibraryClass::Effect(EffectKind::Unknown)),
+        Some("go::(example.com/x.Store).Put"),
+    );
+    let workspace = dynamic_call("go::(my/pkg.Runner).Run", None, None);
+
+    assert!(
+        only(&report(
+            vec![making("f", vec![])],
+            vec![edited_with(vec![unknown.clone()])],
+        ))
+        .unresolved_calls
+    );
+    assert!(
+        only(&report(
+            vec![making("f", vec![])],
+            vec![edited_with(vec![workspace])],
+        ))
+        .unresolved_calls
+    );
+
+    let custom_cfg =
+        Config::parse("[side_effects.paths]\nio = [\"go::(example.com/x.Store)\"]\n").unwrap();
+    let custom = compare(
+        &snapshot(vec![making("f", vec![])]),
+        &snapshot(vec![edited_with(vec![unknown])]),
+        &custom_cfg,
+    );
+    assert!(!only(&custom).unresolved_calls);
+    assert!(only(&custom).effects_gained.iter().any(|e| e.kind == "io"));
 }
