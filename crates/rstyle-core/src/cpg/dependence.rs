@@ -734,6 +734,7 @@ impl<'a> Graph<'_, 'a> {
                 .ok_or_else(|| format!("Arm {} has no pattern", arm.id))?;
             self.bind(pattern, index)?;
             self.under(index, position, |walk| -> Result<(), String> {
+                walk.pattern_expressions(pattern)?;
                 for part in rest {
                     match part.kind {
                         NodeKind::MatchGuard => {
@@ -749,6 +750,25 @@ impl<'a> Graph<'_, 'a> {
         }
 
         Ok(index)
+    }
+
+    /// Lowers expression children carried by pattern literals (such as Go `switch` case
+    /// conditions) so changes to case predicates show up in the dependence graph.
+    fn pattern_expressions(&mut self, pattern: &'a Node) -> Result<(), String> {
+        match pattern.kind {
+            NodeKind::PatternLiteral => {
+                for child in self.body.children(pattern)? {
+                    self.expr(child)?;
+                }
+            }
+            NodeKind::PatternOr | NodeKind::PatternAlias | NodeKind::PatternRange => {
+                for child in self.body.children(pattern)? {
+                    self.pattern_expressions(child)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// A loop node whose body `lower` walks under it.

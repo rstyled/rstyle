@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::cpg::failures::{Failure, Source};
 use crate::cpg::model::Document;
 use crate::cpg::records::{DeclaredSignature, Measured, Record};
-use crate::facts::{FnFacts, NodeKind, Pdg, PdgNode, TyShape};
+use crate::facts::{CallEvent, FnFacts, NodeKind, Pdg, PdgNode, TyShape};
 use crate::{exclusions, graph, locator, rules};
 use rating::{Measured as Evidence, Rating};
 use serde::Serialize;
@@ -422,10 +422,19 @@ fn unclassified_calls<'f>(facts: &'f FnFacts, config: &Config) -> BTreeMap<&'f s
     found
 }
 
-/// How many times a function makes each call whose target can't be known, by callee.
-fn dynamic_calls(facts: &FnFacts) -> BTreeMap<&str, usize> {
+/// Whether a call dispatches dynamically and nothing classifies its effect.
+fn is_unresolved_call(call: &CallEvent, config: &Config) -> bool {
+    call.dynamic && !rules::is_classified_call(call, config)
+}
+
+/// How many times a function makes each call whose target can't be known and isn't classified, by callee.
+fn dynamic_calls<'f>(facts: &'f FnFacts, config: &Config) -> BTreeMap<&'f str, usize> {
     let mut found = BTreeMap::new();
-    for call in facts.calls.iter().filter(|call| call.dynamic) {
+    for call in facts
+        .calls
+        .iter()
+        .filter(|call| is_unresolved_call(call, config))
+    {
         *found.entry(call.callee.as_str()).or_default() += 1;
     }
     found
@@ -497,7 +506,11 @@ fn compared(
         graph: delta,
         calls_added: more_calls(&calls_before, &calls_after),
         calls_removed: more_calls(&calls_after, &calls_before),
-        unresolved_calls: !more_calls(&dynamic_calls(before), &dynamic_calls(after)).is_empty(),
+        unresolved_calls: !more_calls(
+            &dynamic_calls(before, config),
+            &dynamic_calls(after, config),
+        )
+        .is_empty(),
         calls_unclassified: more_calls(
             &unclassified_calls(before, config),
             &unclassified_calls(after, config),
@@ -519,7 +532,11 @@ fn present_once(facts: &FnFacts, kind: ChangeKind, config: &Config) -> FunctionC
         effects_of(facts, config).into_iter().collect(),
     );
     let change = FunctionChange {
-        unresolved_calls: kind == ChangeKind::Added && facts.calls.iter().any(|call| call.dynamic),
+        unresolved_calls: kind == ChangeKind::Added
+            && facts
+                .calls
+                .iter()
+                .any(|call| is_unresolved_call(call, config)),
         ..one_sided(facts, kind)
     };
     match kind {

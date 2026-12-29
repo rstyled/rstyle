@@ -16,7 +16,7 @@ use crate::advisory::runtime_bounds::Input;
 use crate::facts::{FnFacts, Pdg, TyShape};
 use crate::wording::Wording;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a function has no measured facts: nothing original was written to measure.
 pub const UNMEASURED: &str = "Existing compiler collector has no original function source";
@@ -143,9 +143,26 @@ fn with_graph_facts(
 }
 
 fn known_values(function: &Function) -> Vec<String> {
-    let written = function.nodes.iter().filter(|node| !generated(node));
-    let values = written.filter_map(|node| node.value.as_ref());
-    let mut known: Vec<String> = values.map(|value| format!("{value:?}")).collect();
+    let written: BTreeSet<&str> = function
+        .nodes
+        .iter()
+        .filter(|node| !generated(node))
+        .map(|node| node.id.as_str())
+        .collect();
+    let node_values = function
+        .nodes
+        .iter()
+        .filter(|node| !generated(node))
+        .filter_map(|node| node.value.as_ref());
+    let expr_values = function
+        .values
+        .iter()
+        .filter(|entry| entry.node.as_deref().is_some_and(|id| written.contains(id)))
+        .map(|entry| &entry.value);
+    let mut known: Vec<String> = node_values
+        .chain(expr_values)
+        .map(|value| format!("{value:?}"))
+        .collect();
 
     known.sort_unstable();
     known
