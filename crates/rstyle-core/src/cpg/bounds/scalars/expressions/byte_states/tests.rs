@@ -507,3 +507,5 @@ fn a_wrapper_identity_and_unescaped_copy_preserve_their_source() {
         assert_eq!(single(&outcome).0, Validity::Valid);
     }
 }
+
+mod shapes;

@@ -1,20 +1,21 @@
 use super::super::tests::expression;
 use super::*;
-use crate::cpg::bounds::scalars::test_support::with_facts;
+use crate::cpg::bounds::scalars::test_support::{with_facts, with_tables};
 use crate::cpg::model::Document;
+use crate::cpg::tree::Tables;
+use crate::runtime_bounds::contracts::Contracts;
 use serde_json::{Value, json};
 
+const CONTRACT: &str = r#"
+operation = "example:reinterpret"
+identity = "standard.read"
+[domains]
+"example:number" = { kind = "integer", bits = 8, ranges = [[0, 255]] }
+"example:letter" = { kind = "char", bits = 8, ranges = [[10, 12], [18, 19]] }
+"#;
+
 fn contract() -> Reinterpretation {
-    toml::from_str(
-        r#"
-        operation = "example:reinterpret"
-        identity = "standard.read"
-        [domains]
-        "example:number" = { kind = "integer", bits = 8, ranges = [[0, 255]] }
-        "example:letter" = { kind = "char", bits = 8, ranges = [[10, 12], [18, 19]] }
-    "#,
-    )
-    .unwrap()
+    toml::from_str(CONTRACT).unwrap()
 }
 
 fn document() -> Value {
@@ -185,4 +186,46 @@ fn a_known_destination_domain_of_another_width_does_not_define_a_transfer() {
         rules.domains.get_mut("example:letter").unwrap().bits = 16;
         assert_eq!(transfer(facts, &rules, site), None);
     });
+}
+
+/// The example's profile, with the reinterpretation contract only when `declared`.
+fn profile(declared: bool) -> String {
+    let reinterpretation =
+        CONTRACT.replace("[domains]", "[pure_expressions.reinterpretation.domains]");
+    let table = if declared {
+        format!("[pure_expressions.reinterpretation]{reinterpretation}")
+    } else {
+        String::new()
+    };
+    format!(
+        r#"
+schema = "rstyle.library-contracts/1"
+namespace = "rust"
+[pure_expressions]
+producer = {{ name = "hand-authored example", versions = ["0.1.0"] }}
+types = ["example:number", "example:letter"]
+operators = []
+casts = []
+{table}"#
+    )
+}
+
+#[test]
+fn a_profile_without_the_reinterpretation_has_no_entry() {
+    let parsed: Document = serde_json::from_value(document()).unwrap();
+    let unit = parsed.unit.as_ref().unwrap();
+    for (declared, entries) in [(true, 1), (false, 0)] {
+        let contracts = Contracts::parse_all(&[&profile(declared)]).unwrap();
+        let tables = Tables::with_contracts(unit, &contracts).unwrap();
+        with_tables((unit, &tables), "top", |facts| {
+            let profile = facts.tables.pure_expressions().unwrap();
+            assert_eq!(profile.reinterpretation.is_some(), declared);
+            let found = representations(facts);
+            assert_eq!(found.len(), entries, "{declared}");
+            if declared {
+                assert_eq!(found["sum"].status, Validity::Valid);
+                assert_eq!(found["sum"].word.as_deref(), Some("12"));
+            }
+        });
+    }
 }
