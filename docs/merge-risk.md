@@ -103,8 +103,9 @@ crate's function count until [`side_effects.paths`](style-checks.md) or a rule h
 standard library, and a builtin such as `len` only counts as pure where the frontend says the call runs none of the
 workspace's code, so `len` of a class that defines `__len__` still counts. The report names the
 method the call names, as the dependence graph does. A `[[risk.calls]]` rule for that
-callee, at any level, is you saying what it is. A comment edited inside a function also reads as `text only`, since core
-has no tokens to read around one.
+callee, at any level, is you saying what it is. An ordinary comment, a blank line or a space that ends a line
+is no change. A comment a tool reads, a documentation comment and a docstring are, since code can read them, and so is
+any comment in a function with a string the frontend gives no literal for.
 
 `--format json` keeps every reason, with `risk`, `policy_configured` and `schema_version`. The text gives what can't be seen
 by kind, and each function's lines say which.

@@ -549,6 +549,7 @@ fn retain_requested(record: Record, needed: Demand) -> Record {
         graph: keep_if(needed.graphs, record.graph),
         signature_shapes: keep_if(needed.graphs, record.signature_shapes),
         known_values: keep_if(needed.graphs, record.known_values),
+        code: keep_if(needed.graphs, record.code),
         bounds: keep_if(needed.bounds, record.bounds),
         defects: keep_if(needed.defects, record.defects),
         ..record

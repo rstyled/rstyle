@@ -299,5 +299,6 @@ none_without_callback = [
     "sum",
     "super.__init__",
     "tuple.",
+    { exact = "type.__init__" },
     "zip.__new__",
 ]

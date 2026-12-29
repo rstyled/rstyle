@@ -9,7 +9,8 @@
 pub(crate) mod test_captures;
 
 pub mod bounds;
-mod comments;
+pub mod code;
+pub(crate) mod comments;
 pub mod defects;
 mod dependence;
 mod effects;
