@@ -3,6 +3,7 @@
 //! by short circuiting. Never infer that the skipped node executed.
 
 mod addresses;
+mod byte_states;
 mod bytes;
 mod constructors;
 mod destructure;
@@ -171,7 +172,9 @@ impl Evaluator<'_, '_, '_> {
                 .or_else(|| self.membership(node, receiver, argument)),
             _ => None,
         };
-        intrinsic.or_else(|| self.leaf(node, depth))
+        intrinsic
+            .or_else(|| self.read_value(node, depth))
+            .or_else(|| self.leaf(node, depth))
     }
 
     fn operation(&self, node: &Node, kind: Kind, depth: usize) -> Option<Scalar> {

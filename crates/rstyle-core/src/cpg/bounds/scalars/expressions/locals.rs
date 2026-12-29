@@ -66,6 +66,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if self.address_declaration(node) {
             return self.declare_address(pattern, init, depth);
         }
+        if self
+            .byte_declaration(node, (pattern, init), depth)
+            .is_some()
+        {
+            return Some(());
+        }
         self.kind(node)?;
         if !pattern.children.is_empty() {
             return None;

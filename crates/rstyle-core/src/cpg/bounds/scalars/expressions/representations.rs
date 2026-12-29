@@ -1,5 +1,6 @@
 //! The validity of a word at a bit-preserving call, conditional on reaching it.
 //! This says nothing about reachability, the call's result or a later read.
+use super::byte_states::Byte;
 use super::{Facts, Node, NodeKind, TypeKind};
 use crate::cpg::model::{
     Definition, DefinitionKind, Dispatch, Ref, RefStatus, Scope, TargetKind, Type,
@@ -14,6 +15,9 @@ pub struct Representation {
     pub status: Validity,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub word: Option<String>,
+    /// The states of the bytes read, for a source that isn't a primitive word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Vec<Byte>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,12 +30,21 @@ pub enum Validity {
 
 /// Only recognized transfers have an entry. An unresolved input word stays unknown.
 pub fn representations(facts: &Facts<'_, '_>) -> BTreeMap<String, Representation> {
-    let Some(contract) = facts
-        .tables
-        .pure_expressions()
-        .and_then(|p| p.reinterpretation.as_ref())
-    else {
+    let Some(profile) = facts.tables.pure_expressions() else {
         return BTreeMap::new();
+    };
+    let Some(contract) = profile.reinterpretation.as_ref() else {
+        return BTreeMap::new();
+    };
+    let reader = super::Evaluator {
+        facts,
+        profile,
+        locals: Default::default(),
+        parameters: Default::default(),
+    };
+    let read = |r: &Ref| {
+        let call = facts.body.node(&r.node).ok()?;
+        transfer(facts, contract, r).or_else(|| reader.byte_representation(call))
     };
     facts
         .body
@@ -39,7 +52,7 @@ pub fn representations(facts: &Facts<'_, '_>) -> BTreeMap<String, Representation
         .refs
         .iter()
         .filter(|r| r.dispatch.is_some())
-        .filter_map(|r| transfer(facts, contract, r).map(|value| (r.node.clone(), value)))
+        .filter_map(|r| read(r).map(|value| (r.node.clone(), value)))
         .collect()
 }
 
@@ -48,6 +61,26 @@ fn transfer(
     contract: &Reinterpretation,
     call_ref: &Ref,
 ) -> Option<Representation> {
+    let (arg, source, target) = reinterpreted(facts, contract, call_ref)?;
+    if facts.adjusted_of(arg) {
+        return None;
+    }
+    let input = domain(contract, source)?;
+    let output = domain(contract, target)?;
+    if source.kind != TypeKind::Integer || input.bits != output.bits {
+        return None;
+    }
+    let word = literal_word(facts, arg).filter(|&n| input.contains(n));
+    Some(classify(arg, output, word))
+}
+
+/// A call of the contracted conversion: its operand, and the types it converts between.
+/// The operand's own adjustments are for the caller to check.
+pub(super) fn reinterpreted<'a>(
+    facts: &Facts<'_, 'a>,
+    contract: &Reinterpretation,
+    call_ref: &Ref,
+) -> Option<(&'a Node, &'a Type, &'a Type)> {
     let call = facts.body.node(&call_ref.node).ok()?;
     let [callee, input] = call.children.as_slice() else {
         return None;
@@ -59,9 +92,8 @@ fn transfer(
         || !name.children.is_empty()
         || call_ref.dispatch != Some(Dispatch::Static)
         || !direct(call_ref)
-        || [name, arg, call]
-            .iter()
-            .any(|node| node.synthetic || facts.adjusted_of(node))
+        || [name, arg, call].iter().any(|node| node.synthetic)
+        || [name, call].iter().any(|node| facts.adjusted_of(node))
     {
         return None;
     }
@@ -84,14 +116,7 @@ fn transfer(
     {
         return None;
     }
-    let source = facts.ty(arg)?;
-    let input = domain(contract, source)?;
-    let output = domain(contract, facts.ty(call)?)?;
-    if source.kind != TypeKind::Integer || input.bits != output.bits {
-        return None;
-    }
-    let word = literal_word(facts, arg).filter(|&n| input.contains(n));
-    Some(classify(arg, output, word))
+    Some((arg, facts.ty(arg)?, facts.ty(call)?))
 }
 
 fn direct(reference: &Ref) -> bool {
@@ -190,6 +215,7 @@ fn classify(argument: &Node, domain: &BitDomain, word: Option<u64>) -> Represent
         argument: argument.id.clone(),
         status,
         word: word.map(|n| n.to_string()),
+        bytes: None,
     }
 }
 

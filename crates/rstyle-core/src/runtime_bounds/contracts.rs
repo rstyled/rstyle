@@ -9,6 +9,7 @@ mod accesses;
 mod addresses;
 mod allocation;
 mod argument_reads;
+mod byte_states;
 mod call_roles;
 mod communication_roles;
 mod extension;
@@ -29,6 +30,7 @@ pub use addresses::AddressTransfer;
 pub use allocation::{Allocation, Storage};
 pub use argument_reads::ArgumentReads;
 pub(crate) use argument_reads::{ArgumentScalar, FunctionPointer, UnnamedType};
+pub use byte_states::ByteStates;
 pub use call_roles::{CallRoles, CallRule};
 pub use communication_roles::{CommunicationRoles, CommunicationRule};
 pub use intervals::IntervalMembership;
@@ -333,10 +335,15 @@ pub struct PureExpressions {
     pub projections: std::collections::BTreeSet<String>,
     /// Exact numeric addresses through casts between unsigned integers and thin raw pointers.
     pub address_transfer: Option<AddressTransfer>,
+    /// Byte-level states of fixed-layout values read back as primitives.
+    pub byte_states: Option<ByteStates>,
 }
 
 impl PureExpressions {
     fn validate_addresses(&self) -> Result<(), String> {
+        if let Some(states) = &self.byte_states {
+            states.validate(self)?;
+        }
         match &self.address_transfer {
             Some(transfer) => transfer.validate(self),
             None => Ok(()),

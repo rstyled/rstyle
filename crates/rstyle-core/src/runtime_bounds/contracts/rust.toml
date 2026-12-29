@@ -280,6 +280,26 @@ identity = "core::intrinsics::transmute"
 "rust:bool" = { kind = "bool", bits = 8, ranges = [[0, 1]] }
 "rust:char" = { kind = "char", bits = 32, ranges = [[0, 0xd7ff], [0xe000, 0x10ffff]] }
 
+# Integers, `bool` and `char` have no padding bytes: `iN`/`uN` is N/8 bytes, `usize`/`isize` the
+# pointer width, and `bool`/`char` the domains above. Arrays `[T; n]` are n elements in order
+# with no padding. `MaybeUninit<T>` (a `repr(transparent)` union) has T's layout but may hold any
+# bytes: `uninit()` leaves them all uninitialized, `zeroed()` makes them 0, `new(v)` holds v's,
+# and `assume_init()` reads them as T. Producing an integer, `bool` or `char` from an
+# uninitialized byte, or `bool`/`char` from a word outside its domain, is undefined behavior.
+# `&T` for such a T is a thin pointer of the target's width whose bytes carry provenance;
+# no number is known for them. `target.data_layout` is rustc's LLVM data layout string, whose
+# `e`/`E` specification gives the byte order (LLVM's default is big-endian, so a layout with
+# neither leaves multi-byte words unknown).
+[pure_expressions.byte_states]
+wrapper = "rust:maybe_uninit"
+uninit = "rust:maybe_uninit.uninit"
+zeroed = "rust:maybe_uninit.zeroed"
+new = "rust:maybe_uninit.new"
+assume_init = "rust:maybe_uninit.assume_init"
+reference_mode = "shared"
+little_endian = "e"
+big_endian = "E"
+
 # `n as *const T` and `n as *mut T` for an integer `n` and a sized `T` make a thin pointer whose
 # address is `n as usize`, and `p as U` for such a pointer and an integer `U` is `p.addr() as U`
 # (rustc lowers them to an int-to-pointer cast after an integer cast to `usize`, and the reverse).

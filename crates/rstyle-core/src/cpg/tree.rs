@@ -16,6 +16,8 @@ pub struct Tables<'a> {
     types: BTreeMap<&'a str, &'a Type>,
     values: BTreeMap<&'a str, Option<&'a super::model::Value>>,
     unbounded_integers: bool,
+    /// The target's data layout as the producer states it.
+    data_layout: Option<&'a str>,
     wording: Wording,
     /// The unit's language, the namespace of its contracts.
     language: &'a str,
@@ -83,6 +85,7 @@ impl<'a> Tables<'a> {
             definitions: index("definition", &unit.definitions, |d| &d.id)?,
             types: index("type", &unit.types, |t| &t.id)?,
             unbounded_integers: unit.semantics.integer_overflow == "unbounded",
+            data_layout: unit.target.data_layout.as_deref(),
             wording: Wording::of(&unit.language.name),
             language: &unit.language.name,
             flow_profile: profiles.flow,
@@ -196,6 +199,10 @@ impl<'a> Tables<'a> {
     }
 
     /// Whether the unit's integers have no width, so an integer type needs no `bits`.
+    pub(crate) fn data_layout(&self) -> Option<&'a str> {
+        self.data_layout
+    }
+
     pub fn unbounded_integers(&self) -> bool {
         self.unbounded_integers
     }
