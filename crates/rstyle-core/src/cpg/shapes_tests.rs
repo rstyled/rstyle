@@ -418,3 +418,38 @@ fn a_mutated_symbol_must_have_a_type() {
         "Symbol count.total is mutated but has no type"
     );
 }
+
+#[test]
+fn nested_item_captures_count_as_parameter_uses_without_double_counting_inline_closures() {
+    let mut document = example();
+    let count = function(&mut document, "fn:count");
+    let nodes = count["nodes"].as_array_mut().unwrap();
+    nodes.push(json!({
+        "id": "count.nested_def",
+        "kind": "item_declaration",
+        "original_kind": "function_definition",
+        "span": {"file": "file:lib", "start": 186, "end": 187},
+        "children": [],
+        "provenance": {"origin": "source"},
+        "type": "type:u32",
+        "captures": [{"symbol": "count.items", "mode": "read", "type": "type:slice_ref"}]
+    }));
+    nodes.push(json!({
+        "id": "count.inline_closure",
+        "kind": "closure",
+        "original_kind": "closure",
+        "span": {"file": "file:lib", "start": 186, "end": 187},
+        "children": [],
+        "provenance": {"origin": "source"},
+        "type": "type:u32",
+        "captures": [{"symbol": "count.items", "mode": "read", "type": "type:slice_ref"}]
+    }));
+    count["cfg"]["closures"] = json!([{
+        "node": "count.inline_closure",
+        "entry": "count.inline_closure",
+        "exits": [],
+        "edges": []
+    }]);
+    // 1 existing ref + 1 nested item capture; inline closure capture is not double-counted.
+    assert_eq!(facts_of(document)[2].param_list[0].uses, 2);
+}
