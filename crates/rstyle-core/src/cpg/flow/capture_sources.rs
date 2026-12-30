@@ -24,7 +24,7 @@ use super::super::model::{AccessMode, Capture, CaptureStep, Function, Node, Node
 use super::super::model::{Coverage, TypeKind};
 use super::super::tree::{Tables, parents};
 use super::projections::resolves_to;
-use super::{Flow, Reaching, changed_elsewhere, complete_accesses, written_late};
+use super::{Flow, Reaching, Vertex, changed_elsewhere, complete_accesses, written_late};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -229,11 +229,13 @@ pub(super) fn derive(
     let profile = tables
         .projection_profile()
         .and_then(|p| p.captures.as_ref());
-    let made = function.nodes.iter().filter(|node| {
-        node.kind == NodeKind::Closure
-            && node.captures.as_ref().is_some_and(|c| !c.is_empty())
-            && flow.vertex(&node.id).is_some()
-    });
+    let made = function
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Closure && node.captures.as_ref().is_some_and(|c| !c.is_empty())
+        })
+        .filter_map(|node| Some((node, flow.vertex(&node.id)?)));
     let mut made = made.peekable();
     let (Some(profile), Some(reaching)) = (profile, reaching) else {
         return BTreeMap::new();
@@ -245,14 +247,18 @@ pub(super) fn derive(
         return BTreeMap::new();
     }
     let env = Environment::new(function, tables, profile);
+    if !env.access_nodes_present() {
+        return BTreeMap::new();
+    }
     let mut classified = Classifications::new();
-    let outer = Outer {
-        flow,
-        reaching,
-        unshown,
-    };
     let mut found: BTreeMap<String, Vec<CaptureSource>> = made
-        .filter_map(|closure| {
+        .filter_map(|(closure, vertex)| {
+            let outer = Outer {
+                flow,
+                reaching,
+                unshown,
+                vertex,
+            };
             Some((
                 closure.id.clone(),
                 env.closure(closure, &outer, &mut classified)?,
@@ -266,6 +272,7 @@ pub(super) fn derive(
 /// The flow a closure is made in: what reaches each vertex, and the roots something other
 /// than their names can change there.
 struct Outer<'a> {
+    vertex: Vertex,
     flow: &'a Flow<'a>,
     reaching: &'a Reaching<'a>,
     unshown: &'a BTreeSet<&'a str>,
@@ -273,16 +280,13 @@ struct Outer<'a> {
 
 impl Outer<'_> {
     /// The root's definitions that reach the closure, where nothing else can change it.
-    fn stored(&self, symbol: &str, closure: &str) -> Vec<String> {
-        let Some(vertex) = self.flow.vertex(closure) else {
-            return Vec::new();
-        };
+    fn stored(&self, symbol: &str) -> Vec<String> {
         if self.unshown.contains(symbol) {
             return Vec::new();
         }
         let definitions = self.reaching.definitions.iter().enumerate();
         let reaching = definitions
-            .filter(|(index, d)| d.symbol == symbol && self.reaching.reaches(*index, vertex))
+            .filter(|(index, d)| d.symbol == symbol && self.reaching.reaches(*index, self.vertex))
             .map(|(_, d)| self.flow.id(d.vertex).to_owned());
         reaching.collect::<BTreeSet<_>>().into_iter().collect()
     }
@@ -371,6 +375,16 @@ impl<'a> Environment<'a> {
         }
     }
 
+    /// An unplaced access could hide a write in a closure or in the enclosing flow.
+    fn access_nodes_present(&self) -> bool {
+        self.nodes.len() == self.function.nodes.len()
+            && self
+                .function
+                .accesses
+                .iter()
+                .all(|a| self.nodes.contains_key(a.node.as_str()))
+    }
+
     /// Each capture of the closure whose slot, path and reads check; none when a slot doesn't.
     fn closure(
         &self,
@@ -401,7 +415,6 @@ impl<'a> Environment<'a> {
             };
             let read = Reads {
                 symbol,
-                closure: &closure.id,
                 unchanged: body.unchanged(self, symbol),
                 uses: &uses,
             };
@@ -617,14 +630,14 @@ impl<'a> Environment<'a> {
             path: Vec::new(),
             top: name,
         };
-        let mut base = self.adjusted(name, declared, &mut chain.path)?;
+        let mut base = self.adjusted(name, &mut chain.path)?;
         while let Some(&parent) = self.above.get(chain.top.id.as_str()) {
             let Some(typed) = self.projection(parent, (chain.top, base)) else {
                 break;
             };
             let typed = typed?;
             chain.climb(parent, typed);
-            base = self.adjusted(parent, typed.ty, &mut chain.path)?;
+            base = self.adjusted(parent, &mut chain.path)?;
         }
         Some(chain)
     }
@@ -654,13 +667,9 @@ impl<'a> Environment<'a> {
         })
     }
 
-    /// The type a node's built-in dereferences reach from its own, which must be `base`.
-    fn adjusted(&self, node: &Node, base: &'a str, path: &mut Vec<Typed<'a>>) -> Option<&'a str> {
-        let own = node.ty.as_deref()?;
-        if own != base {
-            return None;
-        }
-        let mut reached = base;
+    /// Follow built-in dereferences from the name or projection type checked in the chain.
+    fn adjusted(&self, node: &'a Node, path: &mut Vec<Typed<'a>>) -> Option<&'a str> {
+        let mut reached = node.ty.as_deref()?;
         for adjustment in node.adjustments.iter().flatten() {
             if adjustment.kind != "auto_deref" || adjustment.mode.is_some() {
                 return None;
@@ -690,7 +699,7 @@ impl<'a> Environment<'a> {
             let own =
                 storage.stores_value() && paths[slot].iter().all(|t| t.step != Step::Referent);
             let stored = match own {
-                true => outer.stored(read.symbol, read.closure),
+                true => outer.stored(read.symbol),
                 false => Vec::new(),
             };
             let depth = paths[slot].len();
@@ -738,7 +747,6 @@ impl<'a> Environment<'a> {
 /// The reads of one root in one closure's body.
 struct Reads<'a> {
     symbol: &'a str,
-    closure: &'a str,
     /// Nothing in the body writes, borrows to change or lazily reaches the root.
     unchanged: bool,
     uses: &'a [(usize, Chain<'a>)],

@@ -333,6 +333,15 @@ fn a_read_only_copied_item_sees_the_definitions_that_reach_construction() {
 }
 
 #[test]
+fn a_write_without_a_node_cannot_be_ruled_out_of_the_closure() {
+    let mut case = copied_item();
+    assert_eq!(case.sources()[0].uses[0].sources, STORED);
+    case.accesses
+        .push(json!({"node": "missing", "symbol": "t", "mode": "write"}));
+    assert!(case.sources().is_empty());
+}
+
+#[test]
 fn a_body_that_writes_or_borrows_to_change_the_slot_gives_its_reads_no_sources() {
     let mut writes = copied_item();
     writes.reads[0].writes = true;
