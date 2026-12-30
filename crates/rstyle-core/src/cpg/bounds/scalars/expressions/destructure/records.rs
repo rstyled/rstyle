@@ -6,6 +6,74 @@ use super::{Evaluator, MAX_FIELDS, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::model::{DefinitionKind, RefStatus, TargetKind, TypeField};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// How many levels of records one stored record may hold, itself included.
+const MAX_NESTING: usize = 4;
+
+/// The fields one stored record may still take, over all its levels together.
+pub(in super::super) struct Allowance(usize);
+
+impl Default for Allowance {
+    fn default() -> Self {
+        Self(MAX_FIELDS)
+    }
+}
+
+impl Allowance {
+    /// The budget of the outermost record built under this allowance.
+    pub(in super::super) fn budget(&mut self) -> Budget<'_> {
+        Budget {
+            fields: &mut self.0,
+            levels: MAX_NESTING,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn left(&self) -> usize {
+        self.0
+    }
+}
+
+/// What a record about to be built may still take: the fields left to its whole stored
+/// record, one count shared by every sibling and nested record, and the levels left here.
+pub(in super::super) struct Budget<'r> {
+    fields: &'r mut usize,
+    levels: usize,
+}
+
+/// The evaluation depth and the budget of one record or field.
+pub(in super::super) type Limits<'r> = (usize, Budget<'r>);
+
+impl<'r> Budget<'r> {
+    /// Reserve one record level of `width` fields before any of them is evaluated, named
+    /// or stored. The result is the budget of the records nested in that level.
+    pub(in super::super) fn enter(self, width: usize) -> Option<Budget<'r>> {
+        let levels = self.levels.checked_sub(1)?;
+        *self.fields = self.fields.checked_sub(width)?;
+        Some(Budget {
+            fields: self.fields,
+            levels,
+        })
+    }
+
+    /// The budget of one field of this level. Its siblings draw on the same count.
+    pub(in super::super) fn share(&mut self) -> Budget<'_> {
+        Budget {
+            fields: &mut *self.fields,
+            levels: self.levels,
+        }
+    }
+
+    /// Charge a value that is kept as it is, such as a field taken from an update's base,
+    /// for the records it holds. Its own place is reserved with the level that holds it.
+    pub(in super::super) fn keep(&mut self, value: &Scalar) -> Option<()> {
+        let Scalar::Record(inner) = value else {
+            return Some(());
+        };
+        let mut nested = self.share().enter(inner.len())?;
+        inner.values().try_for_each(|value| nested.keep(value))
+    }
+}
+
 struct Record<'a> {
     fields: &'a [TypeField],
     target: (TargetKind, &'a str),
@@ -56,12 +124,22 @@ impl<'a> Evaluator<'_, '_, 'a> {
         }
     }
 
-    pub(super) fn product_fields(&self, subject: &Node) -> Option<&'a [TypeField]> {
+    pub(in super::super) fn product_fields(&self, subject: &Node) -> Option<&'a [TypeField]> {
         let record = self.record_shape(subject)?;
         (!record.overlay).then_some(record.fields)
     }
 
+    /// A record stored whole, with an allowance of its own.
     pub(in super::super) fn stored_record(&self, node: &Node, depth: usize) -> Option<Scalar> {
+        self.held_record(node, (depth, Allowance::default().budget()))
+    }
+
+    /// A product record construction under the budget of the record that holds it.
+    pub(in super::super) fn held_record(
+        &self,
+        node: &Node,
+        (depth, budget): Limits<'_>,
+    ) -> Option<Scalar> {
         let record = self.record_shape(node)?;
         if !self.profile.record_locals
             || self.facts.ty(node)?.kind != TypeKind::Record
@@ -69,14 +147,20 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        self.record_values(node, record, depth)
+        self.record_values(node, record, (depth, budget))
     }
 
     pub(in super::super) fn record_subject(&self, node: &Node, depth: usize) -> Option<Scalar> {
-        self.record_values(node, self.record_shape(node)?, depth)
+        let record = self.record_shape(node)?;
+        self.record_values(node, record, (depth, Allowance::default().budget()))
     }
 
-    fn record_values(&self, node: &Node, record: Record<'_>, depth: usize) -> Option<Scalar> {
+    fn record_values(
+        &self,
+        node: &Node,
+        record: Record<'_>,
+        (depth, budget): Limits<'_>,
+    ) -> Option<Scalar> {
         let names = node.members.as_deref()?;
         if node.kind != NodeKind::RecordConstruction
             || !self.plain(node)
@@ -88,12 +172,14 @@ impl<'a> Evaluator<'_, '_, 'a> {
             if record.overlay {
                 return None;
             }
-            let values = self.updated_fields(node, record.fields, depth)?;
+            let values = self.updated_within(node, record.fields, (depth, budget))?;
             return Some(Scalar::Record(values.into()));
         }
         if names.is_empty() {
             return None;
         }
+        // The whole level is reserved before any of its fields is evaluated.
+        let mut nested = budget.enter(names.len())?;
         let types = if record.overlay {
             let [active] = names else { return None };
             let mut fields = record.fields.iter().filter(|f| &f.name == active);
@@ -112,9 +198,26 @@ impl<'a> Evaluator<'_, '_, 'a> {
             if field.ty.as_ref()? != expected {
                 return None;
             }
-            values.insert(name.clone(), self.value(field, depth.checked_sub(1)?)?);
+            let value = self.field_value(field, (depth.checked_sub(1)?, nested.share()))?;
+            values.insert(name.clone(), value);
         }
         Some(Scalar::Record(values.into()))
+    }
+
+    /// A field's value: a primitive, or under the producer contract a disjoint
+    /// product record constructed in its place, within the budget of its holder.
+    pub(in super::super) fn field_value(
+        &self,
+        node: &Node,
+        (depth, budget): Limits<'_>,
+    ) -> Option<Scalar> {
+        if node.kind != NodeKind::RecordConstruction {
+            return self.value(node, depth);
+        }
+        if !self.profile.nested_records {
+            return None;
+        }
+        self.held_record(node, (depth, budget))
     }
 
     fn record_target(&self, pattern: &Node, expected: (TargetKind, &str)) -> Option<()> {

@@ -5,6 +5,7 @@ mod products;
 mod records;
 
 pub(super) use products::Payload;
+pub(super) use records::{Allowance, Limits};
 
 use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
 

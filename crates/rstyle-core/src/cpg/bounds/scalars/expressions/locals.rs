@@ -1,6 +1,7 @@
 //! Closed, by-value locals. Each block evaluates its declarations in a private
 //! scope so a binding is visible only after its initializer and within its block.
 
+use super::destructure::Allowance;
 use super::{Evaluator, Node, NodeKind, Scalar, fits};
 use crate::cpg::model::{AccessMode, RefStatus, Symbol, TargetKind, TypeKind};
 use std::collections::BTreeSet;
@@ -47,10 +48,12 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return self.destructure(pattern, init, depth);
         }
-        if pattern.kind == NodeKind::PatternBinding
-            && matches!(init.kind, NodeKind::Tuple | NodeKind::RecordConstruction)
-            && self.plain(node)
-        {
+        let aggregate = match init.kind {
+            NodeKind::Tuple | NodeKind::RecordConstruction => true,
+            NodeKind::FieldAccess => self.nested_field(init),
+            _ => false,
+        };
+        if pattern.kind == NodeKind::PatternBinding && aggregate && self.plain(node) {
             return self.store_aggregate(pattern, init, depth);
         }
         self.declare_single(node, (pattern, init), depth)
@@ -168,10 +171,39 @@ impl<'a> Evaluator<'_, '_, 'a> {
                 Scalar::Tuple(values)
             }
             NodeKind::RecordConstruction => self.stored_record(init, depth)?,
+            NodeKind::FieldAccess => self.selected_record(init)?,
             _ => return None,
         };
         self.locals.insert(pattern.id.clone(), value);
         Some(())
+    }
+
+    /// Under the producer contract, a field of a product record type read from a local.
+    fn nested_field(&self, node: &Node) -> bool {
+        self.profile.nested_records
+            && self.product_fields(node).is_some()
+            && self
+                .facts
+                .ty(node)
+                .is_some_and(|ty| ty.kind == TypeKind::Record)
+    }
+
+    /// The record that a by-value read of one field of an immutable record local holds.
+    fn selected_record(&self, node: &Node) -> Option<Scalar> {
+        let [base] = node.children.as_slice() else {
+            return None;
+        };
+        let base = self.facts.body.node(base).ok()?;
+        if !self.nested_field(node) || base.kind != NodeKind::Identifier {
+            return None;
+        }
+        let value = self.local_field(node, base)?;
+        if !matches!(value, Scalar::Record(_)) {
+            return None;
+        }
+        // Bound as a record of its own, it gets an allowance of its own.
+        Allowance::default().budget().keep(&value)?;
+        Some(value)
     }
 
     fn empty_product(&self, node: &Node) -> bool {
@@ -286,6 +318,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
     }
 }
 
+#[cfg(test)]
+mod nested_records;
 #[cfg(test)]
 mod record_reads;
 #[cfg(test)]

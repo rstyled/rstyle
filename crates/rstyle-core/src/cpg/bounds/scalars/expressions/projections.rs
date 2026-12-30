@@ -50,7 +50,7 @@ impl Evaluator<'_, '_, '_> {
         }
     }
 
-    fn local_field(&self, node: &Node, base: &Node) -> Option<Scalar> {
+    pub(super) fn local_field(&self, node: &Node, base: &Node) -> Option<Scalar> {
         if node.children.len() != 1 || !self.plain(node) {
             return None;
         }

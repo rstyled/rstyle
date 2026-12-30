@@ -1158,6 +1158,15 @@ fn a_new_value_query_leaves_the_scope_of_every_other_demand() {
         named(concat!(
             "graphs=true bounds=true flow=true defects=true",
             " parameter-entries=1 capture-sources=1 repeat-demands=1",
+            " record-updates=1 byte-states=1 nested-records=1"
+        ))
+    );
+    // Answers kept before nested records were derived stay out of scope.
+    assert_ne!(
+        scope(ALL),
+        named(concat!(
+            "graphs=true bounds=true flow=true defects=true",
+            " parameter-entries=1 capture-sources=1 repeat-demands=1",
             " record-updates=1 byte-states=1"
         ))
     );
@@ -1565,12 +1574,19 @@ fn entry_and_update_contracts_change_only_the_keys_of_their_consumers() {
     let mut scalar = profiles.pure_expressions.unwrap().clone();
     assert!(scalar.record_update_base);
     scalar.record_update_base = false;
+    let mut flat = profiles.pure_expressions.unwrap().clone();
+    assert!(flat.nested_records);
+    flat.nested_records = false;
     let no_parts = Profiles {
         projected_flow: Some(&plain),
         ..profiles
     };
     let no_update = Profiles {
         pure_expressions: Some(&scalar),
+        ..profiles
+    };
+    let no_nesting = Profiles {
+        pure_expressions: Some(&flat),
         ..profiles
     };
     for d in [
@@ -1589,5 +1605,6 @@ fn entry_and_update_contracts_change_only_the_keys_of_their_consumers() {
         let current = rules_read(&profiles, d);
         assert_eq!(current != rules_read(&no_parts, d), d.flow);
         assert_eq!(current != rules_read(&no_update, d), d.bounds || d.values);
+        assert_eq!(current != rules_read(&no_nesting, d), d.bounds || d.values);
     }
 }

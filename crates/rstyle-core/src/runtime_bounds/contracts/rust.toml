@@ -94,6 +94,11 @@ record_locals = true
 # operand if it has one, and `members` names only the written fields. Other forms with
 # `..` add no operand.
 record_update_base = true
+# A struct expression in a field's place is that field's own `record_construction` operand,
+# and `let c = b.f` binds the value of `b.f` whether it moves or copies it. A type without
+# `rust:needs-drop` and without a destructor runs no code when it is moved, and rustc rejects
+# every later use of a moved place, so a read that compiles still finds the value stored.
+nested_records = true
 named_constants = true
 modular_literals = true
 float_bits = ["rust:f32.to_bits", "rust:f64.to_bits"]

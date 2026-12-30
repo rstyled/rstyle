@@ -323,6 +323,10 @@ pub struct PureExpressions {
     /// with its base, read after the named operands, which supplies each unnamed field.
     #[serde(default)]
     pub record_update_base: bool,
+    /// A record local also keeps a field of a disjoint product type without a destructor,
+    /// initialized by a construction in place or bound by value from such a field.
+    #[serde(default)]
+    pub nested_records: bool,
     /// Direct local writes have nonescaping places, RHS-before-place evaluation
     /// and a linear runtime path that omits inert item declarations.
     #[serde(default)]
@@ -1107,6 +1111,22 @@ casts = []
         }
         let parsed = Contracts::parse_all(&[&file(PURE)]).unwrap();
         assert!(!parsed.pure_expressions("t").unwrap().record_update_base);
+    }
+
+    #[test]
+    fn only_the_rust_profile_keeps_nested_records() {
+        let contracts = Contracts::embedded();
+        let nested = |namespace: &str| {
+            contracts
+                .pure_expressions(namespace)
+                .map(|profile| profile.nested_records)
+        };
+        assert_eq!(nested("rust"), Some(true));
+        for namespace in ["go", "cxx", "py"] {
+            assert_ne!(nested(namespace), Some(true), "{namespace}");
+        }
+        let parsed = Contracts::parse_all(&[&file(PURE)]).unwrap();
+        assert!(!parsed.pure_expressions("t").unwrap().nested_records);
     }
 
     #[test]

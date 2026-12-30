@@ -2,6 +2,7 @@
 //! then evaluate every initializer in source order, even the discarded ones.
 //! A base supplies only the fields that no initializer names.
 
+use super::super::destructure::{Allowance, Limits};
 use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::model::{DefinitionKind, TypeField};
 use std::collections::BTreeMap;
@@ -49,6 +50,18 @@ impl Evaluator<'_, '_, '_> {
         fields: &[TypeField],
         depth: usize,
     ) -> Option<BTreeMap<String, Scalar>> {
+        self.updated_within(node, fields, (depth, Allowance::default().budget()))
+    }
+
+    /// The updated fields within the budget of the record that holds them. The whole
+    /// level and every field kept from the base are charged before any written operand
+    /// is evaluated.
+    pub(in crate::cpg::bounds::scalars::expressions) fn updated_within(
+        &self,
+        node: &Node,
+        fields: &[TypeField],
+        (depth, budget): Limits<'_>,
+    ) -> Option<BTreeMap<String, Scalar>> {
         let names = node.members.as_deref()?;
         let (base, named) = node.children.split_last()?;
         let base = self.facts.body.node(base).ok()?;
@@ -60,11 +73,16 @@ impl Evaluator<'_, '_, '_> {
         {
             return None;
         }
+        // The stored map is shared, not copied.
         let origin = self.aggregate_local(base)?.into_record()?;
         if origin.len() != fields.len() {
             return None;
         }
+        let mut nested = budget.enter(fields.len())?;
         let types = named_types(fields, names)?;
+        for field in fields.iter().filter(|f| !names.contains(&f.name)) {
+            nested.keep(origin.get(&field.name)?)?;
+        }
         let depth = depth.checked_sub(1)?;
         let mut values = BTreeMap::new();
         for ((id, name), expected) in named.iter().zip(names).zip(types) {
@@ -72,7 +90,8 @@ impl Evaluator<'_, '_, '_> {
             if operand.ty.as_ref()? != expected {
                 return None;
             }
-            values.insert(name.clone(), self.value(operand, depth)?);
+            let value = self.field_value(operand, (depth, nested.share()))?;
+            values.insert(name.clone(), value);
         }
         for field in fields {
             let kept = origin.get(&field.name)?;

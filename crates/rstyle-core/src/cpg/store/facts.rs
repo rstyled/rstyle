@@ -151,7 +151,7 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
         asked.push_str(" parameter-entries=1 capture-sources=1 repeat-demands=1");
     }
     if bounds || values {
-        asked.push_str(" record-updates=1 byte-states=1");
+        asked.push_str(" record-updates=1 byte-states=1 nested-records=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -1044,8 +1044,12 @@ fn rules_read(profiles: &Profiles<'_>, demand: Demand) -> Vec<u8> {
         .pure_expressions
         .filter(|_| demand.bounds || demand.values);
     let scalar_rules = scalars.map(|rules| {
-        serde_json::to_vec(&(rules.record_update_base, &rules.byte_states))
-            .expect("scalar rules serialize")
+        let rules = (
+            rules.record_update_base,
+            rules.nested_records,
+            &rules.byte_states,
+        );
+        serde_json::to_vec(&rules).expect("scalar rules serialize")
     });
     [values, mark, flow, scalar_rules]
         .into_iter()
