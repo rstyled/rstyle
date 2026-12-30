@@ -1,7 +1,8 @@
 //! Declared field order and initializer order can differ. Match both by name,
 //! then evaluate every initializer in source order, even the discarded ones.
+//! A base supplies only the fields that no initializer names.
 
-use super::{Evaluator, Node, Scalar, TypeKind};
+use super::{Evaluator, Node, NodeKind, Scalar, TypeKind};
 use crate::cpg::model::{DefinitionKind, TypeField};
 use std::collections::BTreeMap;
 
@@ -26,15 +27,60 @@ impl Evaluator<'_, '_, '_> {
         let names = base.members.as_deref()?;
         let index = usize::try_from(read.member_index?).ok()?;
         let field = fields.get(index)?;
-        if names.len() != base.children.len()
-            || read.member.as_ref()? != &field.name
-            || read.ty.as_ref()? != &field.ty
-        {
+        if read.member.as_ref()? != &field.name || read.ty.as_ref()? != &field.ty {
             return None;
+        }
+        if names.len() != base.children.len() {
+            return self
+                .updated_fields(base, fields, depth)?
+                .remove(&field.name);
         }
         let types = initializer_types(fields, names)?;
         let position = names.iter().position(|name| name == &field.name)?;
         self.selected(base.children.iter().zip(types), position, depth)
+    }
+
+    /// The fields of a construction whose last operand is a base under the
+    /// producer contract. That base must be a direct read of an immutable local
+    /// of the same type with a known value for every declared field.
+    pub(in crate::cpg::bounds::scalars::expressions) fn updated_fields(
+        &self,
+        node: &Node,
+        fields: &[TypeField],
+        depth: usize,
+    ) -> Option<BTreeMap<String, Scalar>> {
+        let names = node.members.as_deref()?;
+        let (base, named) = node.children.split_last()?;
+        let base = self.facts.body.node(base).ok()?;
+        if !self.profile.record_update_base
+            || names.len() != named.len()
+            || base.kind != NodeKind::Identifier
+            || base.ty.is_none()
+            || base.ty != node.ty
+        {
+            return None;
+        }
+        let origin = self.aggregate_local(base)?.into_record()?;
+        if origin.len() != fields.len() {
+            return None;
+        }
+        let types = named_types(fields, names)?;
+        let depth = depth.checked_sub(1)?;
+        let mut values = BTreeMap::new();
+        for ((id, name), expected) in named.iter().zip(names).zip(types) {
+            let operand = self.facts.body.node(id).ok()?;
+            if operand.ty.as_ref()? != expected {
+                return None;
+            }
+            values.insert(name.clone(), self.value(operand, depth)?);
+        }
+        for field in fields {
+            let kept = origin.get(&field.name)?;
+            values
+                .entry(field.name.clone())
+                .or_insert_with(|| kept.clone());
+        }
+        Some(values)
     }
 }
 
@@ -42,12 +88,21 @@ pub(in crate::cpg::bounds::scalars::expressions) fn initializer_types<'a>(
     fields: &'a [TypeField],
     names: &[String],
 ) -> Option<Vec<&'a String>> {
-    if fields.len() != names.len() || fields.iter().any(|f| f.embedded || f.name.is_empty()) {
+    if fields.len() != names.len() {
+        return None;
+    }
+    // With as many names as fields, distinct names initialize every field.
+    named_types(fields, names)
+}
+
+/// The declared type of each named field. Each name must select a distinct
+/// declared field, and no declared field may be embedded or unnamed.
+fn named_types<'a>(fields: &'a [TypeField], names: &[String]) -> Option<Vec<&'a String>> {
+    if fields.iter().any(|f| f.embedded || f.name.is_empty()) {
         return None;
     }
     let mut unused: BTreeMap<_, _> = fields.iter().map(|f| (&f.name, &f.ty)).collect();
-    // Each declared field must be initialized exactly once. A duplicate name
-    // in either list leaves too few distinct entries for all removals.
+    // A duplicate name in either list leaves too few distinct entries for all removals.
     names.iter().map(|name| unused.remove(name)).collect()
 }
 

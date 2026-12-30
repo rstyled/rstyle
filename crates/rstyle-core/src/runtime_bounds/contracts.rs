@@ -319,6 +319,10 @@ pub struct PureExpressions {
     /// Immutable locals retain all primitive fields of a disjoint record.
     #[serde(default)]
     pub record_locals: bool,
+    /// A record construction with one operand more than its member names ends
+    /// with its base, read after the named operands, which supplies each unnamed field.
+    #[serde(default)]
+    pub record_update_base: bool,
     /// Direct local writes have nonescaping places, RHS-before-place evaluation
     /// and a linear runtime path that omits inert item declarations.
     #[serde(default)]
@@ -1087,6 +1091,22 @@ casts = []
         assert!(!accepted("other", "1", "t"));
         assert!(!accepted("example", "2", "t"));
         assert!(!accepted("example", "1", "other"));
+    }
+
+    #[test]
+    fn only_the_rust_profile_promises_a_record_update_base() {
+        let contracts = Contracts::embedded();
+        let base = |namespace: &str| {
+            contracts
+                .pure_expressions(namespace)
+                .map(|profile| profile.record_update_base)
+        };
+        assert_eq!(base("rust"), Some(true));
+        for namespace in ["go", "cxx", "py"] {
+            assert_ne!(base(namespace), Some(true), "{namespace}");
+        }
+        let parsed = Contracts::parse_all(&[&file(PURE)]).unwrap();
+        assert!(!parsed.pure_expressions("t").unwrap().record_update_base);
     }
 
     #[test]

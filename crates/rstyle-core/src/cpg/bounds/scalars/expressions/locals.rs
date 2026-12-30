@@ -289,6 +289,8 @@ impl<'a> Evaluator<'_, '_, 'a> {
 #[cfg(test)]
 mod record_reads;
 #[cfg(test)]
+mod record_updates;
+#[cfg(test)]
 mod rest;
 #[cfg(test)]
 mod tuple_reads;

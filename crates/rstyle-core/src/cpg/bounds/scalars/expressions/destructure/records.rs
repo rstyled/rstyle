@@ -81,9 +81,17 @@ impl<'a> Evaluator<'_, '_, 'a> {
         if node.kind != NodeKind::RecordConstruction
             || !self.plain(node)
             || record.fields.len() > MAX_FIELDS
-            || names.len() != node.children.len()
-            || names.is_empty()
         {
+            return None;
+        }
+        if names.len() != node.children.len() {
+            if record.overlay {
+                return None;
+            }
+            let values = self.updated_fields(node, record.fields, depth)?;
+            return Some(Scalar::Record(values.into()));
+        }
+        if names.is_empty() {
             return None;
         }
         let types = if record.overlay {

@@ -87,6 +87,10 @@ unit_tuple = true
 # its guard's false exit. A unit block without tail, `break;` and a finished `while` give `()`.
 unit_completions = true
 record_locals = true
+# A struct expression has its written field operands in source order, then its `..base`
+# operand if it has one, and `members` names only the written fields. Other forms with
+# `..` add no operand.
+record_update_base = true
 named_constants = true
 modular_literals = true
 float_bits = ["rust:f32.to_bits", "rust:f64.to_bits"]
