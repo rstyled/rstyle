@@ -362,3 +362,39 @@ fn without_nested_records_flat_records_keep_their_width() {
     assert_eq!(evaluate(outer(33, &[], 0), &off), None);
     assert_eq!(evaluate(outer(1, &[15, 14], 0), &off), None);
 }
+
+#[test]
+fn a_rebound_record_requires_one_base_and_a_stored_record() {
+    let doc: Document = serde_json::from_value(rebound(1, "y")).unwrap();
+    let profile = rust();
+    with_facts(&doc, "top", |facts| {
+        let mut eval = Evaluator {
+            facts,
+            profile: &profile,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        let init = facts.body.node("c.init").unwrap();
+        let base = facts.body.node(&init.children[0]).unwrap();
+        let record = |y| {
+            let b = [("k", Scalar::Int(1)), ("x", fields(1)), ("y", y)];
+            let b = b.into_iter().map(|(n, v)| (n.to_owned(), v));
+            Scalar::Record(b.collect::<BTreeMap<_, _>>().into())
+        };
+        eval.locals
+            .insert("b.binding".to_owned(), record(fields(1)));
+        assert!(eval.selected_record(init).is_some());
+
+        let mut malformed = init.clone();
+        malformed.children.clear();
+        assert!(eval.selected_record(&malformed).is_none());
+        malformed.children.extend_from_slice(&init.children);
+        malformed.children.extend_from_slice(&init.children);
+        assert!(eval.selected_record(&malformed).is_none());
+
+        eval.locals
+            .insert("b.binding".to_owned(), record(Scalar::Int(1)));
+        assert!(matches!(eval.local_field(init, base), Some(Scalar::Int(1))));
+        assert!(eval.selected_record(init).is_none());
+    });
+}
