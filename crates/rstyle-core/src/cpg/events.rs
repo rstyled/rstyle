@@ -626,7 +626,7 @@ fn target_id(target: &RefTarget) -> Result<&str, String> {
         .ok_or_else(|| format!("A {:?} target has no ID", target.kind))
 }
 
-fn has_modifier(definition: &Definition, modifier: &str) -> bool {
+pub(super) fn has_modifier(definition: &Definition, modifier: &str) -> bool {
     definition.modifiers.iter().any(|m| m == modifier)
 }
 

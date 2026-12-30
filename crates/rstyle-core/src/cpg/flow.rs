@@ -3,8 +3,11 @@
 //! give. Frontends emit the flow and the accesses; all of this is derived, never emitted.
 
 mod late;
+mod local_initialization;
+mod resources;
 mod results;
 pub use late::written_late;
+pub(crate) use resources::attach as attach_resource_writes;
 pub use results::ResultEdge;
 mod package_init;
 pub(crate) use package_init::attach as attach_package_readiness;
@@ -21,6 +24,12 @@ mod channels;
 pub(crate) use channels::attach as attach_channels;
 mod evaluation_order;
 pub(crate) use evaluation_order::attach as attach_evaluation_order;
+mod parameter_entries;
+pub use parameter_entries::ParameterEntry;
+mod projections;
+pub use projections::Profile as ProjectionProfile;
+mod capture_sources;
+pub use capture_sources::{CaptureSource, SlotUse, Step as SlotStep, Storage as SlotStorage};
 mod call_frames;
 pub(crate) use call_frames::attach as attach_call_frames;
 mod iterator_calls;
@@ -32,8 +41,10 @@ pub(crate) use selects::attach as attach_select_cases;
 mod iteration_storage;
 mod map_updates;
 mod range_items;
+mod repeat_demand;
 mod type_switch;
 pub(crate) use range_items::attach as attach_range_items;
+pub(crate) use repeat_demand::attach as attach_repeat_demands;
 pub(crate) use type_switch::attach as attach_type_switches;
 
 use super::model::{
@@ -507,6 +518,8 @@ struct Read<'f> {
 pub struct Reaching<'f> {
     pub definitions: Vec<Definition<'f>>,
     reads: Vec<Read<'f>>,
+    /// Strong writes that kill the previous definition at this vertex.
+    overwrites: BTreeMap<Vertex, BTreeSet<&'f str>>,
     before: Vec<Bits>,
     /// Definitions seen at consumption for each deferred read, indexed by its place in `reads`.
     late: HashMap<usize, Bits>,
@@ -546,16 +559,26 @@ impl<'f> Reaching<'f> {
             if access.mode != AccessMode::Write {
                 reads.push(Read { vertex, symbol });
             }
-            if access.mode == AccessMode::Write || strong.contains(access.node.as_str()) {
+            if access.mode == AccessMode::Write
+                || (access.mode == AccessMode::ReadWrite && strong.contains(access.node.as_str()))
+            {
                 overwrites.entry(vertex).or_default().insert(symbol);
             }
         }
         let stored = stored_on_completion(function, flow);
         let before = fixed_point(flow, &definitions, &overwrites, &stored);
+        // The solver needs the original target to distinguish a store from a read
+        // of the old value. Report the kill at the actual completion vertex.
+        for (target, completion) in stored {
+            if let Some(symbols) = overwrites.remove(&target) {
+                overwrites.entry(completion).or_default().extend(symbols);
+            }
+        }
 
         let inline = Self {
             definitions,
             reads,
+            overwrites,
             before,
             late: HashMap::new(),
         };
@@ -810,6 +833,12 @@ pub struct ExecutionEdge {
 /// A function's derived flow facts, in terms of the node IDs of its document.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Derived {
+    /// Direct local reads, keyed by node, only for a fully checked scalar flow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_initialization: BTreeMap<String, local_initialization::Read>,
+    /// Last declared resource writes on a complete straight path to normal exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_exit: Option<resources::ResourceExit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_readiness: Option<package_init::Readiness>,
     /// Reachable returns at the program boundary and their effect on pending asynchronous calls.
@@ -858,6 +887,10 @@ pub struct Derived {
     /// Types and finite items offered by range iteration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub range_items: BTreeMap<String, range_items::RangeItems>,
+    /// Constant operands of repeats, by operand: how many times each evaluation of the repeat
+    /// evaluates one. Any other operand is evaluated once, and has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repeat_demands: BTreeMap<String, repeat_demand::Demand>,
     /// Reachable operations with no successor because execution permanently blocks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub permanent_blocks: BTreeMap<String, String>,
@@ -870,6 +903,14 @@ pub struct Derived {
     /// Address-taking and closure sites with a known loop binding lifetime.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub iteration_storage: Vec<iteration_storage::IterationStorage>,
+    /// Closures made in this flow whose environment the producer's contract and the graph
+    /// prove, by node: what each slot holds, the definitions a stored value comes from, and the
+    /// reads of it in the closure's body. Data edges and every other field are as without it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capture_sources: BTreeMap<String, Vec<CaptureSource>>,
+    /// Argument parts at the first operation, indexed by binding symbol.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_entries: BTreeMap<String, ParameterEntry>,
     pub standing: Standing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
@@ -928,14 +969,14 @@ fn each_reached<'f>(
 }
 
 /// The status a document or the function itself declares of a coverage entry.
-fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
+pub(super) fn declared((document, function): Entries<'_>, name: &str) -> Option<Status> {
     function
         .and_then(|declarations| declarations.get(name))
         .or_else(|| document.get(name))
         .map(|capability| capability.status)
 }
 
-fn usable(status: Option<Status>) -> bool {
+pub(super) fn usable(status: Option<Status>) -> bool {
     matches!(status, Some(Status::Supported | Status::Approximated))
 }
 
@@ -989,10 +1030,13 @@ fn written_in_part<'f>(function: &'f Function, flow: &Flow<'f>) -> BTreeSet<&'f 
 }
 
 /// A coverage table and the function's own override of it.
-type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
+pub(super) type Entries<'c> = (&'c Declarations, Option<&'c Declarations>);
 
 /// The layers and capabilities a function is covered by.
-fn entries<'c>(coverage: &'c Coverage, function: &'c Function) -> (Entries<'c>, Entries<'c>) {
+pub(super) fn entries<'c>(
+    coverage: &'c Coverage,
+    function: &'c Function,
+) -> (Entries<'c>, Entries<'c>) {
     let own = function.coverage.as_ref();
     let layers = (&coverage.layers, own.and_then(|own| own.layers.as_ref()));
     let capabilities = (
@@ -1033,6 +1077,16 @@ pub fn syntax_gap(coverage: &Coverage, function: &Function) -> Option<&'static s
         .then_some(UNMODELED_SYNTAX)
 }
 
+/// Whether a frontend holds a function's whole tree with its children in the order they're
+/// evaluated, and gives its control flow. Like the flow facts, this accepts an approximated
+/// flow: an edge that is missing or wrong is for the reader to rule out.
+pub fn whole(coverage: &Coverage, function: &Function) -> bool {
+    let (layers, capabilities) = entries(coverage, function);
+    syntax_gap(coverage, function).is_none()
+        && usable(declared(layers, "cfg"))
+        && declared(capabilities, "evaluation-order") == Some(Status::Supported)
+}
+
 /// Why a function's tree isn't all of it, written as the reason's own text. Spelled as an
 /// alias, so deriving `Deserialize` doesn't borrow from what's read.
 pub type SyntaxGap = Option<&'static str>;
@@ -1071,6 +1125,12 @@ pub mod syntax_gap_text {
 /// be said to be unused.
 pub fn with_accesses<'f>(coverage: &Coverage, function: &'f Function) -> Result<Flow<'f>, String> {
     let flow = declared_flow(coverage, function)?;
+    complete_accesses(coverage, function)?;
+    Ok(flow)
+}
+
+/// Why a function's syntax, accesses, aliasing or call resolution are not all known, if not.
+fn complete_accesses(coverage: &Coverage, function: &Function) -> Result<(), String> {
     let (_, capabilities) = entries(coverage, function);
     if let Some(gap) = syntax_gap(coverage, function) {
         return Err(gap.into());
@@ -1085,7 +1145,7 @@ pub fn with_accesses<'f>(coverage: &Coverage, function: &'f Function) -> Result<
     if !usable(declared(capabilities, "resolution")) {
         return Err("The frontend does not say what this function's calls resolve to".into());
     }
-    Ok(flow)
+    Ok(())
 }
 
 /// Everything derived of a function under this coverage. Unknown where the frontend emits
@@ -1100,9 +1160,14 @@ pub fn derive(coverage: &Coverage, function: &Function, tables: &Tables<'_>) -> 
         let derived = derived_of(coverage, (function, &flow), tables);
         Some((closure.node.clone(), derived))
     });
-    Derived {
+    let derived = Derived {
         closures: closures.collect(),
         ..derived_of(coverage, (function, &flow), tables)
+    };
+    let reads = local_initialization::inspect((coverage, function), tables, &flow, &derived);
+    Derived {
+        local_initialization: reads.unwrap_or_default(),
+        ..derived
     }
 }
 
@@ -1118,8 +1183,11 @@ fn derived_of(
     let aliased = changed_elsewhere(function, flow);
     let late = written_late(function, flow);
     let unshown: BTreeSet<&str> = aliased.union(&late).copied().collect();
-    let data =
-        accesses_recorded(coverage, function).then(|| data_edges(function, flow, &unshown, tables));
+    let reaching =
+        accesses_recorded(coverage, function).then(|| Reaching::of(function, flow, tables));
+    let data = reaching
+        .as_ref()
+        .map(|reaching| data_edges((function, flow), reaching, &unshown, tables));
 
     let (control, too_large) = control_edges(flow, &post);
     let read = (data.is_some(), capabilities, tables.wording());
@@ -1128,6 +1196,29 @@ fn derived_of(
     let (iteration_storage, iteration_phases) =
         iteration_storage::derive(tables, function, flow, &dominators);
 
+    let inputs = reaching.as_ref().zip(data.as_deref());
+    Derived {
+        parameter_entries: parameter_entries::derive((function, flow), tables, inputs, &reasons),
+        dominators: tree_map(flow, &dominators),
+        post_dominators: tree_map(flow, &post),
+        data,
+        control,
+        execution: execution_edges(flow, &dominators),
+        results: results::derive(function, (flow, &dominators, &post), tables),
+        iteration_storage,
+        iteration_phases,
+        loops: loops(flow),
+        permanent_blocks: permanent_blocks(tables, function, flow),
+        capture_sources: capture_sources::derive(
+            (coverage, tables),
+            (function, flow),
+            (reaching.as_ref(), &unshown),
+        ),
+        ..coverage_summary(reasons, capabilities)
+    }
+}
+
+fn coverage_summary(reasons: Vec<String>, capabilities: Entries<'_>) -> Derived {
     Derived {
         standing: match reasons.is_empty() {
             true => Standing::Known,
@@ -1138,16 +1229,6 @@ fn derived_of(
             Some(Status::Supported) => Vec::new(),
             _ => vec!["Unwinding and exceptions are not transfers here".into()],
         },
-        dominators: tree_map(flow, &dominators),
-        post_dominators: tree_map(flow, &post),
-        data,
-        control,
-        execution: execution_edges(flow, &dominators),
-        results: results::derive(function, flow, &dominators, &post),
-        iteration_storage,
-        iteration_phases,
-        loops: loops(flow),
-        permanent_blocks: permanent_blocks(tables, function, flow),
         ..Derived::default()
     }
 }
@@ -1210,16 +1291,19 @@ fn tree_map(flow: &Flow<'_>, tree: &Tree) -> BTreeMap<String, String> {
 }
 
 /// Each read with each write it can see; one of a symbol something else can change too is
-/// approximate.
+/// approximate. A closure's change confined to one scalar item of a tuple binding that a read
+/// provably doesn't see gives that read no edge.
 fn data_edges(
-    function: &Function,
-    flow: &Flow<'_>,
+    (function, flow): (&Function, &Flow<'_>),
+    reaching: &Reaching<'_>,
     unshown: &BTreeSet<&str>,
     tables: &Tables<'_>,
 ) -> Vec<DataEdge> {
-    Reaching::of(function, flow, tables)
+    let parts = projections::Parts::of(function, tables);
+    reaching
         .data_dependence()
         .into_iter()
+        .filter(|&(source, target, symbol)| !parts.apart(flow.id(source), flow.id(target), symbol))
         .map(|(source, target, symbol)| DataEdge {
             source: flow.id(source).to_owned(),
             target: flow.id(target).to_owned(),

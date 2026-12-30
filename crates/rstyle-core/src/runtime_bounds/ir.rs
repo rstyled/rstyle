@@ -13,6 +13,9 @@ pub struct Program {
     pub formals: Vec<Formal>,
     /// Provenance of each length input.
     pub extents: Vec<Extent>,
+    /// Another body may run where this function is called, so this one shows no caller's cost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaceable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

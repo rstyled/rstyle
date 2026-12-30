@@ -74,6 +74,17 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// A two-case, irrefutable disjunction followed by a wildcard.
+struct Retry<'a> {
+    first: &'a str,
+    second: &'a str,
+    pattern: &'a str,
+    guard: &'a str,
+    condition: &'a str,
+    hit: &'a str,
+    fallback: &'a str,
+}
+
 /// A recorded transfer.
 struct Edge<'a> {
     source: &'a str,
@@ -89,12 +100,22 @@ struct Coroutine<'a> {
     outer_scopes: usize,
 }
 
-/// What the walk reads of a function besides its tree: which calls never return, and which
-/// operators are calls, whose operands are evaluated in the order they are written.
+/// Where an `asm!` invocation continues: at each of its label blocks, and where it is
+/// written unless the compiler's `noreturn` option says it cannot.
+pub struct AsmExits {
+    pub inputs: Vec<String>,
+    pub labels: Vec<String>,
+    pub noreturn: bool,
+}
+
+/// What the walk reads of a function besides its tree: which calls never return, which
+/// operators are calls, whose operands are evaluated in the order they are written, and
+/// where `asm!` invocations continue.
 pub struct Inputs<'a> {
     pub root: &'a str,
     pub diverging: &'a HashSet<String>,
     pub refs: &'a [Value],
+    pub asm: &'a HashMap<String, AsmExits>,
 }
 
 /// What every flow of a function reads: its nodes by ID, and what the inputs say of them.
@@ -102,12 +123,14 @@ struct Tree<'a> {
     nodes: HashMap<&'a str, &'a Value>,
     diverging: &'a HashSet<String>,
     overloaded: HashSet<&'a str>,
+    asm: &'a HashMap<String, AsmExits>,
 }
 
 struct Walk<'t, 'a> {
     nodes: &'t HashMap<&'a str, &'a Value>,
     diverging: &'a HashSet<String>,
     overloaded: &'t HashSet<&'a str>,
+    asm: &'a HashMap<String, AsmExits>,
     scopes: Vec<Scope<'a>>,
     /// Each coroutine being walked, innermost last.
     coroutines: Vec<Coroutine<'a>>,
@@ -128,6 +151,7 @@ pub fn cfg(nodes: &[Value], inputs: Inputs<'_>) -> Value {
             .iter()
             .filter_map(|reference| reference["node"].as_str())
             .collect(),
+        asm: inputs.asm,
     };
     let mut cfg = tree.flow(&[inputs.root], "");
     let closures: Vec<Value> = nodes
@@ -160,6 +184,7 @@ impl<'a> Tree<'a> {
             nodes: &self.nodes,
             diverging: self.diverging,
             overloaded: &self.overloaded,
+            asm: self.asm,
             scopes: Vec::new(),
             coroutines: Vec::new(),
             edges: Vec::new(),
@@ -250,15 +275,35 @@ impl<'a> Walk<'_, 'a> {
             "propagate" | "return" | "break" | "continue" => {
                 self.jump((id, node), &children, incoming)
             }
+            _ if self.asm.contains_key(id) => self.assembly(id, incoming),
             _ => {
                 let evaluated = self.sequence(&children, incoming);
                 let done = self.vertex(id, evaluated);
-                match self.diverging.contains(id) && node["kind"] == "call" {
+                match self.diverging.contains(id) {
                     true => Vec::new(),
                     false => done,
                 }
             }
         }
+    }
+
+    /// An `asm!` invocation evaluates before its label blocks: it continues at each as a
+    /// case, and where it is written unless it never returns. Each block that completes
+    /// continues there too; a block that leaves by `break`, `continue` or `return` does not.
+    fn assembly(&mut self, id: &'a str, incoming: Transfers<'a>) -> Transfers<'a> {
+        let asm = self.asm;
+        let exits = &asm[id];
+        let inputs = exits.inputs.iter().map(String::as_str).collect::<Vec<_>>();
+        let evaluated = self.sequence(&inputs, incoming);
+        let at = self.vertex(id, evaluated);
+        let mut finished = match exits.noreturn {
+            true => Vec::new(),
+            false => at.clone(),
+        };
+        for label in &exits.labels {
+            finished.extend(self.visit(label, retagged(&at, "case")));
+        }
+        finished
     }
 
     // rstyle-allow(mutation_per_target): a walk accumulates its transfers and scopes in self by design
@@ -375,8 +420,7 @@ impl<'a> Walk<'_, 'a> {
         self.vertex(id, flowing)
     }
 
-    /// A match's arms leave what it tests, and rejoin at its own vertex. A guard that fails
-    /// falls to the next arm.
+    /// A failed guard can try another alternative before leaving its arm.
     fn selection(
         &mut self,
         id: &'a str,
@@ -384,7 +428,19 @@ impl<'a> Walk<'_, 'a> {
         incoming: Transfers<'a>,
     ) -> Transfers<'a> {
         let tested = self.visit(children[0], incoming);
-        let arms = &children[1..];
+        let finished = self.arm_transfers(children[0], &children[1..], tested);
+        self.vertex(id, finished)
+    }
+
+    fn arm_transfers(
+        &mut self,
+        subject: &str,
+        arms: &[&'a str],
+        tested: Transfers<'a>,
+    ) -> Transfers<'a> {
+        if let Some(retry) = self.retry_pair(subject, arms) {
+            return self.retry_flow(retry, tested);
+        }
         let mut finished = Vec::new();
         let mut failed = Vec::new();
         for (position, arm) in arms.iter().enumerate() {
@@ -398,7 +454,112 @@ impl<'a> Walk<'_, 'a> {
             failed = guard_failed;
         }
 
-        self.vertex(id, finished)
+        finished
+    }
+
+    /// Both tuple patterns bind on every pass. A failed guard must enter
+    /// the second alternative before the final wildcard becomes reachable.
+    fn retry_pair(&self, subject: &str, arms: &[&'a str]) -> Option<Retry<'a>> {
+        let &[candidate, fallback] = arms else {
+            return None;
+        };
+        let subject = self.nodes[subject];
+        let arm = children_of(self.nodes[candidate]);
+        let other = children_of(self.nodes[fallback]);
+        let &[pattern, guard, hit] = arm.as_slice() else {
+            return None;
+        };
+        let &[wildcard, _] = other.as_slice() else {
+            return None;
+        };
+        let alternatives = children_of(self.nodes[pattern]);
+        let &[first, second] = alternatives.as_slice() else {
+            return None;
+        };
+        let conditions = children_of(self.nodes[guard]);
+        let &[condition] = conditions.as_slice() else {
+            return None;
+        };
+        if self.nodes[candidate]["kind"] != "match_arm"
+            || self.nodes[fallback]["kind"] != "match_arm"
+            || self.nodes[wildcard]["type"] != subject["type"]
+            || subject["kind"] != "tuple"
+            || children_of(subject).len() != 2
+            || subject["type"].as_str().is_none()
+            || self.nodes[pattern]["kind"] != "pattern_or"
+            || self.nodes[pattern]["type"] != subject["type"]
+            || self.nodes[guard]["kind"] != "match_guard"
+            || self.nodes[wildcard]["kind"] != "pattern_wildcard"
+            || !self.flat_pair(first, subject)
+            || !self.flat_pair(second, subject)
+        {
+            return None;
+        }
+        Some(Retry {
+            first,
+            second,
+            pattern,
+            guard,
+            condition,
+            hit,
+            fallback,
+        })
+    }
+
+    fn flat_pair(&self, pattern: &str, subject: &Value) -> bool {
+        let row = self.nodes[pattern];
+        let parts = children_of(row);
+        if row["kind"] != "pattern_tuple" || row["type"] != subject["type"] || parts.len() != 2 {
+            return false;
+        }
+        let mut bindings = 0;
+        for (id, field) in parts.into_iter().zip(children_of(subject)) {
+            let node = self.nodes[id];
+            if !children_of(node).is_empty()
+                || node["type"].as_str().is_none()
+                || node["type"] != self.nodes[field]["type"]
+            {
+                return false;
+            }
+            match node["kind"].as_str() {
+                Some("pattern_binding") if node["binding_mode"] == "value" => bindings += 1,
+                Some("pattern_wildcard") => {}
+                _ => return false,
+            }
+        }
+        bindings == 1
+    }
+
+    // The guard subtree is recorded once. Its wrapper dispatches a false
+    // outcome to the remaining case, then to default once it is exhausted.
+    // This finite retry is not a loop back edge.
+    fn retry_flow(&mut self, retry: Retry<'a>, tested: Transfers<'a>) -> Transfers<'a> {
+        let (yes, no) = self.first_alternative(&retry, tested);
+        let success = self.visit(retry.hit, yes);
+        let miss = self.retry_dispatch(&retry, no);
+        joined(success, miss)
+    }
+
+    fn first_alternative(
+        &mut self,
+        retry: &Retry<'a>,
+        tested: Transfers<'a>,
+    ) -> (Transfers<'a>, Transfers<'a>) {
+        let first = self.visit(retry.first, retagged(&tested, "case"));
+        let join = self.vertex(retry.pattern, first);
+        self.condition(retry.condition, join)
+    }
+
+    fn retry_dispatch(&mut self, retry: &Retry<'a>, failed: Transfers<'a>) -> Transfers<'a> {
+        let dispatch = self.vertex(retry.guard, failed);
+        self.rejoin_guard(retry, retagged(&dispatch, "case"));
+        let (miss, _) = self.arm(retry.fallback, retagged(&dispatch, "default"));
+        miss
+    }
+
+    fn rejoin_guard(&mut self, retry: &Retry<'a>, incoming: Transfers<'a>) {
+        let second = self.visit(retry.second, incoming);
+        self.connect(&second, retry.pattern);
     }
 
     fn catches_all(&self, arm: &str) -> bool {
@@ -503,17 +664,27 @@ impl<'a> Walk<'_, 'a> {
         joined(bound, failed)
     }
 
-    /// The value of an assignment is evaluated before the place it is written to.
+    /// The value of an assignment is evaluated before the place it is written to. A
+    /// generated release of the old value is the last child in the tree and runs between
+    /// them: the node of the place stands for the write.
     fn assignment(
         &mut self,
         id: &'a str,
         children: &[&'a str],
         incoming: Transfers<'a>,
     ) -> Transfers<'a> {
-        let order: Vec<&'a str> = children.iter().take(2).rev().copied().collect();
+        let order: Vec<&'a str> = match *children {
+            [target, value, .., last] if self.is_release(last) => vec![value, last, target],
+            _ => children.iter().take(2).rev().copied().collect(),
+        };
         let evaluated = self.sequence(&order, incoming);
 
         self.vertex(id, evaluated)
+    }
+
+    fn is_release(&self, id: &str) -> bool {
+        let node = self.nodes[id];
+        node["synthetic"] == true && node["original_kind"] == "scope_call"
     }
 
     /// A built-in compound assignment evaluates its value first; an overloaded one is a
@@ -606,3 +777,6 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

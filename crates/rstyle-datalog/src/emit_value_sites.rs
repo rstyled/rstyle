@@ -178,30 +178,38 @@ impl<'f> Returns<'_, 'f> {
             if node.kind == NodeKind::Closure {
                 continue;
             }
-            let returning = node.kind == NodeKind::Return;
-            if returning && self.bare_result(node) {
-                visit(node);
+            if node.kind == NodeKind::Return {
+                self.operands(node, &mut visit)?;
             }
             for id in &node.children {
-                let child = self.body.node(id)?;
-                if returning {
-                    visit(child);
-                }
-                pending.push(child);
+                pending.push(self.body.node(id)?);
             }
         }
         Ok(())
     }
 
-    // A bare return can read named results directly. Its reads participate in def-use.
-    fn bare_result(&self, node: &Node) -> bool {
-        node.children.is_empty()
-            && self
-                .body
-                .function
-                .accesses
-                .iter()
-                .any(|a| a.node == node.id && a.mode == AccessMode::Read)
+    fn operands(&self, node: &Node, visit: &mut impl FnMut(&Node)) -> Result<(), String> {
+        let mut bare = true;
+        for id in &node.children {
+            let child = self.body.node(id)?;
+            if self.body.return_operand(child)? {
+                visit(child);
+                bare = false;
+            }
+        }
+        // A bare return can read named results directly. Its reads participate in def-use.
+        if bare && self.reads_result(node) {
+            visit(node);
+        }
+        Ok(())
+    }
+
+    fn reads_result(&self, node: &Node) -> bool {
+        self.body
+            .function
+            .accesses
+            .iter()
+            .any(|a| a.node == node.id && a.mode == AccessMode::Read)
     }
 
     fn has_value(&self, ty: Option<&str>) -> bool {

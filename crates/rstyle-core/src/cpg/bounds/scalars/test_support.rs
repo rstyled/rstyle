@@ -1,7 +1,7 @@
 //! Run scalar transfer functions with the same body, type and source indexes
 //! used by the values query, including for edited negative controls.
 use super::{Facts, Node, NodeKind, Walk};
-use crate::cpg::model::Document;
+use crate::cpg::model::{Document, Unit};
 use crate::cpg::source::Sources;
 use crate::cpg::tree::{Body, Tables};
 
@@ -23,6 +23,15 @@ pub(in crate::cpg::bounds) fn with_facts(
     test: impl FnOnce(&Facts<'_, '_>),
 ) {
     let unit = doc.unit.as_ref().unwrap();
+    let tables = Tables::for_producer(unit, &doc.producer).unwrap();
+    with_tables((unit, &tables), name, test);
+}
+
+pub(super) fn with_tables(
+    (unit, tables): (&Unit, &Tables<'_>),
+    name: &str,
+    test: impl FnOnce(&Facts<'_, '_>),
+) {
     let function = unit
         .functions
         .as_ref()
@@ -32,7 +41,7 @@ pub(in crate::cpg::bounds) fn with_facts(
         .expect("missing fixture function");
     let facts = Facts {
         body: &Body::new(function).unwrap(),
-        tables: &Tables::for_producer(unit, &doc.producer).unwrap(),
+        tables,
         sources: &Sources::new(unit).unwrap(),
         pointer_bits: unit.target.pointer_width.try_into().unwrap(),
         destructors_are_calls: false,

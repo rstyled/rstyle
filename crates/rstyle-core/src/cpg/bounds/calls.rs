@@ -137,7 +137,7 @@ impl<'a> Collector<'_, '_, 'a> {
         let Some(declared) = self.facts.declared(reference) else {
             return (Callee::Unresolved, None);
         };
-        if !self.facts.interface_member(declared) {
+        if !self.facts.tables.interface_member(declared) {
             let operation = declared.operation.clone();
             return self.classified(declared, operation, self.callback_status(node, declared));
         }
@@ -158,7 +158,7 @@ impl<'a> Collector<'_, '_, 'a> {
         };
         let calls_back = self.callback_status(node, implementation);
         // An interface's own default body has no implementation key.
-        let operation = (!self.facts.interface_member(implementation))
+        let operation = (!self.facts.tables.interface_member(implementation))
             .then(|| implementation.operation.clone())
             .flatten();
         self.classified(implementation, operation, calls_back)

@@ -50,9 +50,7 @@ impl<'a> Facts<'_, 'a> {
     }
 
     pub fn adjusted_of(&self, node: &Node) -> bool {
-        node.adjustments
-            .as_ref()
-            .is_some_and(|adjustments| !adjustments.is_empty())
+        node.has_adjustments()
     }
 
     /// A primitive integer with an exact width the analysis models. An unbounded integer reads as
@@ -149,13 +147,6 @@ impl<'a> Facts<'_, 'a> {
             _ => reference.target.as_ref()?.id.as_deref()?,
         };
         self.tables.definition(id).ok()
-    }
-
-    /// A member of an interface (Rust trait) rather than of an implementation.
-    pub fn interface_member(&self, definition: &Definition) -> bool {
-        self.tables
-            .named_definition(definition.owner.as_deref())
-            .is_some_and(|owner| owner.kind == DefinitionKind::Trait)
     }
 
     /// The node's location as the program records it.

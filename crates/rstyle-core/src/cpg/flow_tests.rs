@@ -133,6 +133,155 @@ fn bare(edges: &[(&'static str, &'static str, &'static str)]) -> Function {
     .function()
 }
 
+mod resources {
+    use super::{ENTRY, EXIT, bare, coverage, unit};
+    use crate::cpg::flow::{Derived, attach_resource_writes, derive};
+    use crate::cpg::model::{Function, NodeKind};
+    use crate::cpg::tree::Tables;
+    use crate::runtime_bounds::contracts::Contracts;
+    use serde_json::{Value, json};
+
+    const PROFILE: &str = r#"
+schema = "rstyle.library-contracts/1"
+namespace = "sample"
+[resources]
+producer = { name = "frontend", versions = ["1"] }
+extension = "sample:effects"
+writes = "outputs"
+"#;
+
+    fn sequence(first: &'static str, last: &'static str, observations: Value) -> Function {
+        let mut f = bare(&[
+            (ENTRY, first, "normal"),
+            (first, last, "normal"),
+            (last, "root", "normal"),
+            ("root", EXIT, "normal"),
+        ]);
+        for n in &mut f.nodes {
+            if n.id == "root" {
+                n.kind = NodeKind::Block;
+                n.children = vec![first.to_owned(), last.to_owned()];
+            } else {
+                n.kind = NodeKind::Unsupported;
+            }
+        }
+        f.extensions =
+            Some(serde_json::from_value(json!({"sample:effects":observations})).unwrap());
+        f
+    }
+
+    fn observe(f: &Function, contracted: bool) -> Derived {
+        let contracts = Contracts::parse_all(&[PROFILE]).unwrap();
+        let unit = unit("sample");
+        let tables = if contracted {
+            Tables::with_contracts(&unit, &contracts)
+        } else {
+            Tables::new(&unit)
+        }
+        .unwrap();
+        let mut facts = derive(&coverage("supported", "supported"), f, &tables);
+        attach_resource_writes(&tables, f, &mut facts);
+        facts
+    }
+
+    fn rows() -> Value {
+        json!({
+            "one": {"outputs": {"implicit": ["a","b"], "explicit":[]}},
+            "two": {"outputs": {"implicit": [], "explicit":["b"]}}
+        })
+    }
+
+    #[test]
+    fn resource_writers_follow_execution_order_and_kill_only_matching_names() {
+        let forward = sequence("one", "two", rows());
+        let back = sequence("two", "one", rows());
+        let a = observe(&forward, true).resource_exit.unwrap();
+        let b = observe(&back, true).resource_exit.unwrap();
+        assert_eq!(a.exit, EXIT);
+        assert_eq!(a.sites, ["one", "two"]);
+        assert_eq!(b.sites, ["two", "one"]);
+        assert_eq!(a.last_writes["a"], b.last_writes["a"]);
+        assert_eq!(a.last_writes["b"].node, "two");
+        assert!(!a.last_writes["b"].implicit);
+        assert_eq!(b.last_writes["b"].node, "one");
+        assert!(b.last_writes["b"].implicit);
+    }
+
+    #[test]
+    fn a_known_empty_set_requires_a_contract_and_every_observation() {
+        let empty = json!({"outputs": {"implicit": [], "explicit":[]}});
+        let mut f = sequence("one", "two", json!({"one":empty, "two":empty}));
+        let summary = observe(&f, true).resource_exit.unwrap();
+        assert!(summary.last_writes.is_empty());
+        assert!(observe(&f, false).resource_exit.is_none());
+        f.extensions = None;
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+
+    #[test]
+    fn a_resource_summary_requires_exact_source_sites() {
+        let mut extra = rows();
+        extra["two"]["unaccounted"] = json!(true);
+        for malformed in [extra, json!([rows()])] {
+            let f = sequence("one", "two", malformed);
+            assert!(observe(&f, true).resource_exit.is_none());
+        }
+        let mut f = sequence("one", "two", rows());
+        let at = f.nodes.iter().position(|n| n.id == "two").unwrap();
+        f.nodes[at].synthetic = true;
+        assert!(observe(&f, true).resource_exit.is_none());
+        f.nodes[at].synthetic = false;
+        f.nodes[at].kind = NodeKind::Call;
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+
+    #[test]
+    fn inconsistent_dominator_trees_cannot_supply_a_resource_path() {
+        let contracts = Contracts::parse_all(&[PROFILE]).unwrap();
+        let sample = unit("sample");
+        let tables = Tables::with_contracts(&sample, &contracts).unwrap();
+        let mut f = sequence("one", "two", rows());
+        let mut facts = observe(&f, true);
+        assert!(facts.resource_exit.is_some());
+        facts.dominators.remove("two");
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+
+        let mut facts = observe(&f, true);
+        facts.post_dominators.insert("root".into(), "past".into());
+        facts.dominators.insert("past".into(), "root".into());
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+
+        let mut facts = observe(&f, true);
+        f.cfg.exits.clear();
+        attach_resource_writes(&tables, &f, &mut facts);
+        assert!(facts.resource_exit.is_none());
+    }
+
+    #[test]
+    fn resource_writes_require_disjoint_complete_names_and_a_linear_path() {
+        for invalid in [
+            json!({"implicit":["a","a"],"explicit":[]}),
+            json!({"implicit":["a"],"explicit":["a"]}),
+            json!({"implicit":[""],"explicit":[]}),
+            json!({"implicit":[]}),
+            json!({"implicit":[],"explicit":[], "extra":true}),
+        ] {
+            let mut observations = rows();
+            observations["two"]["outputs"] = invalid;
+            let f = sequence("one", "two", observations);
+            assert!(observe(&f, true).resource_exit.is_none());
+        }
+        let mut f = sequence("one", "two", rows());
+        let mut bypass = f.cfg.edges[0].clone();
+        bypass.id = "bypass".into();
+        bypass.target = "two".into();
+        f.cfg.edges.push(bypass);
+        assert!(observe(&f, true).resource_exit.is_none());
+    }
+}
+
 fn parent(flow: &Flow<'_>, tree: &super::flow::Tree, id: &str) -> Option<String> {
     tree.parent(flow.vertex(id).unwrap())
         .map(|parent| flow.id(parent).to_owned())
@@ -682,6 +831,53 @@ fn a_frontend_that_emits_no_flow_leaves_every_function_unknown_not_empty() {
 }
 
 #[test]
+fn a_function_is_whole_when_its_tree_is_and_it_has_a_flow() {
+    let function = bare(DIAMOND);
+    let stated = |status: &str| {
+        let entry = json!({"status": status, "description": "stated"});
+        serde_json::from_value(entry).unwrap()
+    };
+    let covered = |ast: &str, cfg: &str, order: &str| {
+        let mut coverage = coverage(cfg, "supported");
+        coverage.layers.insert("ast".into(), stated(ast));
+        let order = stated(order);
+        coverage
+            .capabilities
+            .insert("evaluation-order".into(), order);
+        coverage
+    };
+    let whole =
+        |ast: &str, cfg: &str| super::flow::whole(&covered(ast, cfg, "supported"), &function);
+    assert!(whole("supported", "supported"));
+    assert!(whole("supported", "approximated"));
+    assert!(!whole("approximated", "supported"));
+    for absent in ["unsupported", "unknown", "not_applicable"] {
+        assert!(!whole("supported", absent));
+    }
+    assert!(!super::flow::whole(
+        &coverage("supported", "supported"),
+        &function
+    ));
+
+    for order in ["approximated", "unsupported", "unknown"] {
+        let coverage = covered("supported", "supported", order);
+        assert!(!super::flow::whole(&coverage, &function), "{order}");
+    }
+    let mut unstated = covered("supported", "supported", "supported");
+    unstated.capabilities.remove("evaluation-order");
+    assert!(!super::flow::whole(&unstated, &function));
+
+    // A function's own coverage comes before its unit's.
+    let mut own = function.clone();
+    let approximated = json!({"capabilities": {"evaluation-order":
+        {"status": "approximated", "description": "stated"}}});
+    own.coverage = serde_json::from_value(approximated).unwrap();
+    let coverage = covered("supported", "supported", "supported");
+    assert!(super::flow::whole(&coverage, &function));
+    assert!(!super::flow::whole(&coverage, &own));
+}
+
+#[test]
 fn flow_without_accesses_keeps_control_and_says_data_is_unknown() {
     let function = Shape {
         edges: DIAMOND,
@@ -795,6 +991,155 @@ mod return_values {
             }))
             .unwrap(),
         );
+    }
+
+    #[test]
+    fn a_cleanup_without_a_source_operand_does_not_supply_a_return_value() {
+        let mut f = bare(&[
+            (ENTRY, "callee", "normal"),
+            ("callee", "receiver", "normal"),
+            ("receiver", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        f.root = "ret".into();
+        for node in &mut f.nodes {
+            if node.id == "ret" {
+                node.kind = NodeKind::Return;
+                node.children = vec!["cleanup".into()];
+                continue;
+            }
+            node.synthetic = true;
+            node.provenance.origin = super::super::model::Origin::Desugaring;
+            node.provenance.construct = Some("scope".into());
+            if node.id == "cleanup" {
+                node.children = vec!["callee".into(), "receiver".into()];
+            } else {
+                node.kind = NodeKind::Identifier;
+            }
+        }
+        let coverage = coverage("supported", "supported");
+        let flow = flow_in("sample", &coverage, &f);
+        assert!(flow.results.is_empty());
+        assert_eq!(flow.dominators["ret"], "cleanup");
+        assert_eq!(flow.post_dominators["cleanup"], "ret");
+        let receiver = f.nodes.iter_mut().find(|n| n.id == "receiver").unwrap();
+        receiver.synthetic = false;
+        receiver.provenance.origin = super::super::model::Origin::Source;
+        receiver.provenance.construct = None;
+        let wrapped = flow_in("sample", &coverage, &f);
+        assert_eq!(wrapped.results.len(), 1);
+        assert_eq!(wrapped.results[0].source, "cleanup");
+
+        // A visible source child must not hide a broken sibling.
+        node(&mut f, "cleanup").children[0] = "absent".into();
+        assert!(flow_in("sample", &coverage, &f).results.is_empty());
+    }
+
+    fn return_with_cleanup() -> Function {
+        let mut f = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "callee", "normal"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ]);
+        f.root = "ret".into();
+        node(&mut f, "expr").kind = NodeKind::Identifier;
+        node(&mut f, "ret").children.push("cleanup".into());
+        node(&mut f, "cleanup").children.push("callee".into());
+        node(&mut f, "callee").kind = NodeKind::Identifier;
+        for id in ["callee", "cleanup"] {
+            let child = node(&mut f, id);
+            child.synthetic = true;
+            child.provenance.origin = super::super::model::Origin::Desugaring;
+            child.provenance.construct = Some("scope".into());
+        }
+        f
+    }
+
+    #[test]
+    fn trailing_scope_calls_preserve_only_the_explicit_result_edge() {
+        let mut f = return_with_cleanup();
+        computed(&mut f, "int");
+        let edges = results(&f);
+        assert_eq!(edges.len(), 1);
+        let edge = &edges[0];
+        assert_eq!(edge.source, "expr");
+        assert_eq!(edge.target, "ret");
+        assert_eq!(edge.exit, EXIT);
+        assert_eq!(edge.ty.as_deref(), Some("int"));
+        assert!(edge.value.is_none() && edge.context.is_none());
+    }
+
+    #[test]
+    fn trailing_children_must_be_scope_calls_on_the_return_path() {
+        let altered: [fn(&mut Function); 5] = [
+            |f| node(f, "callee").synthetic = false,
+            |f| node(f, "cleanup").provenance.construct = None,
+            |f| node(f, "cleanup").kind = NodeKind::Block,
+            |f| node(f, "ret").children.reverse(),
+            |f| node(f, "cleanup").children.push("missing".into()),
+        ];
+        for change in altered {
+            let mut f = return_with_cleanup();
+            change(&mut f);
+            assert!(results(&f).is_empty());
+        }
+        let mut off_path = return_with_cleanup();
+        off_path.cfg = returning(NORMAL).cfg;
+        assert!(results(&off_path).is_empty());
+    }
+
+    #[test]
+    fn a_scope_call_before_the_operand_is_not_a_trailing_cleanup() {
+        let mut f = return_with_cleanup();
+        assert_eq!(results(&f).len(), 1);
+
+        // Both nodes still dominate the return. Only their order changed.
+        f.cfg = returning(&[
+            (ENTRY, "callee", "normal"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "expr", "normal"),
+            ("expr", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ])
+        .cfg;
+        assert!(results(&f).is_empty());
+    }
+
+    #[test]
+    fn a_detached_cycle_cannot_establish_a_source_free_cleanup() {
+        fn has_source(f: &Function) -> Result<bool, String> {
+            let body = crate::cpg::tree::Body::new(f)?;
+            body.has_source(body.node("cleanup")?)
+        }
+
+        let mut f = return_with_cleanup();
+        assert_eq!(has_source(&f), Ok(false));
+
+        // A stale pair of wrappers can point to each other while each still
+        // has just one parent. Reject the cycle instead of walking forever.
+        node(&mut f, "ret").children.truncate(1);
+        let wrapper = node(&mut f, "callee");
+        wrapper.kind = NodeKind::Block;
+        wrapper.children.push("cleanup".into());
+        assert!(has_source(&f).is_err());
+    }
+
+    #[test]
+    fn a_scope_call_must_run_on_every_path_to_the_return() {
+        let mut bypass = return_with_cleanup();
+        bypass.cfg = returning(&[
+            (ENTRY, "expr", "normal"),
+            ("expr", "callee", "true"),
+            ("expr", "ret", "false"),
+            ("callee", "cleanup", "normal"),
+            ("cleanup", "ret", "normal"),
+            ("ret", EXIT, "return"),
+        ])
+        .cfg;
+        assert!(results(&bypass).is_empty());
     }
 
     #[test]

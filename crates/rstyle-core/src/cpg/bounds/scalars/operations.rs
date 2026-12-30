@@ -15,7 +15,7 @@ pub(super) fn narrow(n: i128, ty: Integer) -> i128 {
     }
 }
 
-fn compare(order: Ordering, op: &str) -> Option<Scalar> {
+pub(super) fn compare(order: Ordering, op: &str) -> Option<Scalar> {
     Some(Scalar::Bool(match op {
         "eq" => order.is_eq(),
         "ne" => order.is_ne(),
@@ -84,7 +84,7 @@ pub(super) fn apply(
     }
 }
 
-fn integers(
+pub(super) fn integers(
     op: &str,
     (a, b): (i128, i128),
     width: Option<Integer>,

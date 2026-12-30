@@ -113,6 +113,27 @@ impl CommentSyntax {
         Some((end, self.kind(comment, &comment[opening.len()..])))
     }
 
+    /// `text` with a space for each comment. None when one runs to its end, since whatever
+    /// follows `text` could then lie inside it.
+    pub(super) fn without_comments(&self, text: &str) -> Option<String> {
+        let mut kept = String::with_capacity(text.len());
+        let mut at = 0;
+        while let Some(next) = text[at..].chars().next() {
+            match self.comment_at(text, at) {
+                Some((end, _)) if end == text.len() => return None,
+                Some((end, _)) => {
+                    kept.push(' ');
+                    at = end;
+                }
+                None => {
+                    kept.push(next);
+                    at += next.len_utf8();
+                }
+            }
+        }
+        Some(kept)
+    }
+
     fn kind(&self, comment: &str, text: &str) -> CommentKind {
         let starts = |openings: &[String]| {
             openings

@@ -155,3 +155,135 @@ pub fn read(items: &[u8]) {
     assert_ne!(ids["type:[u8; 2]"], ids["type:[u8; 3]"]);
     assert_ne!(ids["type:[u8; N]"], ids["type:[u8; 3]"]);
 }
+
+#[test]
+fn saved_results_follow_callee_edits_and_declaration_values() {
+    use rstyle_core::cpg::bounds::ExactValue;
+    use rstyle_core::cpg::model::Document;
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::cpg::store::facts::FunctionFacts;
+
+    let source = "const OFFSET: i32 = 1;\nconst fn combine(x:i32, y:i32)->i32 { x-y }\npub fn probe()->i32 { combine(5,3) + OFFSET }\n";
+    let mut documents = emitted(source);
+    assert_eq!(documents.len(), 1);
+    let mut doc: Document = serde_json::from_value(documents.pop().unwrap()).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let check = |doc: &Document, expected: &str, reused: bool| {
+        let demand = Demand {
+            values: true,
+            ..Demand::default()
+        };
+        let facts = FunctionFacts::new(store.path(), "test-build", demand, false);
+        let rows = facts.records(doc, None).unwrap();
+        let caller = rows.iter().find(|r| r.name == "probe").unwrap();
+        let exact = caller.exact_values.as_ref().unwrap().get(&caller.root);
+        assert_eq!(exact, Some(&ExactValue::Integer(expected.into())));
+        let hits = facts.finish().unwrap().reused;
+        assert_eq!(hits, if reused { rows.len() } else { 0 });
+    };
+    check(&doc, "3", false);
+    check(&doc, "3", true);
+
+    // Hold every source span and the entire caller fixed. Only one dependency changes.
+    let functions = doc.unit.as_mut().unwrap().functions.as_mut().unwrap();
+    let callee = functions.iter_mut().find(|f| f.name == "combine").unwrap();
+    let op = callee
+        .nodes
+        .iter_mut()
+        .find(|n| n.operator.as_deref() == Some("sub"))
+        .unwrap();
+    op.operator = Some("add".into());
+    check(&doc, "9", false);
+    check(&doc, "9", true);
+
+    let constants = &mut doc.unit.as_mut().unwrap().values;
+    assert_eq!(constants.len(), 1);
+    constants[0].value.value = Some("2".into());
+    check(&doc, "10", false);
+    check(&doc, "10", true);
+}
+
+#[test]
+fn saved_initialization_requires_the_same_storage_and_coverage() {
+    use rstyle_core::cpg::model::{Document, Status};
+    use rstyle_core::cpg::records::Demand;
+    use rstyle_core::cpg::store::facts::FunctionFacts;
+
+    let source = "pub fn probe(b: bool) -> u8 { let n: u8; if b { n = 7; } else { n = 9; } n }\n";
+    let mut documents = emitted(source);
+    assert_eq!(documents.len(), 1);
+    let mut doc: Document = serde_json::from_value(documents.pop().unwrap()).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let check = |doc: &Document, expected: usize| {
+        let demand = Demand {
+            flow: true,
+            ..Demand::default()
+        };
+        for hits in [0, 1] {
+            let facts = FunctionFacts::new(store.path(), "test-build", demand, false);
+            let rows = facts.records(doc, None).unwrap();
+            assert_eq!(rows.len(), 1);
+            let flow = rows[0].flow.as_ref().unwrap();
+            assert_eq!(flow.local_initialization.len(), expected);
+            if let Some(read) = flow.local_initialization.values().next() {
+                assert!(read.entry.may_be_uninitialized);
+                assert_eq!(read.entry, read.after_binding);
+                assert!(!read.before_read.may_be_uninitialized);
+                assert_eq!(read.before_read.writes.len(), 2);
+            }
+            assert_eq!(facts.finish().unwrap().reused, hits);
+        }
+    };
+    check(&doc, 1);
+    // Change one storage fact without touching the source or any flow edge.
+    let bodies = doc.unit.as_mut().unwrap().functions.as_mut().unwrap();
+    let place = &mut bodies[0].places[0];
+    assert_eq!(place.escapes, Some(false));
+    place.escapes = Some(true);
+    check(&doc, 0);
+
+    doc.unit.as_mut().unwrap().functions.as_mut().unwrap()[0].places[0].escapes = Some(false);
+    doc.coverage
+        .capabilities
+        .get_mut("evaluation-order")
+        .unwrap()
+        .status = Status::Unknown;
+    check(&doc, 0);
+}
+
+const ARGUMENTS: &str = r#"
+unsafe extern "C" fn number(_first: i32, mut tail: ...) {
+    let _ = unsafe { tail.next_arg::<i32>() };
+}
+unsafe extern "C" fn callback(_first: i32, mut tail: ...) {
+    let _ = unsafe { tail.next_arg::<*const fn(&'static ())>() };
+}
+pub unsafe fn read() { unsafe { number(3i32, 7i32) } }
+pub unsafe fn compared(p: *const fn(&'static ())) { unsafe { callback(3i32, p) } }
+"#;
+
+/// A store keeps whole records, so a fact that a run did not ask for must stay out of them.
+#[test]
+fn a_run_without_values_reports_no_fact_about_arguments() {
+    use rstyle_core::cpg::records::{Demand, records};
+
+    for value in emitted(ARGUMENTS) {
+        let supported = value["unit"]["target"]["triple"] == "aarch64-unknown-linux-gnu";
+        let document = serde_json::from_value(value).unwrap();
+        let found = |values| {
+            let demand = Demand {
+                graphs: true,
+                bounds: true,
+                values,
+                flow: true,
+                defects: true,
+            };
+            let rows = records(&document, demand).unwrap();
+            let reads = rows.iter().filter(|r| r.argument_reads.is_some());
+            let pairs = rows.iter().filter(|r| r.argument_type_pair.is_some());
+            [reads.count(), pairs.count()]
+        };
+        assert_eq!(found(true), [usize::from(supported); 2]);
+        assert_eq!(found(false), [0; 2]);
+    }
+}

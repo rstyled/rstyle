@@ -1,0 +1,117 @@
+schema = "rstyle.library-contracts/1"
+namespace = "sample"
+
+[pure_expressions]
+producer = { name = "example", versions = ["1"] }
+types = [
+    "sample:byte", "sample:flag", "sample:unsigned-16", "sample:unsigned-32", "sample:unsigned-64",
+    "sample:signed-8", "sample:signed-16", "sample:signed-32", "sample:signed-64",
+]
+casts = []
+operators = []
+modular_literals = true
+
+[pure_expressions.interval_membership]
+result = "sample:flag"
+callable_modifiers = ["pure"]
+
+[pure_expressions.interval_membership.domains]
+"sample:byte" = { bits = 8, signed = false }
+"sample:unsigned-16" = { bits = 16, signed = false }
+"sample:unsigned-32" = { bits = 32, signed = false }
+"sample:unsigned-64" = { bits = 64, signed = false }
+"sample:signed-8" = { bits = 8, signed = true }
+"sample:signed-16" = { bits = 16, signed = true }
+"sample:signed-32" = { bits = 32, signed = true }
+"sample:signed-64" = { bits = 64, signed = true }
+
+[pure_expressions.interval_membership.forms."sample:Window"]
+identity = "base::Window"
+arguments = ["element"]
+layout = "fields"
+modifiers = []
+lower = { member = "first", inclusive = true }
+upper = { member = "limit", inclusive = false }
+
+[pure_expressions.interval_membership.forms."sample:Window".operation]
+key = "sample:Window.test"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."sample:Tail"]
+identity = "base::Tail"
+arguments = ["element"]
+layout = "fields"
+modifiers = []
+lower = { member = "first", inclusive = true }
+
+[pure_expressions.interval_membership.forms."sample:Tail".operation]
+key = "sample:Tail.test"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."sample:Head"]
+identity = "base::Head"
+arguments = ["element"]
+layout = "fields"
+modifiers = []
+upper = { member = "limit", inclusive = false }
+
+[pure_expressions.interval_membership.forms."sample:Head".operation]
+key = "sample:Head.test"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."sample:All"]
+identity = "base::All"
+arguments = []
+layout = "empty"
+modifiers = ["sealed"]
+
+[pure_expressions.interval_membership.forms."sample:All".operation]
+key = "sample:Bounds.test"
+owner = { trait = { identity = "base::Bounds", receiver = 0 } }
+generics = 1
+arguments = ["record", "element", "element"]
+point = 2
+
+[pure_expressions.interval_membership.forms."sample:Closed"]
+identity = "base::Closed"
+arguments = ["element"]
+layout = "constructor"
+modifiers = []
+lower = { argument = 0, inclusive = true }
+upper = { argument = 1, inclusive = true }
+
+[pure_expressions.interval_membership.forms."sample:Closed".operation]
+key = "sample:Closed.test"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1
+
+[pure_expressions.interval_membership.forms."sample:Closed".constructor]
+key = "sample:Closed.start"
+owner = { kind = "other", parameters = [0], modifiers = [] }
+generics = 0
+arguments = ["element"]
+
+[pure_expressions.interval_membership.forms."sample:Through"]
+identity = "base::Through"
+arguments = ["element"]
+layout = "fields"
+modifiers = ["sealed"]
+upper = { member = "last", inclusive = true }
+
+[pure_expressions.interval_membership.forms."sample:Through".operation]
+key = "sample:Through.test"
+owner = { implementation = { kind = "other", parameters = [0], modifiers = [] } }
+generics = 1
+arguments = ["element", "element"]
+point = 1

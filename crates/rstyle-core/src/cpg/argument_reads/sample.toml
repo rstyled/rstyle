@@ -1,0 +1,30 @@
+schema = "rstyle.library-contracts/1"
+namespace = "sample"
+
+[pure_expressions]
+producer = { name = "sample", versions = ["1"] }
+types = ["sample:signed", "sample:unsigned", "sample:wide", "sample:float"]
+operators = ["neg"]
+casts = []
+
+[pure_expressions.argument_reads]
+language_version = "1"
+compiler = "sample"
+target = "example"
+pointer_width = 64
+modifiers = ["marked", "tail", "sample:foreign"]
+declaration = ["marked", "tail"]
+caller = ["marked"]
+method = ["marked", "constant"]
+method_declaration = ["marked"]
+blocks = ["marked"]
+stream_modifiers = []
+result_index = 0
+stream = "sample:cursor-type"
+operation = "sample:advance"
+
+[pure_expressions.argument_reads.scalars]
+"sample:signed" = { kind = "integer", bits = 32, signed = true }
+"sample:unsigned" = { kind = "integer", bits = 32, signed = false }
+"sample:wide" = { kind = "integer", bits = 64, signed = false }
+"sample:float" = { kind = "float", bits = 64 }

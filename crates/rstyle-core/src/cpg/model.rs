@@ -402,6 +402,25 @@ pub struct Literal {
     pub variant: Option<Id>,
 }
 
+impl Literal {
+    /// A scalar payload cannot also describe aggregate fields or a variant.
+    pub(crate) fn scalar_text(&self) -> Option<&str> {
+        if self.items.is_some() || self.fields.is_some() || self.variant.is_some() {
+            return None;
+        }
+        self.value.as_deref()
+    }
+
+    /// A source magnitude precedes any sign or conversion to the target width.
+    pub(crate) fn integer_magnitude(&self) -> Option<u128> {
+        let text = self.scalar_text()?;
+        if self.kind != "integer" || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiteralField {
@@ -624,6 +643,15 @@ pub struct Node {
     pub provenance: Provenance,
     pub extension: Option<String>,
     pub reason: Option<String>,
+}
+
+impl Node {
+    /// An absent adjustment list and an empty one both leave the expression unchanged.
+    pub(crate) fn has_adjustments(&self) -> bool {
+        self.adjustments
+            .as_ref()
+            .is_some_and(|steps| !steps.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

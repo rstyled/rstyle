@@ -30,6 +30,8 @@ use crate::runtime_bounds::{Action, Arithmetic, Flow, Integer, Program, Value, V
 use crate::wording::Message;
 pub use canonical::canonical_bounds;
 use facts::Facts;
+pub use scalars::expressions::outcomes::{Access, Constant, Outcome, Setting, elements, outcomes};
+pub use scalars::expressions::representations::{Representation, Validity, representations};
 use std::collections::BTreeMap;
 
 /// A primitive value established at the point an expression evaluates. Integers are
@@ -44,6 +46,11 @@ pub enum ExactValue {
 
 /// Facts keyed by expression node. An omitted expression has no established primitive value.
 pub fn exact_values(facts: &Facts<'_, '_>, arithmetic: Arithmetic) -> BTreeMap<String, ExactValue> {
+    if let Some(profile) = facts.tables.pure_expressions() {
+        return scalars::expressions::result(facts, profile)
+            .into_iter()
+            .collect();
+    }
     scalars::known(facts, arithmetic)
         .into_iter()
         .filter_map(|(node, value)| {
@@ -87,9 +94,15 @@ pub(crate) struct Collector<'f, 'b, 'a> {
 
 impl<'f, 'b, 'a> Collector<'f, 'b, 'a> {
     fn new(facts: &'f Facts<'b, 'a>, arithmetic: Arithmetic) -> Self {
+        let modifiers = &facts.body.function.signature.modifiers;
+        let profile = facts.tables.targets_profile();
+        let program = Program {
+            replaceable: profile.is_some_and(|it| modifiers.contains(&it.replaceable)),
+            ..empty(arithmetic)
+        };
         Self {
             facts,
-            program: empty(arithmetic),
+            program,
             exact: scalars::known(facts, arithmetic),
             numbers: facts.symbol_numbers(),
             locals: BTreeMap::new(),
@@ -515,6 +528,7 @@ fn empty(arithmetic: Arithmetic) -> Program {
         loop_headers: Vec::new(),
         formals: Vec::new(),
         extents: Vec::new(),
+        replaceable: false,
         arithmetic,
     }
 }

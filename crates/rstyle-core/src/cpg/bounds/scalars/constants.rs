@@ -1,5 +1,24 @@
 use super::{DefinitionKind, Literal, Node, NodeKind, RefStatus, Scalar, Walk};
 
+/// Exact binary payloads use two hexadecimal digits per byte. Bound allocations
+/// before decoding and reject sign characters accepted by integer parsers.
+pub(super) fn exact_bytes(entry: &serde_json::Value) -> Option<Vec<u8>> {
+    if entry.get("kind")?.as_str()? != "string" {
+        return None;
+    }
+    let hex = entry.get("bytes")?.as_str()?;
+    if hex.len() > 8192
+        || !hex.len().is_multiple_of(2)
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect()
+}
+
 impl Walk<'_, '_, '_> {
     pub(super) fn literal(&self, node: &Node, value: &Literal) -> Option<Scalar> {
         match value.kind.as_str() {
@@ -28,22 +47,8 @@ impl Walk<'_, '_, '_> {
         {
             return Some(text.as_bytes().to_vec());
         }
-        let entry = self
-            .facts
-            .tables
-            .extension(&self.profile.byte_constants)?
-            .get(&node.id)?;
-        if entry.get("kind")?.as_str()? != "string" {
-            return None;
-        }
-        let hex = entry.get("bytes")?.as_str()?;
-        if hex.len() > 8192 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
-            return None;
-        }
-        (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-            .collect()
+        let entries = self.facts.tables.extension(&self.profile.byte_constants)?;
+        exact_bytes(entries.get(&node.id)?)
     }
 
     /// A known numeric value does not by itself establish that evaluating its operands

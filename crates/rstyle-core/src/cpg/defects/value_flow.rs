@@ -509,6 +509,21 @@ fn typed_parameters(reading: &Reading<'_>) -> Result<Vec<TypedParameter>, String
     Ok(typed)
 }
 
+fn explicit_returns<'a>(body: &Body<'a>) -> Result<Vec<&'a str>, String> {
+    let mut values = Vec::new();
+    for ret in &body.function.nodes {
+        if ret.kind == NodeKind::Return
+            && let Some(id) = ret.children.first()
+        {
+            let child = body.node(id)?;
+            if body.return_operand(child)? {
+                values.push(child.id.as_str());
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// The nodes whose value a caller gets: what's returned, what a body ends with, and what's written
 /// to a result that has a name.
 fn returned_nodes<'a>(reading: &Reading<'a>) -> Result<Vec<&'a str>, String> {
@@ -526,14 +541,8 @@ fn returned_nodes<'a>(reading: &Reading<'a>) -> Result<Vec<&'a str>, String> {
         .iter()
         .filter(|access| access.mode != AccessMode::Read && named_result(&access.symbol))
         .map(|access| access.node.as_str());
-    let returned = function
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Return)
-        .filter_map(|node| node.children.first())
-        .map(String::as_str);
-
-    Ok(returned
+    Ok(explicit_returns(&reading.body)?
+        .into_iter()
         .chain(written_to_results)
         .chain(std::iter::once(function.root.as_str()))
         .collect())
@@ -912,4 +921,43 @@ pub(super) fn of<'a>(
         hops: hops.into_iter().collect(),
         parameters: typed_parameters(reading)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Body, explicit_returns};
+    use crate::cpg::model::{Function, Origin};
+
+    fn helper() -> Function {
+        let raw = include_str!("../testdata/taint-cxx.cpg.json");
+        let document: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let functions = document["unit"]["functions"].as_array().unwrap();
+        let helper = functions.iter().find(|f| f["name"] == "helper").unwrap();
+        serde_json::from_value(helper.clone()).unwrap()
+    }
+
+    #[test]
+    fn scope_only_calls_are_not_returned_to_callers() {
+        let mut function = helper();
+        for node in &mut function.nodes {
+            if matches!(node.id.as_str(), "f4.n0" | "f4.n1" | "f4.n2") {
+                node.synthetic = true;
+                node.provenance.origin = Origin::Desugaring;
+                node.provenance.construct = Some("scope".into());
+            }
+        }
+        let body = Body::new(&function).unwrap();
+        assert!(explicit_returns(&body).unwrap().is_empty());
+        let mut broken = body.node("f4.n2").unwrap().clone();
+        broken.children[0] = "absent".into();
+        let error = body.return_operand(&broken).unwrap_err();
+        assert!(error.contains("unknown node absent"));
+
+        let value = function.nodes.iter_mut().find(|n| n.id == "f4.n1").unwrap();
+        value.synthetic = false;
+        value.provenance.origin = Origin::Source;
+        value.provenance.construct = None;
+        let wrapped = Body::new(&function).unwrap();
+        assert_eq!(explicit_returns(&wrapped).unwrap(), ["f4.n2"]);
+    }
 }

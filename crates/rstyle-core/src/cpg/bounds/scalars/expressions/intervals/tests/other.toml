@@ -1,0 +1,37 @@
+schema = "rstyle.library-contracts/1"
+namespace = "other"
+
+[pure_expressions]
+producer = { name = "different", versions = ["7"] }
+types = ["other:long", "other:truth"]
+casts = []
+operators = []
+
+[pure_expressions.interval_membership]
+result = "other:truth"
+callable_modifiers = ["steady", "total"]
+
+[pure_expressions.interval_membership.domains]
+"other:long" = { bits = 32, signed = true }
+
+# `between(high, low)` holds the values above `low`, up to and including `high`.
+[pure_expressions.interval_membership.forms."other:Band"]
+identity = "kit::Band"
+arguments = ["element"]
+layout = "constructor"
+modifiers = ["frozen"]
+lower = { argument = 1, inclusive = false }
+upper = { argument = 0, inclusive = true }
+
+[pure_expressions.interval_membership.forms."other:Band".operation]
+key = "other:Band.holds"
+owner = { implementation = { kind = "module", parameters = [4], modifiers = ["open"] } }
+generics = 3
+arguments = ["element", "element", "record"]
+point = 2
+
+[pure_expressions.interval_membership.forms."other:Band".constructor]
+key = "other:Band.between"
+owner = { kind = "type", parameters = [6], modifiers = [] }
+generics = 2
+arguments = ["record", "element"]

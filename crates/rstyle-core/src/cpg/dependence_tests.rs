@@ -127,33 +127,95 @@ fn iterations_bind_their_items_and_control_their_bodies() {
     }
 }
 
+/// Adds the call to a destructor, with the span and the type of the node it's added for.
+fn add_destructor(function: &mut Value, call: &str, node: &str, operand: &str) {
+    let nodes = function["nodes"].as_array_mut().unwrap();
+    let place = nodes.iter().find(|it| it["id"] == node).unwrap();
+    let (span, ty) = (place["span"].clone(), place["type"].clone());
+    let callee = format!("{call}.callee");
+    let lowering = json!({"origin": "desugaring", "construct": "scope"});
+    nodes.push(json!({
+        "id": callee, "kind": "identifier", "original_kind": "Added", "type": "type:unit",
+        "span": span, "synthetic": true, "children": [], "provenance": lowering,
+    }));
+    nodes.push(json!({
+        "id": call, "kind": "call", "original_kind": "Added", "type": ty,
+        "span": span, "synthetic": true, "children": [callee, operand], "provenance": lowering,
+    }));
+    function["refs"].as_array_mut().unwrap().push(json!({
+        "node": call, "status": "unresolved", "dispatch": "function_value",
+        "reason": "stands in for a destructor",
+    }));
+}
+
 /// Wraps a node in the call to a destructor, as a frontend does for a temporary's expression.
 fn destroyed_after(document: &mut Value, function: usize, id: &str, wrapper: &str) {
     let function = &mut document["unit"]["functions"][function];
-    let nodes = function["nodes"].as_array_mut().unwrap();
-    let wrapped = nodes.iter().find(|node| node["id"] == id).unwrap();
-    let (span, ty) = (wrapped["span"].clone(), wrapped["type"].clone());
-    let callee = format!("{wrapper}.callee");
-    let lowering = json!({"origin": "desugaring", "construct": "scope"});
-    for parent in nodes.iter_mut() {
+    for parent in function["nodes"].as_array_mut().unwrap() {
         for child in parent["children"].as_array_mut().unwrap() {
             if *child == id {
                 *child = json!(wrapper);
             }
         }
     }
-    nodes.push(json!({
-        "id": callee, "kind": "identifier", "original_kind": "Added", "type": "type:unit",
-        "span": span, "synthetic": true, "children": [], "provenance": lowering,
-    }));
-    nodes.push(json!({
-        "id": wrapper, "kind": "call", "original_kind": "Added", "type": ty,
-        "span": span, "synthetic": true, "children": [callee, id], "provenance": lowering,
-    }));
+    add_destructor(function, wrapper, id, id);
+}
+
+/// `total = 1` where the example has `total += 1`.
+fn replacing() -> Value {
+    let mut document = example();
+    let assignment = node(&mut document, "count.add").as_object_mut().unwrap();
+    assignment.insert("kind".into(), json!("assignment"));
+    assignment.remove("operator");
+    let function = &mut document["unit"]["functions"][2];
+    for (table, mode) in [("accesses", "mode"), ("places", "access")] {
+        let rows = function[table].as_array_mut().unwrap();
+        let row = rows.iter_mut().find(|it| it["node"] == "count.total_write");
+        row.unwrap()[mode] = json!("write");
+    }
+    document
+}
+
+/// Destroys what `total` still holds, in a call after the children of the assignment to it.
+fn destroyed_before_the_write(document: &mut Value) {
+    let mut held = node(document, "count.total_write").clone();
+    held["id"] = json!("held");
+    held["synthetic"] = json!(true);
+    held["provenance"] = json!({"origin": "desugaring", "construct": "scope"});
+    let assignment = node(document, "count.add");
+    let children = assignment["children"].as_array_mut().unwrap();
+    children.push(json!("destroyed"));
+
+    let function = &mut document["unit"]["functions"][2];
+    function["nodes"].as_array_mut().unwrap().push(held);
     function["refs"].as_array_mut().unwrap().push(json!({
-        "node": wrapper, "status": "unresolved", "dispatch": "function_value",
-        "reason": "stands in for a destructor",
+        "node": "held", "status": "resolved", "target": {"kind": "symbol", "id": "count.total"},
     }));
+    function["accesses"].as_array_mut().unwrap().push(json!({
+        "node": "held", "symbol": "count.total", "mode": "read_write",
+    }));
+    add_destructor(function, "destroyed", "count.add", "held");
+}
+
+/// The assignment's operands keep their positions with a call after them, or around the value.
+#[test]
+fn what_an_assignment_destroys_is_none_of_its_operands() {
+    let plain = graphs(replacing());
+    let count = graph(&plain[2]);
+    assert_eq!(count.nodes[9].detail, "=");
+    let operands = count.edges.iter().filter(|edge| edge.to == 9);
+    let mut operands: Vec<_> = operands.filter(|it| it.kind == EdgeKind::Data).collect();
+    operands.sort_by_key(|edge| edge.arg_pos);
+    use EdgeKind::Data;
+    assert_eq!(operands, [&edge(10, 9, Data, 0), &edge(1, 9, Data, 1)]);
+
+    let mut trailing = replacing();
+    destroyed_before_the_write(&mut trailing);
+    assert_eq!(graph(&graphs(trailing.clone())[2]), count);
+    for mut document in [replacing(), trailing] {
+        destroyed_after(&mut document, 2, "count.one", "wrapper");
+        assert_eq!(graph(&graphs(document)[2]), count);
+    }
 }
 
 #[test]

@@ -1,10 +1,13 @@
 //! Explicit return operands that reach a normal exit in this flow.
 
 use super::super::model::{Function, Literal, Node, NodeKind, Value};
+use super::super::tree::{Body, Tables, scope_end};
 use super::{Flow, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+
+mod completion;
 
 /// The expression is evaluated before this return, which transfers to the exit.
 /// A value on a return describes that path only. A qualified value additionally
@@ -29,6 +32,8 @@ struct Delivery<'a, 'f> {
     exit: usize,
     /// The exceptional exits, where an exception leaves the function.
     raises: Vec<usize>,
+    /// The unit's types, where its producer's contract says what blocks and loops complete with.
+    completions: Option<&'a Tables<'a>>,
 }
 
 impl Delivery<'_, '_> {
@@ -136,17 +141,50 @@ impl Delivery<'_, '_> {
         (from != to && reached && kind == "return").then_some(end)
     }
 
-    fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
-        let [child] = ret.children.as_slice() else {
+    /// A return makes its one operand before its trailing scope calls. Each
+    /// call must dominate the next and the last must dominate the return.
+    fn scope_sequence(&self, body: &Body<'_>, expr: &Node, ret: &Node) -> Option<()> {
+        if !body.has_source(expr).ok()? {
             return None;
-        };
+        }
+        let mut before = self.flow.vertex(&expr.id)?;
+        for id in ret.children.iter().skip(1) {
+            let call = body.node(id).ok()?;
+            if call.kind != NodeKind::Call || body.return_operand(call).ok()? {
+                return None;
+            }
+            let next = self.flow.vertex(id)?;
+            if next == before || !self.dom.contains(before, next) {
+                return None;
+            }
+            before = next;
+        }
+        let end = self.flow.vertex(&ret.id)?;
+        self.dom.contains(before, end).then_some(())
+    }
+
+    fn edge(&self, index: &Index<'_>, ret: &Node) -> Option<ResultEdge> {
+        let child = ret.children.first()?;
         let expr = index.nodes.get(child.as_str())?;
         if expr.kind == NodeKind::Unsupported {
             return None;
         }
         let end = self.destination(expr, ret)?;
         let cleanup = end != self.exit;
-        let (value, context) = index.values(expr, ret, cleanup).unwrap_or_default();
+        let trailing = ret.children.len() > 1;
+        if trailing || scope_end(expr) {
+            self.scope_sequence(index.scopes.as_ref()?, expr, ret)?;
+        }
+        // A scope call could change the object. Preserve only its origin and
+        // type, never its earlier value or an overlapping finally transfer.
+        let (value, context) = if trailing {
+            (None, None)
+        } else {
+            let completed = || self.completion(index, expr);
+            index
+                .values((expr, ret), cleanup, completed)
+                .unwrap_or_default()
+        };
         if cleanup {
             context.as_ref()?;
             self.cleanup(index, end)?;
@@ -191,9 +229,8 @@ fn preserves_return(node: &Node) -> bool {
 
 pub(super) fn derive(
     function: &Function,
-    flow: &Flow<'_>,
-    dom: &Tree,
-    post: &Tree,
+    (flow, dom, post): (&Flow<'_>, &Tree, &Tree),
+    tables: &Tables<'_>,
 ) -> Vec<ResultEdge> {
     if flow.closure.is_some() {
         return vec![];
@@ -221,12 +258,16 @@ pub(super) fn derive(
         .filter(|exit| exit.kind == "exceptional")
         .filter_map(|exit| flow.vertex(&exit.id))
         .collect();
+    let unit_completions = tables
+        .pure_expressions()
+        .is_some_and(|p| p.unit_completions);
     let delivery = Delivery {
         flow,
         dom,
         post,
         exit,
         raises,
+        completions: unit_completions.then_some(tables),
     };
     let index = Index::new(function);
     returns
@@ -235,6 +276,7 @@ pub(super) fn derive(
 }
 
 struct Index<'a> {
+    scopes: Option<Body<'a>>,
     nodes: HashMap<&'a str, &'a Node>,
     facts: HashMap<&'a str, Option<&'a Value>>,
     initial: Option<(&'static str, &'a Json)>,
@@ -252,7 +294,15 @@ impl<'a> Index<'a> {
                     .or_insert(Some(fact));
             }
         }
+        // Only scope calls need a checked syntax tree. Ordinary result edges
+        // continue to use the flow's own node index.
+        let scopes = if function.nodes.iter().any(scope_end) {
+            Body::new(function).ok()
+        } else {
+            None
+        };
         Self {
+            scopes,
             nodes,
             facts,
             initial: initial_call(function),
@@ -331,11 +381,15 @@ impl<'a> Index<'a> {
     // agrees with the operand's ordinary value: a finally suite could mutate that object.
     fn values(
         &self,
-        expr: &Node,
-        ret: &Node,
+        (expr, ret): (&Node, &Node),
         cleanup: bool,
+        completed: impl FnOnce() -> Option<Json>,
     ) -> Option<(Option<Json>, Option<String>)> {
-        let known = self.ordinary(expr)?.or_else(|| self.tuple(expr));
+        // A completion only fills in what the operand's own value leaves unknown.
+        let known = self
+            .ordinary(expr)?
+            .or_else(|| self.tuple(expr))
+            .or_else(completed);
         let Some((context, first)) = self
             .initial
             .filter(|(_, f)| f["return"] == ret.id && f["expression"] == expr.id)

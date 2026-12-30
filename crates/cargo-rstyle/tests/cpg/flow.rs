@@ -51,6 +51,44 @@ pub fn selecting(value: Option<u32>) -> u32 {
     }
 }
 
+pub fn retry(left: u32, right: u32) -> u32 {
+    let mut count = 0;
+    match (left, right) {
+        (x, _) | (_, x) if { count += 1; x == 2 } => count,
+        _ => 0,
+    }
+}
+
+pub fn guarded_empty(value: core::convert::Infallible, first: bool, second: bool) -> u8 {
+    match value {
+        _ if first => 1,
+        _ if second => 2,
+    }
+}
+
+pub fn refutable(left: u32, right: u32) -> u32 {
+    match (left, right) {
+        (x, 1) | (0, x) if x == 2 => x,
+        _ => 0,
+    }
+}
+
+const FIRST: (u32, u32) = (1, 2);
+const SECOND: (u32, u32) = (2, 1);
+pub fn named_pairs(left: u32, right: u32) -> u32 {
+    match (left, right) {
+        FIRST | SECOND if left == 1 => right,
+        _ => 0,
+    }
+}
+
+pub fn nested_pairs(left: Option<u32>, right: Option<u32>) -> u32 {
+    match (left, right) {
+        (Some(x), _) | (_, Some(x)) if x == 2 => x,
+        _ => 0,
+    }
+}
+
 pub fn question(value: Result<u32, String>) -> Result<u32, String> {
     let inner = value?;
     Ok(inner + 1)
@@ -189,6 +227,47 @@ pub fn leaving(limit: u32) -> Result<u32, String> {
 pub fn appending(mut text: String) -> String {
     text += "x";
     text
+}
+
+pub fn settled() -> u32 {
+    const {
+        let mut step = 3;
+        step = 1;
+        step
+    }
+}
+
+pub fn settling() -> u32 {
+    const {
+        let mut step = 3;
+        step -= 1;
+        let held = &mut step;
+        *held = 4;
+        step
+    }
+}
+
+pub fn settling_later() -> u32 {
+    let mut step = 3;
+    step -= 1;
+    let held = &mut step;
+    *held = 4;
+    step
+}
+
+pub fn sum_pair((first, second): (usize, usize)) -> usize { first + second }
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn split_pair((first, second): (usize, usize), stop: bool) -> usize {
+    unsafe {
+        core::arch::asm!("/* {0} {1} {2} */", in(reg) first, label {},
+                         in(reg) if stop { return 7; } else { second }, options(noreturn));
+    }
+    5
+}
+
+pub fn embedding() {
+    unsafe { std::arch::asm!("/* {} */", const { let mut step = 3; step = 1; step }) }
 }
 "#;
 
@@ -348,6 +427,19 @@ impl Function {
             .collect()
     }
 
+    /// What each access is written as, with its mode.
+    fn modes(&self) -> Vec<(String, String)> {
+        let accesses = self.record["accesses"].as_array().unwrap().iter();
+        let mut modes: Vec<_> = accesses
+            .map(|access| {
+                let node = self.text(access["node"].as_str().unwrap());
+                (node, access["mode"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        modes.sort();
+        modes
+    }
+
     /// The transfers leaving the vertex written as `source`.
     fn transfers(&self, source: &str) -> BTreeSet<(String, String)> {
         self.cfg["edges"]
@@ -502,6 +594,86 @@ fn a_failed_guard_falls_to_the_next_arm() {
     // The next arm's pattern binds `n` first.
     assert_eq!(selecting.text(failed["target"].as_str().unwrap()), "n");
     assert!(selecting.depends("n > 3", "true", "n"));
+}
+
+fn unique_kind<'a>(record: &'a Value, kind: &str) -> &'a Value {
+    let mut nodes = record["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == kind);
+    let node = nodes.next().unwrap();
+    assert!(nodes.next().is_none());
+    node
+}
+
+#[test]
+fn a_failed_guard_retries_the_other_binding_before_the_default() {
+    let observed = function("retry");
+    let record = observed.record;
+    let guard = unique_kind(record, "match_guard");
+    let choices = unique_kind(record, "pattern_or");
+    let subject = unique_kind(record, "tuple");
+    let child = |id: &Value| {
+        record["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == *id)
+            .unwrap()
+    };
+    let first = child(&choices["children"][0]);
+    let second = child(&choices["children"][1]);
+    let root = unique_kind(record, "match");
+    let wildcard = &child(&root["children"][2])["children"][0];
+    let edges = observed.cfg["edges"].as_array().unwrap();
+    let linked = |from: &Value, kind: &str, to: &Value| {
+        edges
+            .iter()
+            .any(|e| e["source"] == *from && e["target"] == *to && e["kind"] == kind)
+    };
+    assert!(linked(&subject["id"], "case", &first["children"][0]));
+    assert!(linked(&first["id"], "normal", &choices["id"]));
+    assert!(linked(&second["id"], "normal", &choices["id"]));
+    assert!(linked(&guard["children"][0], "false", &guard["id"]));
+    assert!(linked(&guard["id"], "case", &second["children"][0]));
+    assert!(linked(&guard["id"], "default", wildcard));
+    assert!(!linked(&subject["id"], "default", wildcard));
+    assert_eq!(observed.edges_with("case").len(), 2);
+    assert!(observed.loops().is_empty());
+    let skipped = function("refutable");
+    let wrapper = &unique_kind(skipped.record, "match_guard")["id"];
+    assert!(
+        skipped.cfg["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["source"] != *wrapper && e["target"] != *wrapper)
+    );
+}
+
+#[test]
+fn a_guarded_last_arm_is_not_a_default_even_for_an_empty_type() {
+    // By-value Infallible is exhaustive without any unguarded arm.
+    let observed = function("guarded_empty");
+    let nodes = observed.record["nodes"].as_array().unwrap();
+    let guards = nodes.iter().filter(|node| node["kind"] == "match_guard");
+    assert_eq!(guards.count(), 2);
+    assert!(observed.edges_with("default").is_empty());
+    assert_eq!(function("refutable").edges_with("default").len(), 1);
+}
+
+#[test]
+fn guarded_refutable_pairs_can_reach_default_without_running_the_guard() {
+    for name in ["named_pairs", "nested_pairs"] {
+        let observed = function(name);
+        let choices = observed.transfers("(left, right)");
+        assert!(choices.contains(&("default".into(), "_".into())), "{name}");
+        let guard = unique_kind(observed.record, "match_guard");
+        let fallback = observed.edges_with("default");
+        assert_eq!(fallback.len(), 1, "{name}");
+        assert_ne!(fallback[0]["source"], guard["id"], "{name}");
+    }
 }
 
 #[test]
@@ -720,6 +892,40 @@ fn every_assignment_records_a_write_of_its_target() {
     }
 }
 
+/// A constant block runs where it is written, so what it writes reaches what it reads.
+#[test]
+fn a_constant_block_writes_what_it_assigns() {
+    let settled = function("settled");
+    assert_eq!(
+        settled.modes(),
+        [
+            pair("mut step", "write"),
+            pair("step", "read"),
+            pair("step", "write")
+        ]
+    );
+    assert_eq!(settled.data(), BTreeSet::from([pair("step", "step")]));
+    assert_eq!(settled.standing(), "known", "{}", settled.reasons());
+}
+
+/// What it changes in place or lends is recorded as it is outside one.
+#[test]
+fn a_constant_block_s_accesses_are_those_of_a_body() {
+    let (early, later) = (function("settling"), function("settling_later"));
+    let changed = pair("step", "read_write");
+    let changes = early.modes().into_iter().filter(|mode| *mode == changed);
+    assert_eq!(changes.count(), 2, "{:?}", early.modes());
+    assert_eq!(early.modes(), later.modes());
+    assert_eq!(early.data(), later.data());
+    assert_eq!(early.standing(), later.standing());
+}
+
+/// Inline assembly isn't in the tree, so neither is what a constant operand of it writes.
+#[test]
+fn a_constant_the_tree_leaves_out_has_no_accesses() {
+    assert_eq!(function("embedding").modes(), []);
+}
+
 #[test]
 fn a_destructuring_assignment_writes_each_place_after_its_value() {
     let swapping = function("swapping");
@@ -811,4 +1017,91 @@ fn function_selection_narrows_the_report_and_text_states_each_standing() {
     assert!(text.contains("Known  only"), "{text}");
     assert!(text.contains("1 functions"), "{text}");
     assert!(!text.contains("other"), "{text}");
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn assembly_reads_destructured_inputs_before_dispatch_but_does_not_certify_entries() {
+    let plain = function("sum_pair");
+    assert_eq!(
+        plain.derived["parameter_entries"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    let body = function("split_pair");
+    super::parameter_parts::check_parts(body.record, json!([[[0], [1]], [[]]]));
+    assert!(body.derived.get("parameter_entries").is_none());
+    assert_eq!(
+        body.data(),
+        BTreeSet::from([
+            pair("entry", "first"),
+            pair("entry", "second"),
+            pair("entry", "stop")
+        ])
+    );
+    assert_eq!(
+        body.transfers("first"),
+        BTreeSet::from([pair("normal", "stop")])
+    );
+    assert_eq!(
+        body.transfers("return 7"),
+        BTreeSet::from([pair("return", "exit")])
+    );
+    check_assembly_path(&body);
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn check_assembly_path(body: &Function) {
+    let branches = body.edges_with("case");
+    assert_eq!(branches.len(), 1);
+    let site = &branches[0]["source"];
+    let label = &branches[0]["target"];
+    assert_eq!(body.text(label.as_str().unwrap()), "{}");
+    let edges = body.cfg["edges"].as_array().unwrap();
+    assert_eq!(
+        edges.iter().filter(|edge| &edge["source"] == site).count(),
+        1
+    );
+    let normal = input_path(body, "false");
+    let index = normal.iter().position(|id| id == site).unwrap();
+    assert_eq!(normal[index + 1], *label);
+    assert_eq!(
+        body.text(normal[index - 1].as_str().unwrap()),
+        "if stop { return 7; } else { second }"
+    );
+    assert_eq!(normal[normal.len() - 2], body.record["root"]);
+    assert_eq!(body.text(normal[normal.len() - 3].as_str().unwrap()), "5");
+    let early = input_path(body, "true");
+    assert!(!early.contains(site));
+    assert_eq!(
+        body.text(early[early.len() - 2].as_str().unwrap()),
+        "return 7"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn input_path(body: &Function, outcome: &str) -> Vec<Value> {
+    let edges = body.cfg["edges"].as_array().unwrap();
+    let mut path = vec![json!("entry")];
+    while path.last().unwrap() != "exit" {
+        let current = path.last().unwrap();
+        let mut choices = edges
+            .iter()
+            .filter(|edge| edge["source"] == *current)
+            .filter(|edge| {
+                !matches!(edge["kind"].as_str(), Some("true" | "false")) || edge["kind"] == outcome
+            });
+        let next = &choices.next().unwrap()["target"];
+        assert!(choices.next().is_none() && !path.contains(next));
+        path.push(next.clone());
+    }
+    let names: Vec<_> = path
+        .iter()
+        .map(|id| body.text(id.as_str().unwrap()))
+        .collect();
+    assert_eq!(&names[1..3], ["first", "stop"]);
+    assert_eq!(names[3], if outcome == "true" { "7" } else { "second" });
+    path
 }

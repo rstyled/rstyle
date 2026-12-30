@@ -7,6 +7,26 @@ use crate::cpg::model::{Document, Function};
 const METADATA: &[u8] = crate::cpg::test_captures::METADATA;
 
 #[test]
+fn extracting_components_preserves_their_kind_and_representation() {
+    assert_eq!(Scalar::Int(i128::MIN).into_integer(), Some(i128::MIN));
+    assert_eq!(Scalar::Bool(false).into_integer(), None);
+    assert_eq!(Scalar::Real(1.0).into_integer(), None);
+    assert_eq!(Scalar::Int(1).into_real(), None);
+    let bits = Scalar::Real(-0.0).into_real().map(f64::to_bits);
+    assert_eq!(bits, Some((-0.0f64).to_bits()));
+
+    let items = vec![Scalar::Int(3), Scalar::Bool(true)];
+    let tuple = Scalar::Tuple(items.clone());
+    let fields = Arc::new(BTreeMap::from([("pair".to_owned(), tuple.clone())]));
+    let record = Scalar::Record(fields.clone());
+    assert_eq!(record.clone().into_tuple(), None);
+    assert_eq!(tuple.clone().into_record(), None);
+    assert_eq!(tuple.into_tuple(), Some(items));
+    let extracted = record.into_record().unwrap();
+    assert!(Arc::ptr_eq(&extracted, &fields));
+}
+
+#[test]
 fn predeclared_booleans_can_be_read_without_a_folded_fact() {
     for (name, expected) in [("guaranteed", true), ("untouched", false)] {
         with_capture(METADATA, name, |walk| {
