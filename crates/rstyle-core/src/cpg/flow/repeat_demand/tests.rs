@@ -2,7 +2,7 @@
 //! the repeat evaluates `x` for each operand form, length and fact the graph does or doesn't give.
 
 use super::super::super::model::{Coverage, Document, Function, Unit};
-use super::super::super::records::{Demand as Wanted, records};
+use super::super::super::records::{Demand as Wanted, Measured, records, records_with_gaps};
 use super::super::super::tree::Tables;
 use super::super::{Derived, derive};
 use super::{Demand, Form, attach};
@@ -409,4 +409,53 @@ fn another_producer_or_language_gives_nothing() {
         };
         assert!(driven(text, language).is_empty());
     }
+}
+
+/// A body whose tree doesn't check: its root isn't one of its nodes, or a node has two parents.
+#[test]
+fn a_repeat_in_a_body_whose_tree_does_not_check_gives_nothing() {
+    let intact = function(path("fixed"), "row2");
+    assert_eq!(only(&intact), demand(Form::Item, 2));
+    let mut rootless = intact.clone();
+    rootless["root"] = json!("missing");
+    assert_eq!(only(&rootless), None);
+    let mut shared = intact.clone();
+    let nodes = shared["nodes"].as_array_mut().unwrap();
+    let root = nodes.iter_mut().find(|n| n["id"] == "root").unwrap();
+    root["children"] = json!(["let", "rep"]);
+    assert_eq!(only(&shared), None);
+}
+
+/// The driver's item repeat with the probe's root renamed away: the capture still reports the
+/// function, as unavailable, and its flow says nothing of the repeat.
+#[test]
+fn a_rust_driver_body_that_cannot_be_read_says_nothing_of_its_repeat() {
+    let gapped = |edit: &dyn Fn(&mut Value)| {
+        let mut value: Value = serde_json::from_str(ITEM).unwrap();
+        edit(&mut value);
+        let document: Document = serde_json::from_value(value).unwrap();
+        let wanted = Wanted {
+            graphs: false,
+            bounds: false,
+            values: false,
+            flow: true,
+            defects: false,
+        };
+        let found = records_with_gaps(&document, wanted).unwrap();
+        found
+            .into_iter()
+            .find(|record| record.name == "probe")
+            .unwrap()
+    };
+    let intact = gapped(&|_| {});
+    assert!(!matches!(intact.measured, Measured::Unavailable(_)));
+    let expected = BTreeMap::from([("f9924f906.10".to_owned(), demand(Form::Item, 0).unwrap())]);
+    assert_eq!(intact.flow.unwrap().repeat_demands, expected);
+    let broken = gapped(&|value| {
+        let functions = value["unit"]["functions"].as_array_mut().unwrap();
+        let probe = functions.iter_mut().find(|f| f["name"] == "probe").unwrap();
+        probe["root"] = json!("missing");
+    });
+    assert!(matches!(broken.measured, Measured::Unavailable(_)));
+    assert!(broken.flow.unwrap().repeat_demands.is_empty());
 }

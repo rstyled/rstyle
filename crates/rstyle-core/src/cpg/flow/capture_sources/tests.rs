@@ -21,6 +21,14 @@ const SHARED_U8: &str = "type:&u8";
 const EXCLUSIVE_U8: &str = "type:&mut u8";
 const ARRAY: &str = "type:[u8; 2]";
 const RAW: &str = "type:*const u8";
+/// A type that says it is both copied and dropped, which no Rust type is.
+const COPIED_DROP: &str = "type:CD";
+/// A tuple with an item whose type the unit doesn't list.
+const PART_UNKNOWN: &str = "type:(u8, ?)";
+/// A tuple whose items the unit doesn't list.
+const ITEMS_UNLISTED: &str = "type:(..)";
+/// A single-variant sum, `enum E { A(u8) }`.
+const SUM: &str = "type:E";
 /// What the outer flow defines `t` with before the closure: its binding, and a branch.
 const STORED: [&str; 2] = ["bind", "w"];
 
@@ -46,6 +54,12 @@ fn types(environment: &[&str]) -> Value {
         {"id": ARRAY, "kind": "sequence", "spelling": "[u8; 2]", "element": U8, "fixed": true,
          "length": 2},
         {"id": RAW, "kind": "pointer", "spelling": "*const u8", "mode": "raw", "target": U8},
+        {"id": COPIED_DROP, "kind": "record", "spelling": "CD",
+         "modifiers": ["rust:copy", "rust:needs-drop"], "fields": [{"name": "0", "type": U8}]},
+        {"id": PART_UNKNOWN, "kind": "tuple", "spelling": "(u8, ?)", "items": [U8, "type:?"]},
+        {"id": ITEMS_UNLISTED, "kind": "tuple", "spelling": "(..)"},
+        {"id": SUM, "kind": "sum", "spelling": "E",
+         "variants": [{"name": "A", "shape": "tuple", "fields": [{"name": "0", "type": U8}]}]},
         {"id": "type:env", "kind": "tuple", "spelling": "env", "items": environment},
         {"id": "type:closure", "kind": "closure", "spelling": "closure", "environment": "type:env",
          "parameters": [], "result": "type:()"},
@@ -103,6 +117,8 @@ fn capture(mode: &str, ty: &str, path: Value) -> Value {
 enum Over {
     Field(u32, &'static str),
     Index(&'static str),
+    /// A built-in dereference written out, `*t`, reaching this type.
+    Deref(&'static str),
 }
 
 /// A read of `t` in the body: its name's adjustments, the projections over it, whether its
@@ -154,6 +170,11 @@ impl Read {
                     let position = format!("{id}.i");
                     nodes.push(typed(&position, "literal", "type:usize", &[]));
                     typed(&id, "index_access", ty, &[&below, &position])
+                }
+                Over::Deref(ty) => {
+                    let mut deref = typed(&id, "operator", ty, &[&below]);
+                    deref["operator"] = json!("deref");
+                    deref
                 }
             };
             nodes.push(projection);
@@ -241,6 +262,11 @@ impl Case {
     }
 
     fn function(&self) -> Function {
+        serde_json::from_value(self.document()).unwrap()
+    }
+
+    /// The function as the graph writes it.
+    fn document(&self) -> Value {
         let (inner, inner_accesses, refs, flow) = self.closure();
         let mut closure = typed("c", "closure", "type:closure", &["cb"]);
         closure["captures"] = self.captures.clone();
@@ -259,7 +285,7 @@ impl Case {
         let mut outer = edges(&["entry", "bind", "cond", "w", "c", "after", "exit"]);
         outer.push(json!({"id": "skip", "source": "cond", "target": "c", "kind": "normal"}));
         let span = json!({"file": "file", "start": 0, "end": 1});
-        serde_json::from_value(json!({
+        json!({
             "id": "fn:f", "definition": "def:f", "name": "f", "span": span,
             "signature": {"span": span, "parameters": [], "result": "type:()", "generics": [],
                           "lifetimes": [], "outlives": [], "modifiers": []},
@@ -269,20 +295,36 @@ impl Case {
             "symbols": [{"id": "t", "name": "t", "kind": "local", "scope": "f", "mutable": true,
                          "node": "bind", "type": self.root}],
             "accesses": accesses, "refs": refs, "places": self.places, "values": [],
-        }))
-        .unwrap()
+        })
     }
 
     fn derived(&self, producer: &Producer, (language, ast): (&str, &str)) -> super::super::Derived {
+        self.derived_of(&self.function(), producer, (language, ast))
+    }
+
+    fn derived_of(
+        &self,
+        function: &Function,
+        producer: &Producer,
+        (language, ast): (&str, &str),
+    ) -> super::super::Derived {
         let unit = unit(language, &self.environment);
         let tables = Tables::for_producer(&unit, producer).unwrap();
-        derive(&coverage(ast), &self.function(), &tables)
+        derive(&coverage(ast), function, &tables)
     }
 
     /// What the function's flow says of the closure's slots, under the Rust driver's contract.
     fn sources(&self) -> Vec<CaptureSource> {
+        self.sources_with(|_| {})
+    }
+
+    /// The same, with the graph's function edited first.
+    fn sources_with(&self, edit: impl FnOnce(&mut Value)) -> Vec<CaptureSource> {
+        let mut document = self.document();
+        edit(&mut document);
+        let function: Function = serde_json::from_value(document).unwrap();
         let rust = producer("rstyle-driver", "0.1.0", "rust");
-        let mut derived = self.derived(&rust, ("rust", "supported"));
+        let mut derived = self.derived_of(&function, &rust, ("rust", "supported"));
         derived.capture_sources.remove("c").unwrap_or_default()
     }
 }
@@ -713,4 +755,179 @@ fn repeat_scans_are_bounded_by_the_total_number_of_slots() {
     assert!(super::eligible(&function));
     function.nodes[3].captures.as_mut().unwrap().push(capture);
     assert!(!super::eligible(&function));
+}
+
+/// `move || *t`: the written dereference is followed as the type of `t` says, and a read
+/// through it takes the referent's value, which the root's definitions don't give.
+#[test]
+fn a_written_dereference_of_a_whole_slot_is_followed_without_sources() {
+    for (root, reached, step, storage) in [
+        (SHARED_U8, U8, Step::Referent, Storage::Copy),
+        (EXCLUSIVE_U8, U8, Step::Referent, Storage::Value),
+        (BOXED, PAIR, Step::Owned, Storage::Move),
+    ] {
+        let captures = json!([capture("value", root, json!([]))]);
+        let case = Case::new(root, captures, &[root]).read(Read::new("r", &[Over::Deref(reached)]));
+        let expected = source(storage, true, &STORED, vec![slot_use("r.0", &[step], &[])]);
+        assert_eq!(case.sources(), [expected], "{root}");
+    }
+    // A raw pointer owns nothing the contract names, and a dereference to another type
+    // doesn't check, so either read leaves the root out.
+    for (root, reached) in [(RAW, U8), (SHARED_U8, DROP)] {
+        let captures = json!([capture("value", root, json!([]))]);
+        let case = Case::new(root, captures, &[root]).read(Read::new("r", &[Over::Deref(reached)]));
+        assert!(case.sources().is_empty(), "{root} {reached}");
+    }
+}
+
+#[test]
+fn a_name_that_is_not_plainly_the_root_leaves_the_root_out() {
+    let expected = copied_item().sources();
+    assert_eq!(expected[0].uses, [slot_use("r.0", &[], &STORED)]);
+    let refs = |function: &mut Value| function["refs"].as_array_mut().unwrap().clone();
+    let unresolved = copied_item().sources_with(|function| {
+        let kept = refs(function).into_iter().filter(|r| r["node"] != "r.n");
+        function["refs"] = Value::Array(kept.collect());
+    });
+    assert!(unresolved.is_empty());
+    let elsewhere = copied_item().sources_with(|function| {
+        let mut all = refs(function);
+        let name = all.iter_mut().find(|r| r["node"] == "r.n").unwrap();
+        name["target"]["id"] = json!("u");
+        function["refs"] = Value::Array(all);
+    });
+    assert!(elsewhere.is_empty());
+    let retyped = copied_item().sources_with(|function| {
+        let nodes = function["nodes"].as_array_mut().unwrap();
+        let name = nodes.iter_mut().find(|n| n["id"] == "r.n").unwrap();
+        name["type"] = json!(U8);
+    });
+    assert!(retyped.is_empty());
+}
+
+#[test]
+fn a_slot_type_said_to_be_both_copied_and_moved_gives_the_closure_nothing() {
+    let read = || Read::new("r", &[Over::Field(0, U8)]);
+    let whole = |ty: &'static str| {
+        Case::new(ty, json!([capture("value", ty, json!([]))]), &[ty]).read(read())
+    };
+    let uses = vec![slot_use("r.0", &[Step::Field(0)], &[])];
+    assert_eq!(
+        whole("type:C").sources(),
+        [source(Storage::Copy, true, &STORED, uses)]
+    );
+    assert!(whole(COPIED_DROP).sources().is_empty());
+}
+
+#[test]
+fn a_type_the_unit_does_not_list_or_whose_items_it_does_not_list_is_not_taken_as_copied() {
+    let whole = |ty: &'static str, read: Read| {
+        Case::new(ty, json!([capture("value", ty, json!([]))]), &[ty]).read(read)
+    };
+    let item = || Read::new("r", &[Over::Field(0, U8)]);
+    assert_eq!(
+        whole(PAIR, item()).sources(),
+        [source(
+            Storage::Copy,
+            true,
+            &STORED,
+            vec![slot_use("r.0", &[Step::Field(0)], &STORED)]
+        )]
+    );
+    assert_eq!(
+        whole(PART_UNKNOWN, item()).sources(),
+        [source(
+            Storage::Value,
+            true,
+            &STORED,
+            vec![slot_use("r.0", &[Step::Field(0)], &[])]
+        )]
+    );
+    let name = || Read::new("r", &[]);
+    assert_eq!(
+        whole(PAIR, name()).sources(),
+        [source(
+            Storage::Copy,
+            true,
+            &STORED,
+            vec![slot_use("r.n", &[], &STORED)]
+        )]
+    );
+    for ty in [ITEMS_UNLISTED, "type:?"] {
+        let expected = source(
+            Storage::Value,
+            true,
+            &STORED,
+            vec![slot_use("r.n", &[], &[])],
+        );
+        assert_eq!(whole(ty, name()).sources(), [expected], "{ty}");
+    }
+}
+
+/// `|| { let E::A(y) = t; }` over `t: E` with `enum E { A(u8) }`: the Rust driver writes a
+/// shared capture of `t`'s field through the variant, which a field step's position alone
+/// doesn't name. The same capture of a record's field checks.
+#[test]
+fn a_field_step_into_a_sum_gives_nothing_where_one_into_a_record_does() {
+    let case = |root: &'static str| {
+        let captures = json!([capture("shared", U8, json!([field(0, U8)]))]);
+        Case::new(root, captures, &[SHARED_U8]).read(Read::new("r", &[Over::Field(0, U8)]))
+    };
+    let expected = source(Storage::Shared, false, &[], vec![slot_use("r.0", &[], &[])]);
+    assert_eq!(case("type:S").sources(), [expected]);
+    assert!(case(SUM).sources().is_empty());
+}
+
+#[test]
+fn an_index_step_that_does_not_check_against_a_sequence_gives_nothing() {
+    let index = |ty: &str| json!([{"kind": "index", "type": ty}]);
+    for (root, ty) in [(PAIR, U8), (ARRAY, DROP)] {
+        let captures = json!([capture("value", ty, index(ty))]);
+        let case = Case::new(root, captures, &[ty]).read(Read::new("r", &[Over::Index(ty)]));
+        assert!(case.sources().is_empty(), "{root} {ty}");
+    }
+}
+
+/// A body whose tree lists a child the function doesn't have, or reaches a node twice, as a
+/// broken graph can: the walk still ends, and answers only from the nodes it has.
+#[test]
+fn a_broken_body_tree_is_walked_once_over_the_nodes_it_has() {
+    let expected = copied_item().sources();
+    let children = |function: &mut Value, id: &str| {
+        let nodes = function["nodes"].as_array_mut().unwrap();
+        let node = nodes.iter_mut().find(|n| n["id"] == id).unwrap();
+        node["children"].as_array_mut().unwrap().clone()
+    };
+    let set = |function: &mut Value, id: &str, list: Vec<Value>| {
+        let nodes = function["nodes"].as_array_mut().unwrap();
+        let node = nodes.iter_mut().find(|n| n["id"] == id).unwrap();
+        node["children"] = Value::Array(list);
+    };
+    let dangling = copied_item().sources_with(|function| {
+        let mut list = children(function, "cb");
+        list.push(json!("gone"));
+        set(function, "cb", list);
+    });
+    assert_eq!(dangling, expected);
+    let twice = copied_item().sources_with(|function| {
+        let mut list = children(function, "cb");
+        list.extend(list.clone());
+        set(function, "cb", list);
+    });
+    assert_eq!(twice, expected);
+    let cycle = copied_item().sources_with(|function| set(function, "r.n", vec![json!("cb")]));
+    assert_eq!(cycle, expected);
+}
+
+#[test]
+fn an_index_capture_checks_its_base_and_element_even_without_body_reads() {
+    let slots = |root, ty| {
+        let path = json!([{"kind": "index", "type": ty}]);
+        let captures = json!([capture("value", ty, path)]);
+        Case::new(root, captures, &[ty]).sources()
+    };
+    let expected = source(Storage::Copy, false, &STORED, vec![]);
+    assert_eq!(slots(ARRAY, U8), [expected]);
+    assert!(slots(PAIR, U8).is_empty());
+    assert!(slots(ARRAY, DROP).is_empty());
 }
