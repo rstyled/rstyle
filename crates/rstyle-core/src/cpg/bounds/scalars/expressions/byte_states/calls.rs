@@ -63,7 +63,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
         {
             return None;
         }
-        self.named_callee(callee, definition, call, inner)?;
+        self.named_callee((callee, definition), call, inner)?;
         Some((definition.operation.as_deref()?, inner))
     }
 
@@ -76,8 +76,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     /// The callee names the same definition, with the function type of this call.
     fn named_callee(
         &self,
-        callee: &Node,
-        definition: &Definition,
+        (callee, definition): (&Node, &Definition),
         call: &Node,
         inner: &Type,
     ) -> Option<()> {

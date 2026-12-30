@@ -21,7 +21,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
             _ if self.facts.adjusted_of(node) => return None,
             (Layout::Primitive(kind, _), _) => self.primitive_bytes(node, (kind, width), depth),
             (Layout::Array(element, length), NodeKind::Array) => {
-                self.elements(node, element, length, depth)?
+                self.elements(node, (element, length), depth)?
             }
             (_, NodeKind::Call) => self.call_bytes(node, depth)?,
             (Layout::Array(..) | Layout::Wrapper(_), NodeKind::Identifier) => {
@@ -49,8 +49,7 @@ impl<'a> Evaluator<'_, '_, 'a> {
     fn elements(
         &self,
         node: &Node,
-        element: &Type,
-        length: u64,
+        (element, length): (&Type, u64),
         depth: usize,
     ) -> Option<Vec<Byte>> {
         if !self.plain(node) {
