@@ -24,6 +24,15 @@ pub fn labelled(_owner: Marker, input: Option<u8>) {
         });
     }
 }
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn opaque_label(_owner: Marker, input: Option<u8>) {
+    unsafe {
+        core::arch::asm!("/* {} */", label {
+            let Some(_) = input else { return; };
+        });
+        core::arch::asm!("/* {} */", out(reg) _);
+    }
+}
 pub fn inlined(_m: Marker) { let _k = const { 1u8 }; }
 pub fn ordinary(_n: u8) { let _y = _n; }
 pub fn library(_s: String) {}
@@ -125,16 +134,45 @@ fn check_label_scopes(documents: &[Value]) {
             .count()
     };
     assert_eq!(missing(function(documents, "visible")), 0);
+    // The later output makes the entire owner ineligible. Neither the
+    // hidden label nor its let-else may borrow an assembly node as an anchor.
+    let opaque = function(documents, "opaque_label");
+    assert_eq!(missing(opaque), 2);
+    let sites: Vec<_> = opaque["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["reason"] == "Inline assembly is not modeled")
+        .collect();
+    assert_eq!(sites.len(), 2);
+    assert!(
+        sites
+            .iter()
+            .all(|site| site["children"].as_array().unwrap().is_empty())
+    );
     let body = function(documents, "labelled");
     let nodes = body["nodes"].as_array().unwrap();
     let site = nodes
         .iter()
         .find(|node| node["reason"] == "Inline assembly is not modeled")
         .unwrap();
-    assert!(site["children"].as_array().unwrap().is_empty());
-    // The unsupported label and its let-else block have lexical scopes,
-    // but neither block may borrow the assembly expression's node.
-    assert_eq!(missing(body), 2);
+    let [label] = site["children"].as_array().unwrap().as_slice() else {
+        panic!("expected a single label block");
+    };
+    let get = |id: &Value| nodes.iter().find(|n| n["id"] == *id).unwrap();
+    let declaration = get(&get(label)["children"][0]);
+    assert_eq!(declaration["kind"], "local_declaration");
+    let otherwise = declaration["children"].as_array().unwrap().last().unwrap();
+    assert_ne!(label, otherwise);
+    let scopes = observation(body)["scopes"].as_array().unwrap();
+    for id in [label, otherwise] {
+        assert_eq!(get(id)["kind"], "block");
+        let anchored = scopes
+            .iter()
+            .filter(|s| s["role"] == "node" && s["node"] == *id);
+        assert_eq!(anchored.count(), 1);
+    }
+    assert_eq!(missing(body), 0);
 }
 
 #[test]

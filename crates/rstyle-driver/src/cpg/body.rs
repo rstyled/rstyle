@@ -6,6 +6,7 @@
 //! destructuring assignment is one `assignment` whose target is rebuilt from the
 //! lowering's pattern. Its temporary bindings stay in the synthetic lowering.
 
+mod asm_exits;
 mod cleanup;
 mod drop_scopes;
 mod outer_names;
@@ -51,6 +52,9 @@ pub struct Builder<'u, 'tcx> {
     pub reads: Vec<(String, String)>,
     /// Compiler observations keyed by node, separate from the shared syntax fields.
     pub node_observations: serde_json::Map<String, Value>,
+    /// Where each `asm!` invocation with labels or `noreturn` continues, for its flow only.
+    trace_asm: Option<bool>,
+    pub asm_exits: HashMap<String, super::flow::AsmExits>,
 }
 
 /// The parts of a node before it is recorded.
@@ -95,6 +99,8 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
             refs: vec![],
             reads: vec![],
             node_observations: serde_json::Map::new(),
+            trace_asm: None,
+            asm_exits: HashMap::new(),
         }
     }
 
@@ -484,12 +490,18 @@ impl<'u, 'tcx> Builder<'u, 'tcx> {
                 shape
             }
             _ => {
-                let reason = match expr.kind {
-                    ExprKind::InlineAsm(_) => "Inline assembly is not modeled",
-                    ExprKind::UnsafeBinderCast(..) => "Unsafe binder casts are not modeled",
-                    _ => "Expression kind is not modeled",
+                let (reason, children) = match expr.kind {
+                    // Inputs and label blocks are its children; the invocation itself stays unmodeled.
+                    ExprKind::InlineAsm(site) => (
+                        "Inline assembly is not modeled",
+                        self.asm_children(expr.hir_id, site),
+                    ),
+                    ExprKind::UnsafeBinderCast(..) => {
+                        ("Unsafe binder casts are not modeled", vec![])
+                    }
+                    _ => ("Expression kind is not modeled", vec![]),
                 };
-                let mut shape = shape("unsupported", vec![]);
+                let mut shape = shape("unsupported", children);
                 shape.fields.insert("reason".into(), json!(reason));
                 shape
             }

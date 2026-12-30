@@ -409,6 +409,7 @@ fn control_flow(
             root,
             diverging: &builder.diverging,
             refs: &builder.refs,
+            asm: &builder.asm_exits,
         },
     );
     let accesses = accesses::accesses(&accesses::Records {

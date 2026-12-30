@@ -24,7 +24,7 @@ macro_rules! make { () => { pub fn expanded((a,b):(u8,u8)) {} } }
 make!();
 "#;
 
-fn check_parts(body: &Value, paths: Value) {
+pub(super) fn check_parts(body: &Value, paths: Value) {
     let root = body["root"].as_str().unwrap();
     let observed = &body["extensions"]["rust:node-observations"][root]["parameter_parts"];
     let params = body["signature"]["parameters"].as_array().unwrap();

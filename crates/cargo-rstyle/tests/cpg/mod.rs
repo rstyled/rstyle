@@ -501,6 +501,8 @@ fn emit_selects_packages_and_targets() {
 }
 
 mod analyze;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod asm_exits;
 mod bounds;
 mod build_outputs;
 mod bytes;

@@ -100,12 +100,22 @@ struct Coroutine<'a> {
     outer_scopes: usize,
 }
 
-/// What the walk reads of a function besides its tree: which calls never return, and which
-/// operators are calls, whose operands are evaluated in the order they are written.
+/// Where an `asm!` invocation continues: at each of its label blocks, and where it is
+/// written unless the compiler's `noreturn` option says it cannot.
+pub struct AsmExits {
+    pub inputs: Vec<String>,
+    pub labels: Vec<String>,
+    pub noreturn: bool,
+}
+
+/// What the walk reads of a function besides its tree: which calls never return, which
+/// operators are calls, whose operands are evaluated in the order they are written, and
+/// where `asm!` invocations continue.
 pub struct Inputs<'a> {
     pub root: &'a str,
     pub diverging: &'a HashSet<String>,
     pub refs: &'a [Value],
+    pub asm: &'a HashMap<String, AsmExits>,
 }
 
 /// What every flow of a function reads: its nodes by ID, and what the inputs say of them.
@@ -113,12 +123,14 @@ struct Tree<'a> {
     nodes: HashMap<&'a str, &'a Value>,
     diverging: &'a HashSet<String>,
     overloaded: HashSet<&'a str>,
+    asm: &'a HashMap<String, AsmExits>,
 }
 
 struct Walk<'t, 'a> {
     nodes: &'t HashMap<&'a str, &'a Value>,
     diverging: &'a HashSet<String>,
     overloaded: &'t HashSet<&'a str>,
+    asm: &'a HashMap<String, AsmExits>,
     scopes: Vec<Scope<'a>>,
     /// Each coroutine being walked, innermost last.
     coroutines: Vec<Coroutine<'a>>,
@@ -139,6 +151,7 @@ pub fn cfg(nodes: &[Value], inputs: Inputs<'_>) -> Value {
             .iter()
             .filter_map(|reference| reference["node"].as_str())
             .collect(),
+        asm: inputs.asm,
     };
     let mut cfg = tree.flow(&[inputs.root], "");
     let closures: Vec<Value> = nodes
@@ -171,6 +184,7 @@ impl<'a> Tree<'a> {
             nodes: &self.nodes,
             diverging: self.diverging,
             overloaded: &self.overloaded,
+            asm: self.asm,
             scopes: Vec::new(),
             coroutines: Vec::new(),
             edges: Vec::new(),
@@ -261,6 +275,7 @@ impl<'a> Walk<'_, 'a> {
             "propagate" | "return" | "break" | "continue" => {
                 self.jump((id, node), &children, incoming)
             }
+            _ if self.asm.contains_key(id) => self.assembly(id, incoming),
             _ => {
                 let evaluated = self.sequence(&children, incoming);
                 let done = self.vertex(id, evaluated);
@@ -270,6 +285,25 @@ impl<'a> Walk<'_, 'a> {
                 }
             }
         }
+    }
+
+    /// An `asm!` invocation evaluates before its label blocks: it continues at each as a
+    /// case, and where it is written unless it never returns. Each block that completes
+    /// continues there too; a block that leaves by `break`, `continue` or `return` does not.
+    fn assembly(&mut self, id: &'a str, incoming: Transfers<'a>) -> Transfers<'a> {
+        let asm = self.asm;
+        let exits = &asm[id];
+        let inputs = exits.inputs.iter().map(String::as_str).collect::<Vec<_>>();
+        let evaluated = self.sequence(&inputs, incoming);
+        let at = self.vertex(id, evaluated);
+        let mut finished = match exits.noreturn {
+            true => Vec::new(),
+            false => at.clone(),
+        };
+        for label in &exits.labels {
+            finished.extend(self.visit(label, retagged(&at, "case")));
+        }
+        finished
     }
 
     // rstyle-allow(mutation_per_target): a walk accumulates its transfers and scopes in self by design
@@ -743,3 +777,6 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

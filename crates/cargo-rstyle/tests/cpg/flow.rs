@@ -255,6 +255,17 @@ pub fn settling_later() -> u32 {
     step
 }
 
+pub fn sum_pair((first, second): (usize, usize)) -> usize { first + second }
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn split_pair((first, second): (usize, usize), stop: bool) -> usize {
+    unsafe {
+        core::arch::asm!("/* {0} {1} {2} */", in(reg) first, label {},
+                         in(reg) if stop { return 7; } else { second }, options(noreturn));
+    }
+    5
+}
+
 pub fn embedding() {
     unsafe { std::arch::asm!("/* {} */", const { let mut step = 3; step = 1; step }) }
 }
@@ -1006,4 +1017,91 @@ fn function_selection_narrows_the_report_and_text_states_each_standing() {
     assert!(text.contains("Known  only"), "{text}");
     assert!(text.contains("1 functions"), "{text}");
     assert!(!text.contains("other"), "{text}");
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn assembly_reads_destructured_inputs_before_dispatch_but_does_not_certify_entries() {
+    let plain = function("sum_pair");
+    assert_eq!(
+        plain.derived["parameter_entries"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    let body = function("split_pair");
+    super::parameter_parts::check_parts(body.record, json!([[[0], [1]], [[]]]));
+    assert!(body.derived.get("parameter_entries").is_none());
+    assert_eq!(
+        body.data(),
+        BTreeSet::from([
+            pair("entry", "first"),
+            pair("entry", "second"),
+            pair("entry", "stop")
+        ])
+    );
+    assert_eq!(
+        body.transfers("first"),
+        BTreeSet::from([pair("normal", "stop")])
+    );
+    assert_eq!(
+        body.transfers("return 7"),
+        BTreeSet::from([pair("return", "exit")])
+    );
+    check_assembly_path(&body);
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn check_assembly_path(body: &Function) {
+    let branches = body.edges_with("case");
+    assert_eq!(branches.len(), 1);
+    let site = &branches[0]["source"];
+    let label = &branches[0]["target"];
+    assert_eq!(body.text(label.as_str().unwrap()), "{}");
+    let edges = body.cfg["edges"].as_array().unwrap();
+    assert_eq!(
+        edges.iter().filter(|edge| &edge["source"] == site).count(),
+        1
+    );
+    let normal = input_path(body, "false");
+    let index = normal.iter().position(|id| id == site).unwrap();
+    assert_eq!(normal[index + 1], *label);
+    assert_eq!(
+        body.text(normal[index - 1].as_str().unwrap()),
+        "if stop { return 7; } else { second }"
+    );
+    assert_eq!(normal[normal.len() - 2], body.record["root"]);
+    assert_eq!(body.text(normal[normal.len() - 3].as_str().unwrap()), "5");
+    let early = input_path(body, "true");
+    assert!(!early.contains(site));
+    assert_eq!(
+        body.text(early[early.len() - 2].as_str().unwrap()),
+        "return 7"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn input_path(body: &Function, outcome: &str) -> Vec<Value> {
+    let edges = body.cfg["edges"].as_array().unwrap();
+    let mut path = vec![json!("entry")];
+    while path.last().unwrap() != "exit" {
+        let current = path.last().unwrap();
+        let mut choices = edges
+            .iter()
+            .filter(|edge| edge["source"] == *current)
+            .filter(|edge| {
+                !matches!(edge["kind"].as_str(), Some("true" | "false")) || edge["kind"] == outcome
+            });
+        let next = &choices.next().unwrap()["target"];
+        assert!(choices.next().is_none() && !path.contains(next));
+        path.push(next.clone());
+    }
+    let names: Vec<_> = path
+        .iter()
+        .map(|id| body.text(id.as_str().unwrap()))
+        .collect();
+    assert_eq!(&names[1..3], ["first", "stop"]);
+    assert_eq!(names[3], if outcome == "true" { "7" } else { "second" });
+    path
 }
