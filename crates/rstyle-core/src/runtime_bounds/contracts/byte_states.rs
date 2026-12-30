@@ -10,7 +10,7 @@ use serde::Deserialize;
 /// width, every byte initialized and part of an address. Reading any of these primitive types
 /// from an uninitialized byte is undefined. The target data layout is a `-`-separated list
 /// that states its byte order with exactly one of the two tokens.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ByteStates {
     /// The type key of the wrapper.

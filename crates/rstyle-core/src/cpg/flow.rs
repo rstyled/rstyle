@@ -24,6 +24,8 @@ mod channels;
 pub(crate) use channels::attach as attach_channels;
 mod evaluation_order;
 pub(crate) use evaluation_order::attach as attach_evaluation_order;
+mod parameter_entries;
+pub use parameter_entries::ParameterEntry;
 mod projections;
 pub use projections::Profile as ProjectionProfile;
 mod capture_sources;
@@ -516,6 +518,8 @@ struct Read<'f> {
 pub struct Reaching<'f> {
     pub definitions: Vec<Definition<'f>>,
     reads: Vec<Read<'f>>,
+    /// Strong writes that kill the previous definition at this vertex.
+    overwrites: BTreeMap<Vertex, BTreeSet<&'f str>>,
     before: Vec<Bits>,
     /// Definitions seen at consumption for each deferred read, indexed by its place in `reads`.
     late: HashMap<usize, Bits>,
@@ -555,16 +559,26 @@ impl<'f> Reaching<'f> {
             if access.mode != AccessMode::Write {
                 reads.push(Read { vertex, symbol });
             }
-            if access.mode == AccessMode::Write || strong.contains(access.node.as_str()) {
+            if access.mode == AccessMode::Write
+                || (access.mode == AccessMode::ReadWrite && strong.contains(access.node.as_str()))
+            {
                 overwrites.entry(vertex).or_default().insert(symbol);
             }
         }
         let stored = stored_on_completion(function, flow);
         let before = fixed_point(flow, &definitions, &overwrites, &stored);
+        // The solver needs the original target to distinguish a store from a read
+        // of the old value. Report the kill at the actual completion vertex.
+        for (target, completion) in stored {
+            if let Some(symbols) = overwrites.remove(&target) {
+                overwrites.entry(completion).or_default().extend(symbols);
+            }
+        }
 
         let inline = Self {
             definitions,
             reads,
+            overwrites,
             before,
             late: HashMap::new(),
         };
@@ -894,6 +908,9 @@ pub struct Derived {
     /// reads of it in the closure's body. Data edges and every other field are as without it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capture_sources: BTreeMap<String, Vec<CaptureSource>>,
+    /// Argument parts at the first operation, indexed by binding symbol.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_entries: BTreeMap<String, ParameterEntry>,
     pub standing: Standing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
@@ -1179,16 +1196,9 @@ fn derived_of(
     let (iteration_storage, iteration_phases) =
         iteration_storage::derive(tables, function, flow, &dominators);
 
+    let inputs = reaching.as_ref().zip(data.as_deref());
     Derived {
-        standing: match reasons.is_empty() {
-            true => Standing::Known,
-            false => Standing::Approximated,
-        },
-        reasons,
-        assumptions: match declared(capabilities, "exceptional-flow") {
-            Some(Status::Supported) => Vec::new(),
-            _ => vec!["Unwinding and exceptions are not transfers here".into()],
-        },
+        parameter_entries: parameter_entries::derive((function, flow), tables, inputs, &reasons),
         dominators: tree_map(flow, &dominators),
         post_dominators: tree_map(flow, &post),
         data,
@@ -1204,6 +1214,21 @@ fn derived_of(
             (function, flow),
             (reaching.as_ref(), &unshown),
         ),
+        ..coverage_summary(reasons, capabilities)
+    }
+}
+
+fn coverage_summary(reasons: Vec<String>, capabilities: Entries<'_>) -> Derived {
+    Derived {
+        standing: match reasons.is_empty() {
+            true => Standing::Known,
+            false => Standing::Approximated,
+        },
+        reasons,
+        assumptions: match declared(capabilities, "exceptional-flow") {
+            Some(Status::Supported) => Vec::new(),
+            _ => vec!["Unwinding and exceptions are not transfers here".into()],
+        },
         ..Derived::default()
     }
 }

@@ -38,9 +38,12 @@ pub struct Profile {
     /// What a closure's environment stores of each capture, where the producer says.
     #[serde(default)]
     pub captures: Option<super::capture_sources::Profile>,
+    /// Where the producer records which parts of the arguments each pattern binds.
+    #[serde(default)]
+    pub parameter_parts: Option<super::parameter_entries::Observed>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Projection {
     /// An item of a tuple, by its position.

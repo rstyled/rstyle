@@ -112,11 +112,12 @@ fn evaluate(doc: Value, contract: &PureExpressions) -> Option<i32> {
     let parsed: Document = serde_json::from_value(doc).unwrap();
     let mut value = None;
     with_facts(&parsed, "top", |facts| {
-        value = match result(facts, contract) {
-            Some((root, ExactValue::Integer(n))) if root == "top.block" => Some(n.parse().unwrap()),
-            None => None,
-            other => panic!("unexpected {other:?}"),
-        };
+        let answer = result(facts, contract);
+        if let Some((_, ExactValue::Integer(n))) = &answer {
+            value = Some(n.parse::<i32>().unwrap());
+        }
+        let expected = value.map(|n| ("top.block".to_owned(), ExactValue::Integer(n.to_string())));
+        assert_eq!(answer, expected);
     });
     value
 }
@@ -298,4 +299,31 @@ fn an_unknown_base_field_or_a_partial_origin_keeps_the_update_unknown() {
         .unwrap();
     definition["destructor"] = json!(true);
     assert_eq!(evaluate(doc, &roles()), None);
+}
+
+#[test]
+fn even_an_explicitly_replaced_field_must_exist_in_the_base() {
+    use super::super::{Evaluator, Scalar};
+    let doc: Document = serde_json::from_value(fixture("a")).unwrap();
+    let profile = roles();
+    with_facts(&doc, "top", |facts| {
+        let node = facts.body.node("y.init").unwrap();
+        let fields = facts.ty(node).unwrap().fields.as_deref().unwrap();
+        let mut eval = Evaluator {
+            facts,
+            profile: &profile,
+            locals: Default::default(),
+            parameters: Default::default(),
+        };
+        let mut held = std::collections::BTreeMap::from([("b".to_owned(), Scalar::Int(4))]);
+        eval.locals
+            .insert("x.binding".into(), Scalar::Record(held.clone().into()));
+        assert!(eval.updated_fields(node, fields, 3).is_none());
+        held.insert("a".into(), Scalar::Int(2));
+        eval.locals
+            .insert("x.binding".into(), Scalar::Record(held.into()));
+        let updated = eval.updated_fields(node, fields, 3).unwrap();
+        assert_eq!(updated["a"], Scalar::Int(7));
+        assert_eq!(updated["b"], Scalar::Int(4));
+    });
 }

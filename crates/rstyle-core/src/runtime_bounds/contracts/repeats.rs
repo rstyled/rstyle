@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 /// a block with one of `blocks`' modifiers, or a path resolved to a declaration the `identity`
 /// fact's `declaration_kind` names one of `items`. Any other operand is evaluated once whatever
 /// the length, and nothing is said of it here.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepeatDemand {
     /// The original kind of the repeat form.

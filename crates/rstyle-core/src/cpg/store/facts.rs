@@ -129,7 +129,7 @@ pub struct KeptDocument {
     pub records: Vec<Record>,
 }
 
-/// Every change to the set of supported value queries is also a new cache scope.
+/// A new query or transfer rule must invalidate earlier answers for the affected demands.
 fn analysis_scope(build: &str, demand: Demand) -> String {
     let Demand {
         graphs,
@@ -140,12 +140,18 @@ fn analysis_scope(build: &str, demand: Demand) -> String {
     } = demand;
     let mut asked = format!("graphs={graphs} bounds={bounds} flow={flow} defects={defects}");
     if values {
-        asked.push_str(" values=true argument-reads=1 argument-type-pair=1");
-        asked.push_str(" interval-membership=1 storage=1 integer-outcomes=1");
         asked.push_str(
-            " element-accesses=1 required-constants=1 call-targets=1 reached-places=1 \
+            " values=true argument-reads=1 argument-type-pair=1 \
+             interval-membership=1 storage=1 integer-outcomes=1 \
+             element-accesses=1 required-constants=1 call-targets=1 reached-places=1 \
              settled-branches=1",
         );
+    }
+    if flow {
+        asked.push_str(" parameter-entries=1 capture-sources=1 repeat-demands=1");
+    }
+    if bounds || values {
+        asked.push_str(" record-updates=1 byte-states=1");
     }
     sha256(format!("{FACTS_SCHEMA}\n{build}\n{asked}").as_bytes())
 }
@@ -528,7 +534,13 @@ pub fn records_and_demand_in_manifest(
     };
     // Old manifests remain readable as historical records. An absent result
     // only represents a current abstention if this query was in the run's scope.
-    demand.values = demand.values && current_values(&manifest, demand).is_some();
+    if (demand.values || demand.bounds || demand.flow)
+        && current_analyses(&manifest, demand).is_none()
+    {
+        demand.values = false;
+        demand.bounds = false;
+        demand.flow = false;
+    }
     if let Some(needed) = requested
         && !includes(demand, needed)
     {
@@ -554,8 +566,8 @@ pub fn records_and_demand_in_manifest(
 
 /// The explicit manifest reader bypasses both scoped map lookups used by
 /// FunctionFacts. Verify each document pack against a current unit map key.
-/// Empty runs carry no scope witness and cannot certify a values request.
-fn current_values(manifest: &Value, demand: Demand) -> Option<()> {
+/// Empty runs carry no scope witness and cannot certify the scope of their analyses.
+fn current_analyses(manifest: &Value, demand: Demand) -> Option<()> {
     let scope = analysis_scope(manifest["build"].as_str()?, demand);
     let maps = &manifest["maps"];
     let mut current = BTreeSet::new();
@@ -1027,7 +1039,29 @@ fn rules_read(profiles: &Profiles<'_>, demand: Demand) -> Vec<u8> {
     let targets = profiles.targets.filter(|_| demand.bounds);
     let mark = targets.map(|rules| serde_json::to_vec(&rules.replaceable));
     let mark = mark.map(|bytes| bytes.expect("a modifier serializes"));
-    [values, mark].into_iter().flatten().flatten().collect()
+    let flow = demand.flow.then(|| flow_rules(profiles));
+    let scalars = profiles
+        .pure_expressions
+        .filter(|_| demand.bounds || demand.values);
+    let scalar_rules = scalars.map(|rules| {
+        serde_json::to_vec(&(rules.record_update_base, &rules.byte_states))
+            .expect("scalar rules serialize")
+    });
+    [values, mark, flow, scalar_rules]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+}
+
+fn flow_rules(profiles: &Profiles<'_>) -> Vec<u8> {
+    let projected = profiles
+        .projected_flow
+        .map(|p| (&p.disjoint, &p.captures, &p.parameter_parts));
+    let repeats = profiles
+        .pure_expressions
+        .and_then(|p| p.repeat_demand.as_ref());
+    serde_json::to_vec(&(projected, repeats)).expect("flow rules serialize")
 }
 
 /// The rules that only queries for values read.

@@ -526,6 +526,7 @@ mod intervals;
 mod keywords;
 mod layout;
 mod loops;
+mod parameter_parts;
 mod pattern_fields;
 mod ranges;
 mod replaceable;

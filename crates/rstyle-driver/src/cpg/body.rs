@@ -9,6 +9,7 @@
 mod cleanup;
 mod drop_scopes;
 mod outer_names;
+mod parameter_parts;
 mod resource_writes;
 mod transfers;
 

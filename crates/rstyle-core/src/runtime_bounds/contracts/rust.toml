@@ -46,6 +46,9 @@ parameters = { extension = "rust:compiler-identity", kinds = "/generics/own" }
 [projected_flow]
 producer = { name = "rstyle-driver", versions = ["0.1.0"] }
 disjoint = ["tuple_field"]
+# The body root can carry the field positions of every by-value parameter binding,
+# by pattern ID. An empty path binds the whole argument.
+parameter_parts = { extension = "rust:node-observations", parts = "parameter_parts", anonymous = "_" }
 
 # A closure type's environment is the tuple of what its captures store, in the order the
 # captures are listed: a by-value capture stores the place's own type, a borrow a reference

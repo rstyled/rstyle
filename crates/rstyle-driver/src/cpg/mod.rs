@@ -356,6 +356,7 @@ fn function(unit: &mut unit::Unit<'_>, id: LocalDefId, prefix: &str) -> Result<V
 
     let root = builder.expr(body.value).ok_or_else(missing)?;
     let span = written_span(span, &signature["span"], (sig, body), &builder.nodes);
+    builder.observe_parameters(&root, body, has_self);
     let places = places::places(tcx, id, &mut builder);
     let implements = implemented(builder.unit, id);
     let definition = builder.unit.definition(id.to_def_id());

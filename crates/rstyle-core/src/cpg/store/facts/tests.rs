@@ -1131,7 +1131,7 @@ fn a_changed_value_rule_changes_only_the_keys_of_values_queries() {
 }
 
 /// Each supported set of value queries before this one, as its scope named it.
-const EARLIER_VALUES: [&str; 8] = [
+const EARLIER_VALUES: [&str; 9] = [
     "",
     " interval-membership=1",
     " argument-type-pair=1",
@@ -1143,6 +1143,10 @@ const EARLIER_VALUES: [&str; 8] = [
         " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
         " element-accesses=1 required-constants=1"
     ),
+    concat!(
+        " argument-type-pair=1 interval-membership=1 storage=1 integer-outcomes=1",
+        " element-accesses=1 required-constants=1 call-targets=1 reached-places=1 settled-branches=1"
+    ),
 ];
 
 #[test]
@@ -1151,7 +1155,11 @@ fn a_new_value_query_leaves_the_scope_of_every_other_demand() {
     let scope = |demand| analysis_scope("build", demand);
     assert_eq!(
         scope(ALL),
-        named("graphs=true bounds=true flow=true defects=true")
+        named(concat!(
+            "graphs=true bounds=true flow=true defects=true",
+            " parameter-entries=1 capture-sources=1 repeat-demands=1",
+            " record-updates=1 byte-states=1"
+        ))
     );
     assert_eq!(
         scope(Demand::default()),
@@ -1495,5 +1503,91 @@ fn upgraded_once(queries: &str) {
         assert_eq!(read.function, expected.function);
         assert_eq!(read.exact_values, expected.exact_values);
         assert_eq!(read.argument_type_pair, expected.argument_type_pair);
+    }
+}
+
+#[test]
+fn an_older_flow_is_history_even_if_its_stored_demand_includes_flow() {
+    let store = tempfile::tempdir().unwrap();
+    let facts = FunctionFacts::new(store.path(), "build", ALL, false);
+    facts
+        .records(&document(&example()), Some("sha256:a"))
+        .unwrap();
+    let current = facts.finish().unwrap().manifest;
+    let prior = "graphs=true bounds=true flow=true defects=true";
+    let scope = sha256(format!("{FACTS_SCHEMA}\nbuild\n{prior}").as_bytes());
+    let old = renamed(store.path(), &current, ("build", &scope));
+    let read =
+        |name: &str, demand| records_and_demand_in_manifest(store.path(), name, Some(demand));
+    assert!(read(&current, ALL).is_ok());
+    for demand in [
+        Demand {
+            flow: true,
+            ..Demand::default()
+        },
+        Demand {
+            bounds: true,
+            ..Demand::default()
+        },
+    ] {
+        assert!(
+            read(&old, demand)
+                .unwrap_err()
+                .contains("does not guarantee")
+        );
+    }
+    assert!(
+        read(
+            &old,
+            Demand {
+                graphs: true,
+                ..Demand::default()
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        !records_in_manifest(store.path(), &old)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}
+
+#[test]
+fn entry_and_update_contracts_change_only_the_keys_of_their_consumers() {
+    let contracts = crate::runtime_bounds::contracts::Contracts::embedded();
+    let mut doc = document(&example());
+    doc.producer.name = "rstyle-driver".into();
+    let profiles = contracts.profiles("rust", &doc.producer);
+    let mut plain = profiles.projected_flow.unwrap().clone();
+    assert!(plain.parameter_parts.take().is_some());
+    let mut scalar = profiles.pure_expressions.unwrap().clone();
+    assert!(scalar.record_update_base);
+    scalar.record_update_base = false;
+    let no_parts = Profiles {
+        projected_flow: Some(&plain),
+        ..profiles
+    };
+    let no_update = Profiles {
+        pure_expressions: Some(&scalar),
+        ..profiles
+    };
+    for d in [
+        Demand::default(),
+        Demand {
+            flow: true,
+            ..Demand::default()
+        },
+        Demand {
+            bounds: true,
+            ..Demand::default()
+        },
+        values_only(),
+        ALL,
+    ] {
+        let current = rules_read(&profiles, d);
+        assert_eq!(current != rules_read(&no_parts, d), d.flow);
+        assert_eq!(current != rules_read(&no_update, d), d.bounds || d.values);
     }
 }

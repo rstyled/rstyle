@@ -419,3 +419,17 @@ fn record_matching_rejects_inconsistent_member_and_initializer_evidence() {
     group["fields"][1]["embedded"] = json!(true);
     check(doc, true, None);
 }
+
+#[test]
+fn a_missing_active_member_or_an_empty_product_cannot_supply_a_pattern() {
+    for category in ["overlay", "product"] {
+        let mut doc = comparison(category);
+        check(doc.clone(), true, Some(1));
+        let input = &mut doc["unit"]["functions"][1]["nodes"][2];
+        input["members"] = json!([]);
+        if category == "product" {
+            input["children"] = json!([]);
+        }
+        check(doc, true, None);
+    }
+}

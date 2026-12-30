@@ -33,7 +33,7 @@ const DEPTH: u8 = 32;
 
 /// What a producer promises of closure environments: the environment is a tuple of one item
 /// per capture, in the order the captures are listed, holding what each capture mode stores.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     /// Capture modes whose slot stores the captured place's own value.
@@ -47,7 +47,7 @@ pub struct Profile {
 }
 
 /// What a value is copied by, never moved.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Copied {
     /// Built-in types whose duplication preserves their value, including when a closure is cloned.
@@ -58,7 +58,7 @@ pub struct Copied {
 }
 
 /// What marks a type whose values are moved, never copied.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Moved {
     pub modifiers: BTreeSet<String>,
@@ -83,7 +83,7 @@ impl Profile {
 }
 
 /// The reference a borrowing slot stores.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Borrow {
     Shared,
@@ -192,7 +192,7 @@ impl<'a> Chain<'a> {
 /// reaching definition. An or-pattern may bind the same symbol at alternative sites,
 /// which sequential traversal treats as successive writes to that symbol.
 /// Do not use partial paths to characterize stored values.
-fn uncertain(node: &Node) -> bool {
+pub(super) fn uncertain(node: &Node) -> bool {
     match node.kind {
         NodeKind::Closure => node.modifiers.iter().any(|m| m == "coroutine"),
         NodeKind::Unsupported
